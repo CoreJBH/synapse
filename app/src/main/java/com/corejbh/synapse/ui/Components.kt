@@ -18,10 +18,14 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
@@ -116,48 +120,104 @@ fun GlyphIcon(
     }
 }
 
-/** The Synapse mark: a cyan chip with a neuron tail. Also the launcher motif. */
+/**
+ * The Synapse mark: a cyan chip die with dendrites on three sides and one axon
+ * sweeping down-right into three terminals.
+ *
+ * Same drawing as the launcher icon (res/drawable/ic_launcher_foreground.xml),
+ * authored in the 108-unit adaptive-icon space and scaled to the Canvas, so the
+ * in-app mark and the app icon stay identical at 34 dp and 96 dp.
+ */
 @Composable
 fun NeuronMark(size: Int = 92, tint: Color = SynapseCyan) {
     Canvas(Modifier.size(size.dp)) {
-        val s = this.size.width
-        val stroke = Stroke(width = s * 0.028f, join = androidx.compose.ui.graphics.StrokeJoin.Round)
-        val left = s * 0.16f
-        val top = s * 0.16f
-        val side = s * 0.46f
+        // Geometry lives in 108-unit space (the adaptive-icon viewport), so the
+        // in-app mark and the launcher icon are the same drawing at any size.
+        val u = this.size.width / 108f
+        val floorPx = 1.dp.toPx()   // keeps hairlines readable at 34 dp
+        fun sw(v: Float) = (v * u).coerceAtLeast(floorPx)
 
-        drawRoundRect(
-            color = tint.copy(alpha = 0.85f),
-            topLeft = Offset(left, top),
-            size = androidx.compose.ui.geometry.Size(side, side),
-            cornerRadius = androidx.compose.ui.geometry.CornerRadius(s * 0.06f),
-            style = Stroke(width = s * 0.034f),
-        )
-        // inner die
-        drawRoundRect(
-            color = tint.copy(alpha = 0.45f),
-            topLeft = Offset(left + side * 0.26f, top + side * 0.26f),
-            size = androidx.compose.ui.geometry.Size(side * 0.48f, side * 0.48f),
-            cornerRadius = androidx.compose.ui.geometry.CornerRadius(s * 0.02f),
-            style = Stroke(width = s * 0.022f),
-        )
-        // pins
-        for (i in 0..2) {
-            val y = top + side * (0.22f + 0.28f * i)
-            drawLine(tint.copy(alpha = 0.7f), Offset(left - s * 0.07f, y), Offset(left, y), s * 0.02f)
+        fun node(x: Float, y: Float, r: Float, w: Float) {
+            drawCircle(tint, r * u, Offset(x * u, y * u), style = Stroke(sw(w)))
         }
-        // neuron tail: axon leaving the chip and branching into synapses
-        val start = Offset(left + side, top + side * 0.5f)
-        val mid = Offset(s * 0.74f, s * 0.5f)
-        drawLine(tint, start, mid, s * 0.028f)
-        for (i in -1..1) {
-            val end = Offset(s * 0.94f, s * 0.5f + i * s * 0.13f)
-            drawLine(tint.copy(alpha = 0.8f), mid, end, s * 0.022f)
-            drawCircle(tint, s * 0.024f, end)
+
+        // chip die + inner die
+        drawRoundRect(
+            color = tint,
+            topLeft = Offset(43.15f * u, 40.45f * u),
+            size = Size(21.7f * u, 21.7f * u),
+            cornerRadius = CornerRadius(3f * u),
+            style = Stroke(sw(2.3f)),
+        )
+        drawRoundRect(
+            color = tint,
+            topLeft = Offset(49.5f * u, 46.8f * u),
+            size = Size(9f * u, 9f * u),
+            cornerRadius = CornerRadius(1.4f * u),
+            style = Stroke(sw(1.5f)),
+        )
+
+        // pins between the dendrites (top, left, right)
+        val pins = listOf(
+            floatArrayOf(50.4f, 38.3f, 50.4f, 35.9f),
+            floatArrayOf(41f, 47.7f, 38.6f, 47.7f),
+            floatArrayOf(67f, 47.7f, 69.4f, 47.7f),
+            floatArrayOf(57.6f, 38.3f, 57.6f, 35.9f),
+            floatArrayOf(41f, 54.9f, 38.6f, 54.9f),
+            floatArrayOf(67f, 54.9f, 69.4f, 54.9f),
+        )
+        for (p in pins) {
+            drawLine(tint, Offset(p[0] * u, p[1] * u), Offset(p[2] * u, p[3] * u), sw(1.3f), StrokeCap.Round)
         }
-        drawCircle(tint, s * 0.03f, mid)
-        // still empty inside: this is a diagram, not a mascot
-        drawCircle(tint.copy(alpha = 0.9f), s * 0.012f, Offset(s * 0.5f, s * 0.5f))
+
+        // dendrites: top / left / right; each trace ends in a hollow node
+        // (polyline points, then the node: x, y, radius)
+        val dendrites = listOf(
+            floatArrayOf(54f, 38.3f, 54f, 32.1f) to floatArrayOf(54f, 29.3f, 2.1f),
+            floatArrayOf(47.8f, 38.3f, 47.8f, 36.1f, 44.71f, 32.11f) to floatArrayOf(43f, 29.9f, 2.1f),
+            floatArrayOf(60.2f, 38.3f, 60.2f, 36.1f, 63.29f, 32.11f) to floatArrayOf(65f, 29.9f, 2.1f),
+            floatArrayOf(41f, 51.3f, 34.2f, 51.3f) to floatArrayOf(31.4f, 51.3f, 2.1f),
+            floatArrayOf(41f, 45.3f, 37.6f, 45.3f, 33.68f, 42.52f) to floatArrayOf(31.4f, 40.9f, 2.1f),
+            floatArrayOf(41f, 57.3f, 37.6f, 57.3f, 33.68f, 60.08f) to floatArrayOf(31.4f, 61.7f, 2.1f),
+            floatArrayOf(67f, 51.3f, 73.8f, 51.3f) to floatArrayOf(76.6f, 51.3f, 2.1f),
+            floatArrayOf(67f, 45.3f, 70.4f, 45.3f, 74.32f, 42.52f) to floatArrayOf(76.6f, 40.9f, 2.1f),
+            floatArrayOf(67f, 57.3f, 70.4f, 57.3f, 74.32f, 60.08f) to floatArrayOf(76.6f, 61.7f, 2.1f),
+        )
+        for ((pts, nodeAt) in dendrites) {
+            val path = Path().apply {
+                moveTo(pts[0] * u, pts[1] * u)
+                var i = 2
+                while (i < pts.size) {
+                    lineTo(pts[i] * u, pts[i + 1] * u)
+                    i += 2
+                }
+            }
+            drawPath(path, tint, style = Stroke(sw(1.9f), cap = StrokeCap.Round, join = StrokeJoin.Round))
+            node(nodeAt[0], nodeAt[1], nodeAt[2], 1.4f)
+        }
+
+        // axon: down out of the die, then right, into three terminals
+        val axon = Path().apply {
+            moveTo(54f * u, 64.3f * u)
+            lineTo(54f * u, 68.9f * u)
+            cubicTo(54f * u, 72.9f * u, 56.2f * u, 74.6f * u, 58.6f * u, 74.6f * u)
+        }
+        drawPath(axon, tint, style = Stroke(sw(2.2f), cap = StrokeCap.Round, join = StrokeJoin.Round))
+
+        // terminal branches (control 1, control 2, tip) and their nodes
+        val terminals = listOf(
+            floatArrayOf(62.4f, 73.6f, 65.6f, 71.6f, 67.6f, 69.4f) to floatArrayOf(67.6f, 69.4f, 1f),
+            floatArrayOf(62.6f, 74.8f, 66.6f, 74.7f, 70.4f, 74.4f) to floatArrayOf(70.4f, 74.4f, 1f),
+            floatArrayOf(60.8f, 75.4f, 63f, 78f, 65.2f, 79.4f) to floatArrayOf(65.2f, 79.4f, 1f),
+        )
+        for ((curve, tip) in terminals) {
+            val path = Path().apply {
+                moveTo(58.6f * u, 74.6f * u)
+                cubicTo(curve[0] * u, curve[1] * u, curve[2] * u, curve[3] * u, curve[4] * u, curve[5] * u)
+            }
+            drawPath(path, tint, style = Stroke(sw(1.6f), cap = StrokeCap.Round, join = StrokeJoin.Round))
+            node(tip[0], tip[1], tip[2], 1.1f)
+        }
     }
 }
 

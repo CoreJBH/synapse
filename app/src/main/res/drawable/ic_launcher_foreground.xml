@@ -1,16 +1,16 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!--
-  Synapse mark: cyan chip die + neuron tail with three synapses.
+  Synapse mark: cyan chip die + neuron dendrites on three sides and one
+  axon sweeping down-right into three synapse terminals.
 
-  Geometry is laid out on the 108x108 adaptive-icon viewport and kept compact so
-  the launcher masks never crop it:
-    - everything inside x = 32..76, y = 28.4..78.4 (bbox centre (54, 54))
-    - farthest point sits at r ~ 27.5 from (54, 54), inside the 33 r (66 dp)
-      safe circle that circle / squircle masks show
-    - the chip die itself is a square 30x30 at (39,30)-(69,60), so it can never
-      read as squashed; the tail drops straight down and fans into three synapse
-      dots, keeping the composition left/right symmetric
-  Stroke widths: die 3.2, pins 2, axon 3, branches 2.2, synapse dots r 2.8.
+  Same geometry as NeuronMark in ui/Components.kt (single source: the
+  numbers below), redrawn from downloads/synapse-logo-ref.png.
+
+  108x108 adaptive-icon viewport. All ink is inside the 66 dp safe circle
+  (max radius 29.35 from (54,54)), so circle / squircle / rounded-square
+  masks never crop it. Ink bbox x 28.6..79.4, y 26.5..81.0 (centre (54,54)).
+  Strokes: die 2.3, traces 1.9, dendrite nodes 1.4 (r 2.1), axon 2.2,
+  branches 1.6, terminal nodes 1.1 (r 1.0), pins 1.3.
 -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="108dp"
@@ -18,38 +18,167 @@
     android:viewportWidth="108"
     android:viewportHeight="108">
 
-    <!-- chip die (square, 30 x 30) -->
+    <!-- chip die -->
     <path
-        android:pathData="M43,30 H65 A4,4 0 0 1 69,34 V56 A4,4 0 0 1 65,60 H43 A4,4 0 0 1 39,56 V34 A4,4 0 0 1 43,30 Z"
-        android:fillColor="#00000000"
+        android:pathData="M46.15,40.45 H61.85 A3,3 0 0 1 64.85,43.45 V59.15 A3,3 0 0 1 61.85,62.15 H46.15 A3,3 0 0 1 43.15,59.15 V43.45 A3,3 0 0 1 46.15,40.45 Z"
         android:strokeColor="#00E5FF"
-        android:strokeWidth="3.2"
+        android:strokeWidth="2.3"
         android:strokeLineJoin="round" />
 
     <!-- inner die -->
     <path
-        android:pathData="M48,37 H60 A2,2 0 0 1 62,39 V51 A2,2 0 0 1 60,53 H48 A2,2 0 0 1 46,51 V39 A2,2 0 0 1 48,37 Z"
-        android:fillColor="#00000000"
-        android:strokeColor="#6600E5FF"
-        android:strokeWidth="2" />
+        android:pathData="M50.9,46.8 H57.1 A1.4,1.4 0 0 1 58.5,48.2 V54.4 A1.4,1.4 0 0 1 57.1,55.8 H50.9 A1.4,1.4 0 0 1 49.5,54.4 V48.2 A1.4,1.4 0 0 1 50.9,46.8 Z"
+        android:strokeColor="#00E5FF"
+        android:strokeWidth="1.5"
+        android:strokeLineJoin="round" />
 
-    <!-- pins, three per side, mirrored -->
-    <path android:pathData="M33,38 H39" android:strokeColor="#9900E5FF" android:strokeWidth="2" android:strokeLineCap="round" />
-    <path android:pathData="M33,45 H39" android:strokeColor="#9900E5FF" android:strokeWidth="2" android:strokeLineCap="round" />
-    <path android:pathData="M33,52 H39" android:strokeColor="#9900E5FF" android:strokeWidth="2" android:strokeLineCap="round" />
-    <path android:pathData="M69,38 H75" android:strokeColor="#9900E5FF" android:strokeWidth="2" android:strokeLineCap="round" />
-    <path android:pathData="M69,45 H75" android:strokeColor="#9900E5FF" android:strokeWidth="2" android:strokeLineCap="round" />
-    <path android:pathData="M69,52 H75" android:strokeColor="#9900E5FF" android:strokeWidth="2" android:strokeLineCap="round" />
+    <!-- pins between the dendrites (top, left, right) -->
+    <path android:pathData="M50.4,38.3 L50.4,35.9"
+        android:strokeColor="#00E5FF" android:strokeWidth="1.3"
+        android:strokeLineCap="round" />
+    <path android:pathData="M41,47.7 L38.6,47.7"
+        android:strokeColor="#00E5FF" android:strokeWidth="1.3"
+        android:strokeLineCap="round" />
+    <path android:pathData="M67,47.7 L69.4,47.7"
+        android:strokeColor="#00E5FF" android:strokeWidth="1.3"
+        android:strokeLineCap="round" />
+    <path android:pathData="M57.6,38.3 L57.6,35.9"
+        android:strokeColor="#00E5FF" android:strokeWidth="1.3"
+        android:strokeLineCap="round" />
+    <path android:pathData="M41,54.9 L38.6,54.9"
+        android:strokeColor="#00E5FF" android:strokeWidth="1.3"
+        android:strokeLineCap="round" />
+    <path android:pathData="M67,54.9 L69.4,54.9"
+        android:strokeColor="#00E5FF" android:strokeWidth="1.3"
+        android:strokeLineCap="round" />
 
-    <!-- axon leaving the die, with its junction -->
-    <path android:pathData="M54,60 V66" android:strokeColor="#00E5FF" android:strokeWidth="3" android:strokeLineCap="round" />
-    <path android:pathData="M54,66 m-2.2,0 a2.2,2.2 0 1,0 4.4,0 a2.2,2.2 0 1,0 -4.4,0" android:fillColor="#00E5FF" />
+    <!-- dendrites: top / left / right, three each, ending in a hollow node -->
+    <path
+        android:pathData="M54,38.3 L54,32.1"
+        android:strokeColor="#00E5FF"
+        android:strokeWidth="1.9"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round" />
+    <path
+        android:pathData="M51.9,29.3 a2.1,2.1 0 1,0 4.2,0 a2.1,2.1 0 1,0 -4.2,0 Z"
+        android:strokeColor="#00E5FF"
+        android:strokeWidth="1.4" />
+    <path
+        android:pathData="M47.8,38.3 L47.8,36.1 L44.71,32.11"
+        android:strokeColor="#00E5FF"
+        android:strokeWidth="1.9"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round" />
+    <path
+        android:pathData="M40.9,29.9 a2.1,2.1 0 1,0 4.2,0 a2.1,2.1 0 1,0 -4.2,0 Z"
+        android:strokeColor="#00E5FF"
+        android:strokeWidth="1.4" />
+    <path
+        android:pathData="M60.2,38.3 L60.2,36.1 L63.29,32.11"
+        android:strokeColor="#00E5FF"
+        android:strokeWidth="1.9"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round" />
+    <path
+        android:pathData="M62.9,29.9 a2.1,2.1 0 1,0 4.2,0 a2.1,2.1 0 1,0 -4.2,0 Z"
+        android:strokeColor="#00E5FF"
+        android:strokeWidth="1.4" />
+    <path
+        android:pathData="M41,51.3 L34.2,51.3"
+        android:strokeColor="#00E5FF"
+        android:strokeWidth="1.9"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round" />
+    <path
+        android:pathData="M29.3,51.3 a2.1,2.1 0 1,0 4.2,0 a2.1,2.1 0 1,0 -4.2,0 Z"
+        android:strokeColor="#00E5FF"
+        android:strokeWidth="1.4" />
+    <path
+        android:pathData="M41,45.3 L37.6,45.3 L33.68,42.52"
+        android:strokeColor="#00E5FF"
+        android:strokeWidth="1.9"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round" />
+    <path
+        android:pathData="M29.3,40.9 a2.1,2.1 0 1,0 4.2,0 a2.1,2.1 0 1,0 -4.2,0 Z"
+        android:strokeColor="#00E5FF"
+        android:strokeWidth="1.4" />
+    <path
+        android:pathData="M41,57.3 L37.6,57.3 L33.68,60.08"
+        android:strokeColor="#00E5FF"
+        android:strokeWidth="1.9"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round" />
+    <path
+        android:pathData="M29.3,61.7 a2.1,2.1 0 1,0 4.2,0 a2.1,2.1 0 1,0 -4.2,0 Z"
+        android:strokeColor="#00E5FF"
+        android:strokeWidth="1.4" />
+    <path
+        android:pathData="M67,51.3 L73.8,51.3"
+        android:strokeColor="#00E5FF"
+        android:strokeWidth="1.9"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round" />
+    <path
+        android:pathData="M74.5,51.3 a2.1,2.1 0 1,0 4.2,0 a2.1,2.1 0 1,0 -4.2,0 Z"
+        android:strokeColor="#00E5FF"
+        android:strokeWidth="1.4" />
+    <path
+        android:pathData="M67,45.3 L70.4,45.3 L74.32,42.52"
+        android:strokeColor="#00E5FF"
+        android:strokeWidth="1.9"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round" />
+    <path
+        android:pathData="M74.5,40.9 a2.1,2.1 0 1,0 4.2,0 a2.1,2.1 0 1,0 -4.2,0 Z"
+        android:strokeColor="#00E5FF"
+        android:strokeWidth="1.4" />
+    <path
+        android:pathData="M67,57.3 L70.4,57.3 L74.32,60.08"
+        android:strokeColor="#00E5FF"
+        android:strokeWidth="1.9"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round" />
+    <path
+        android:pathData="M74.5,61.7 a2.1,2.1 0 1,0 4.2,0 a2.1,2.1 0 1,0 -4.2,0 Z"
+        android:strokeColor="#00E5FF"
+        android:strokeWidth="1.4" />
 
-    <!-- three synapses -->
-    <path android:pathData="M54,66 L44,73.5" android:strokeColor="#CC00E5FF" android:strokeWidth="2.2" android:strokeLineCap="round" />
-    <path android:pathData="M54,66 L54,76" android:strokeColor="#CC00E5FF" android:strokeWidth="2.2" android:strokeLineCap="round" />
-    <path android:pathData="M54,66 L64,73.5" android:strokeColor="#CC00E5FF" android:strokeWidth="2.2" android:strokeLineCap="round" />
-    <path android:pathData="M44,73.5 m-2.8,0 a2.8,2.8 0 1,0 5.6,0 a2.8,2.8 0 1,0 -5.6,0" android:fillColor="#00E5FF" />
-    <path android:pathData="M54,76 m-2.8,0 a2.8,2.8 0 1,0 5.6,0 a2.8,2.8 0 1,0 -5.6,0" android:fillColor="#00E5FF" />
-    <path android:pathData="M64,73.5 m-2.8,0 a2.8,2.8 0 1,0 5.6,0 a2.8,2.8 0 1,0 -5.6,0" android:fillColor="#00E5FF" />
+    <!-- axon: down from the die, then right, into three terminals -->
+    <path
+        android:pathData="M54,64.3 L54,68.9 C54,72.9 56.2,74.6 58.6,74.6"
+        android:strokeColor="#00E5FF"
+        android:strokeWidth="2.2"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round" />
+    <path
+        android:pathData="M58.6,74.6 C62.4,73.6 65.6,71.6 67.6,69.4"
+        android:strokeColor="#00E5FF"
+        android:strokeWidth="1.6"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round" />
+    <path
+        android:pathData="M66.6,69.4 a1,1 0 1,0 2,0 a1,1 0 1,0 -2,0 Z"
+        android:strokeColor="#00E5FF"
+        android:strokeWidth="1.1" />
+    <path
+        android:pathData="M58.6,74.6 C62.6,74.8 66.6,74.7 70.4,74.4"
+        android:strokeColor="#00E5FF"
+        android:strokeWidth="1.6"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round" />
+    <path
+        android:pathData="M69.4,74.4 a1,1 0 1,0 2,0 a1,1 0 1,0 -2,0 Z"
+        android:strokeColor="#00E5FF"
+        android:strokeWidth="1.1" />
+    <path
+        android:pathData="M58.6,74.6 C60.8,75.4 63,78 65.2,79.4"
+        android:strokeColor="#00E5FF"
+        android:strokeWidth="1.6"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round" />
+    <path
+        android:pathData="M64.2,79.4 a1,1 0 1,0 2,0 a1,1 0 1,0 -2,0 Z"
+        android:strokeColor="#00E5FF"
+        android:strokeWidth="1.1" />
 </vector>
