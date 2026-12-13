@@ -1,8 +1,11 @@
 package com.corejbh.synapse
 
+import android.graphics.Color
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.Surface
 import androidx.compose.ui.Modifier
@@ -20,6 +23,14 @@ class MainActivity : ComponentActivity() {
     private lateinit var chat: ChatStore
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        // targetSdk 36: Android 15+ draws every app edge to edge and ignores
+        // statusBarColor. Opt in explicitly on the older releases too, and keep
+        // the bars black with light icons so they read as part of the surface.
+        // The screens add their own WindowInsets padding on top of this.
+        enableEdgeToEdge(
+            statusBarStyle = SystemBarStyle.dark(Color.BLACK),
+            navigationBarStyle = SystemBarStyle.dark(Color.BLACK),
+        )
         super.onCreate(savedInstanceState)
         core = SynapseCore(FileStateStore(this))
         chat = ChatStore(PrefsKV(this))

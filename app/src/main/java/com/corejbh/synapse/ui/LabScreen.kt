@@ -7,10 +7,16 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -49,7 +55,12 @@ fun LabScreen(core: SynapseCore, onOpenDrawer: () -> Unit) {
         note = context.getString(R.string.lab_gate_done)
     }
 
-    Column(Modifier.fillMaxSize()) {
+    Column(
+        Modifier
+            .fillMaxSize()
+            // Edge to edge: the top bar clears the status bar and any cutout.
+            .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top)),
+    ) {
         TopBar(
             onDrawer = onOpenDrawer,
             chipLabel = if (learning) stringResource(R.string.lab_learning_on)
@@ -67,6 +78,8 @@ fun LabScreen(core: SynapseCore, onOpenDrawer: () -> Unit) {
             Modifier
                 .weight(1f)
                 .fillMaxWidth()
+                // The scrolling viewport stops above the navigation bar.
+                .navigationBarsPadding()
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = 14.dp),
         ) {
@@ -266,7 +279,12 @@ fun BenchScreen(core: SynapseCore, onOpenDrawer: () -> Unit) {
         note = context.getString(R.string.bench_log_saved, file.absolutePath)
     }
 
-    Column(Modifier.fillMaxSize()) {
+    Column(
+        Modifier
+            .fillMaxSize()
+            // Edge to edge: the top bar clears the status bar and any cutout.
+            .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top)),
+    ) {
         TopBar(
             onDrawer = onOpenDrawer,
             chipLabel = stringResource(R.string.drawer_bench),
@@ -279,6 +297,8 @@ fun BenchScreen(core: SynapseCore, onOpenDrawer: () -> Unit) {
             Modifier
                 .weight(1f)
                 .fillMaxWidth()
+                // The scrolling viewport stops above the navigation bar.
+                .navigationBarsPadding()
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = 14.dp),
         ) {

@@ -6,11 +6,16 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -112,7 +117,12 @@ fun ChatScreen(
         if (messages.isNotEmpty()) listState.animateScrollToItem(messages.size - 1)
     }
 
-    Column(Modifier.fillMaxSize()) {
+    Column(
+        Modifier
+            .fillMaxSize()
+            // Edge to edge: the top bar clears the status bar and any cutout.
+            .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top)),
+    ) {
         TopBar(
             onDrawer = onOpenDrawer,
             chipLabel = if (modeSnn) stringResource(R.string.mode_snn) else stringResource(R.string.mode_echo),
@@ -159,27 +169,36 @@ fun ChatScreen(
             }
         }
 
-        Row(
-            Modifier.fillMaxWidth().padding(horizontal = 18.dp),
-            verticalAlignment = Alignment.CenterVertically,
+        // Status line + input sit above the navigation bar and rise with the IME
+        // when the keyboard opens. safeDrawing's bottom inset is the larger of the
+        // navigation-bar and IME insets, so the two can never be added twice.
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom)),
         ) {
-            Text(
-                "${core.version()} · t=${core.timestep()} · mem ${core.memoryCount()}/8 · " +
-                    "LTP ${groupDigits(core.pdLtp())} / LTD ${groupDigits(core.pdLtd())}",
-                color = SynapseMuted,
-                fontSize = 9.sp,
-                fontFamily = FontFamily.Monospace,
-                modifier = Modifier.weight(1f),
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = 18.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    "${core.version()} · t=${core.timestep()} · mem ${core.memoryCount()}/8 · " +
+                        "LTP ${groupDigits(core.pdLtp())} / LTD ${groupDigits(core.pdLtd())}",
+                    color = SynapseMuted,
+                    fontSize = 9.sp,
+                    fontFamily = FontFamily.Monospace,
+                    modifier = Modifier.weight(1f),
+                )
+            }
+
+            PillInput(
+                value = input,
+                hint = stringResource(R.string.hint_input),
+                onValueChange = { input = it },
+                onSend = { send() },
+                onUnavailable = onUnavailable,
             )
         }
-
-        PillInput(
-            value = input,
-            hint = stringResource(R.string.hint_input),
-            onValueChange = { input = it },
-            onSend = { send() },
-            onUnavailable = onUnavailable,
-        )
     }
 }
 
