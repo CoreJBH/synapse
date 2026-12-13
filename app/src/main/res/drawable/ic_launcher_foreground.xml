@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Synapse mark: cyan chip die + neuron tail with three synapses. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <path
+        android:pathData="M32,34 H54 A5,5 0 0 1 59,39 V61 A5,5 0 0 1 54,66 H32 A5,5 0 0 1 27,61 V39 A5,5 0 0 1 32,34 Z"
+        android:fillColor="#00000000"
+        android:strokeColor="#00E5FF"
+        android:strokeWidth="3.2"
+        android:strokeLineJoin="round" />
+    <path
+        android:pathData="M38,44 H48 A2,2 0 0 1 50,46 V54 A2,2 0 0 1 48,56 H38 A2,2 0 0 1 36,54 V46 A2,2 0 0 1 38,44 Z"
+        android:fillColor="#00000000"
+        android:strokeColor="#6600E5FF"
+        android:strokeWidth="2" />
+    <path android:pathData="M21,41 H27" android:strokeColor="#9900E5FF" android:strokeWidth="2" />
+    <path android:pathData="M21,50 H27" android:strokeColor="#9900E5FF" android:strokeWidth="2" />
+    <path android:pathData="M21,59 H27" android:strokeColor="#9900E5FF" android:strokeWidth="2" />
+    <path android:pathData="M59,50 H72" android:strokeColor="#00E5FF" android:strokeWidth="3.2" android:strokeLineCap="round" />
+    <path android:pathData="M72,50 L86,40" android:strokeColor="#CC00E5FF" android:strokeWidth="2.2" android:strokeLineCap="round" />
+    <path android:pathData="M72,50 L86,50" android:strokeColor="#CC00E5FF" android:strokeWidth="2.2" android:strokeLineCap="round" />
+    <path android:pathData="M72,50 L86,60" android:strokeColor="#CC00E5FF" android:strokeWidth="2.2" android:strokeLineCap="round" />
+    <path android:pathData="M86,40 m-2.4,0 a2.4,2.4 0 1,0 4.8,0 a2.4,2.4 0 1,0 -4.8,0" android:fillColor="#00E5FF" />
+    <path android:pathData="M86,50 m-2.4,0 a2.4,2.4 0 1,0 4.8,0 a2.4,2.4 0 1,0 -4.8,0" android:fillColor="#00E5FF" />
+    <path android:pathData="M86,60 m-2.4,0 a2.4,2.4 0 1,0 4.8,0 a2.4,2.4 0 1,0 -4.8,0" android:fillColor="#00E5FF" />
+    <path android:pathData="M72,50 m-2.2,0 a2.2,2.2 0 1,0 4.4,0 a2.2,2.2 0 1,0 -4.4,0" android:fillColor="#00E5FF" />
+</vector>

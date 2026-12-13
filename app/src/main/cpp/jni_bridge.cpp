@@ -1,0 +1,256 @@
+// JNI surface for the Synapse SNN/HDC core.
+//
+// The Kotlin side owns one direct ByteBuffer (38400 bytes) and passes it in
+// once; every call writes raw state straight into that memory, so reading
+// V_mem or a spike never copies. See HANDOFF.md for the binary layout.
+
+#include <jni.h>
+
+#include <cstring>
+#include <cstdint>
+#include <string>
+
+#include "snn_core.h"
+
+namespace {
+
+synapse::Engine* gEngine = nullptr;
+uint8_t* gBuffer = nullptr;
+
+synapse::Engine* engine() {
+  if (!gEngine) {
+    gEngine = new synapse::Engine();  // once, outside any inference loop
+    gEngine->init(synapse::kSeedDefault);
+  }
+  return gEngine;
+}
+
+void writeSnapshot() {
+  if (gEngine && gBuffer) gEngine->writeSnapshot(gBuffer);
+}
+
+std::string toStd(JNIEnv* env, jstring s) {
+  if (!s) return std::string();
+  const char* p = env->GetStringUTFChars(s, nullptr);
+  if (!p) return std::string();
+  std::string out(p);
+  env->ReleaseStringUTFChars(s, p);
+  return out;
+}
+
+jintArray makeIntArray(JNIEnv* env, const jint* v, int n) {
+  jintArray arr = env->NewIntArray(n);
+  if (arr) env->SetIntArrayRegion(arr, 0, n, v);
+  return arr;
+}
+
+}  // namespace
+
+extern "C" {
+
+JNIEXPORT void JNICALL
+Java_com_corejbh_synapse_core_SynapseNative_nativeInit(JNIEnv* env, jobject,
+                                                       jobject buffer, jint seed) {
+  gBuffer = buffer ? (uint8_t*)env->GetDirectBufferAddress(buffer) : nullptr;
+  engine()->init((int)seed);
+  engine()->setStimulus("synapse");
+  writeSnapshot();
+}
+
+JNIEXPORT void JNICALL
+Java_com_corejbh_synapse_core_SynapseNative_nativeReset(JNIEnv*, jobject, jint seed) {
+  engine()->reset((int)seed);
+  engine()->setStimulus("synapse");
+  writeSnapshot();
+}
+
+JNIEXPORT void JNICALL
+Java_com_corejbh_synapse_core_SynapseNative_nativeStep(JNIEnv*, jobject, jint steps) {
+  engine()->step((int)steps);
+  writeSnapshot();
+}
+
+JNIEXPORT void JNICALL
+Java_com_corejbh_synapse_core_SynapseNative_nativeSetRunning(JNIEnv*, jobject, jboolean on) {
+  engine()->setRunning(on != 0);
+  writeSnapshot();
+}
+
+JNIEXPORT void JNICALL
+Java_com_corejbh_synapse_core_SynapseNative_nativeSetLearningEnabled(JNIEnv*, jobject,
+                                                                    jboolean on) {
+  engine()->setLearningEnabled(on != 0);
+  writeSnapshot();
+}
+
+JNIEXPORT void JNICALL
+Java_com_corejbh_synapse_core_SynapseNative_nativeSetStimulus(JNIEnv* env, jobject, jstring text) {
+  std::string s = toStd(env, text);
+  engine()->setStimulus(s.c_str());
+  writeSnapshot();
+}
+
+JNIEXPORT void JNICALL
+Java_com_corejbh_synapse_core_SynapseNative_nativeClearStimulus(JNIEnv*, jobject) {
+  engine()->clearStimulus();
+  writeSnapshot();
+}
+
+JNIEXPORT jint JNICALL
+Java_com_corejbh_synapse_core_SynapseNative_nativeTeach(JNIEnv* env, jobject, jstring text) {
+  std::string s = toStd(env, text);
+  int serial = engine()->teach(s.c_str());
+  writeSnapshot();
+  return (jint)serial;
+}
+
+JNIEXPORT jint JNICALL
+Java_com_corejbh_synapse_core_SynapseNative_nativeRecall(JNIEnv* env, jobject, jstring text) {
+  std::string s = toStd(env, text);
+  int ppm = engine()->recall(s.c_str());
+  writeSnapshot();
+  return (jint)ppm;
+}
+
+JNIEXPORT jstring JNICALL
+Java_com_corejbh_synapse_core_SynapseNative_nativeMemoryLabel(JNIEnv* env, jobject, jint i) {
+  const char* label = engine()->memoryLabel((int)i);
+  return env->NewStringUTF(label);
+}
+
+JNIEXPORT jint JNICALL
+Java_com_corejbh_synapse_core_SynapseNative_nativeLastRecallSerial(JNIEnv*, jobject) {
+  return (jint)engine()->lastRecallSerial();
+}
+
+JNIEXPORT jint JNICALL
+Java_com_corejbh_synapse_core_SynapseNative_nativeLastSnnPpm(JNIEnv*, jobject) {
+  return (jint)engine()->lastSnnPpm();
+}
+
+JNIEXPORT jint JNICALL
+Java_com_corejbh_synapse_core_SynapseNative_nativeLastHdcPpm(JNIEnv*, jobject) {
+  return (jint)engine()->lastHdcPpm();
+}
+
+JNIEXPORT jint JNICALL
+Java_com_corejbh_synapse_core_SynapseNative_nativeWeight(JNIEnv*, jobject, jint pre, jint post) {
+  if (pre < 0 || pre >= synapse::kL0 || post < 0 || post >= synapse::kL1) return 0;
+  return (jint)engine()->weight((int)pre, (int)post);
+}
+
+JNIEXPORT jint JNICALL
+Java_com_corejbh_synapse_core_SynapseNative_nativeDroppedEvents(JNIEnv*, jobject) {
+  return (jint)engine()->droppedEvents();
+}
+
+JNIEXPORT jint JNICALL
+Java_com_corejbh_synapse_core_SynapseNative_nativeDebugOverflow(JNIEnv*, jobject, jint events) {
+  int dropped = engine()->debugOverflow((int)events);
+  writeSnapshot();
+  return (jint)dropped;
+}
+
+JNIEXPORT jlong JNICALL
+Java_com_corejbh_synapse_core_SynapseNative_nativeStateHash(JNIEnv*, jobject) {
+  return (jlong)engine()->stateHash();
+}
+
+JNIEXPORT jstring JNICALL
+Java_com_corejbh_synapse_core_SynapseNative_nativeVersion(JNIEnv* env, jobject) {
+  return env->NewStringUTF("SNN/HDC Core v0.1 (No LLM)");
+}
+
+// State persistence: the app writes these bytes to filesDir so a learned
+// memory survives a process restart.
+JNIEXPORT jbyteArray JNICALL
+Java_com_corejbh_synapse_core_SynapseNative_nativeSerialize(JNIEnv* env, jobject) {
+  size_t n = engine()->serializedSize();
+  jbyteArray arr = env->NewByteArray((jsize)n);
+  if (!arr) return nullptr;
+  static uint8_t scratch[72000];
+  if (n > sizeof(scratch)) return nullptr;
+  size_t written = engine()->serialize(scratch, sizeof(scratch));
+  if (written == 0) return nullptr;
+  env->SetByteArrayRegion(arr, 0, (jsize)written, (const jbyte*)scratch);
+  return arr;
+}
+
+JNIEXPORT jboolean JNICALL
+Java_com_corejbh_synapse_core_SynapseNative_nativeDeserialize(JNIEnv* env, jobject, jbyteArray data) {
+  if (!data) return JNI_FALSE;
+  jsize len = env->GetArrayLength(data);
+  static uint8_t scratch[72000];
+  if (len <= 0 || (size_t)len > sizeof(scratch)) return JNI_FALSE;
+  env->GetByteArrayRegion(data, 0, len, (jbyte*)scratch);
+  bool ok = engine()->deserialize(scratch, (size_t)len);
+  writeSnapshot();
+  return ok ? JNI_TRUE : JNI_FALSE;
+}
+
+// Runs the whole Kaya gate suite on fresh internal engines and returns it as
+// ints: [pass, reproRuns, reproIdentical, saturations, int32Errors,
+//  int16Errors, steps, gaps, drops, ringWraps, overflowDropped, overflowBuffer,
+//  recallBefore, recallAfter, recallAfterReload, recallUnrelated,
+//  recallAblation, ltp, ltd, memoryCount]
+JNIEXPORT jintArray JNICALL
+Java_com_corejbh_synapse_core_SynapseNative_nativeRunGate(JNIEnv* env, jobject) {
+  synapse::GateReport g = synapse::runQaGate(synapse::kSeedDefault);
+  jint v[20] = {g.pass,
+                g.reproRuns,
+                g.reproIdentical,
+                g.reproSaturations,
+                g.reproInt32Errors,
+                g.reproInt16Errors,
+                g.stepsRun,
+                g.stepGaps,
+                g.droppedEvents,
+                g.ringWraps,
+                g.overflowDropped,
+                g.overflowBuffer,
+                g.recallBefore,
+                g.recallAfter,
+                g.recallAfterReload,
+                g.recallUnrelated,
+                g.recallAblation,
+                g.ltp,
+                g.ltd,
+                g.memoryCount};
+  return makeIntArray(env, v, 20);
+}
+
+// Neuron Tap Inspector: the strongest incoming synapses of one neuron.
+// Fills (pre, w, dW-flag) triples sorted by |w| descending; returns the count.
+JNIEXPORT jint JNICALL
+Java_com_corejbh_synapse_core_SynapseNative_nativeTopIncoming(JNIEnv* env, jobject, jint neuronId,
+                                                              jintArray outPre, jintArray outW) {
+  int id = (int)neuronId;
+  if (id < synapse::kL1Index || id >= synapse::kNeurons) return 0;
+  int post = id - synapse::kL1Index;
+  int n = 0;
+  jint pres[64];
+  jint ws[64];
+  for (int pre = 0; pre < synapse::kL0; ++pre) {
+    int w = engine()->weight(pre, post);
+    int abs = w < 0 ? -w : w;
+    // insertion into a small top-8 list
+    int pos = n;
+    while (pos > 0 && ws[pos - 1] < abs) --pos;
+    if (pos >= 8) continue;
+    int limit = n < 8 ? n : 7;
+    for (int k = limit; k > pos; --k) {
+      pres[k] = pres[k - 1];
+      ws[k] = ws[k - 1];
+    }
+    pres[pos] = pre;
+    ws[pos] = abs;
+    if (n < 8) ++n;
+  }
+  if (outPre && outW) {
+    env->SetIntArrayRegion(outPre, 0, n, pres);
+    env->SetIntArrayRegion(outW, 0, n, ws);
+  }
+  return (jint)n;
+}
+
+}  // extern "C"

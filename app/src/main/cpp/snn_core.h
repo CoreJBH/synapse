@@ -1,0 +1,324 @@
+// Synapse SNN/HDC core v0.1 — deterministic, allocation-free inference.
+//
+// This engine is deliberately small and honest: it is a spiking neural network
+// (LIF neurons, dense int16 synapses, STDP) coupled to a hyperdimensional
+// computing (HDC) token encoder. It is NOT a language model. Every number it
+// shows is computed here, on the device, offline.
+//
+// Fixed-point contract
+// --------------------
+//   V_mem, theta  : int32_t, microvolts (uV).  -70 mV == -70000.
+//   synapse w     : int16_t, range [-512, 512], 1 LSB == 16 uV of drive.
+//   dW            : int16_t delta applied to w.
+//   similarity    : int32_t parts-per-million (0..1000000), integer only
+//                   (no float anywhere -> bit-identical on every platform).
+//
+// No malloc/new happens after init(): every buffer is fixed size and lives in
+// the Engine object itself.
+//
+// The binary snapshot layout is shared with Kotlin (SynapseBufferLayout.kt) and
+// documented in HANDOFF.md. Change all three together.
+
+#pragma once
+
+#include <cstdint>
+#include <cstddef>
+
+namespace synapse {
+
+// ---------------------------------------------------------------- dimensions
+constexpr int kNeurons    = 256;   // total neurons
+constexpr int kL0         = 160;   // input layer (HDC projection)
+constexpr int kL1         = 96;    // assembly layer (learned)
+constexpr int kL0Index    = 0;     // L0 occupies [0, 160)
+constexpr int kL1Index    = kL0;   // L1 occupies [160, 256)
+constexpr int kHdcDim     = 1024;  // hypervector dimension
+constexpr int kRingCap    = 512;   // spike ring entries kept for display
+constexpr int kDwCap      = 256;   // dW delta entries kept for display
+constexpr int kMaxMem     = 8;     // memory slots
+constexpr int kAssemblyK  = 20;    // neurons that make up a memory assembly
+constexpr int kMaxTokens  = 96;    // tokens taken from one input string
+constexpr int kGridN      = 64;    // weight grid is kGridN x kGridN
+constexpr int kPresSteps  = 24;    // timesteps used to present one vector
+constexpr int kLabelLen   = 160;   // bytes kept per memory label (UTF-8)
+constexpr int kVersion    = 1;
+constexpr int kSeedDefault = 42;
+
+// ------------------------------------------------------------ buffer sections
+// Snapshot buffer: one ByteBuffer.allocateDirect(38400) owned by Kotlin.
+// All fields little-endian. Write order is guarded by versionCounter (seqlock:
+// odd while a write is in progress, even when consistent).
+namespace layout {
+constexpr int kVersionCounter     = 0;      // int32  seqlock
+constexpr int kTimestep           = 4;      // int32  simulated ms
+constexpr int kSequenceId         = 8;      // int32  steps since reset
+constexpr int kDroppedEvents      = 12;     // int32  events lost by the core
+constexpr int kSeed               = 16;     // int32
+constexpr int kBufferBytes        = 20;     // int32
+constexpr int kNeuronCount        = 24;     // int32
+constexpr int kSynapseCount       = 28;     // int32
+constexpr int kRingCount          = 32;     // int32  valid entries in ring
+constexpr int kRingHead           = 36;     // int32  next write slot
+constexpr int kLtpCount           = 40;     // int32  cumulative LTP events
+constexpr int kLtdCount           = 44;     // int32  cumulative LTD events
+constexpr int kMemoryCount        = 48;     // int32  memories stored
+constexpr int kLastRecallSerial   = 52;     // int32  memory serial, -1 = none
+constexpr int kLastRecallScorePpm = 56;     // int32  0..1000000
+constexpr int kFlags              = 60;     // int32  bit0 running, bit1 learning,
+                                            //        bit2 stimulus, bit3 teaching
+
+constexpr int kVmem               = 64;     // int32 x 256   uV
+constexpr int kTheta              = 1088;   // int32 x 256   uV
+constexpr int kSpikeMask          = 2112;   // uint32 x 8    (256 bits)
+constexpr int kRing               = 2144;   // 512 x {int32 neuronId, int32 layer,
+                                            //        int32 timestep, int32 seq}
+constexpr int kRingStride         = 16;
+constexpr int kDwTable            = 10336;  // 256 x {int16 pre, int16 post,
+                                            //        int16 dW, int16 flags}
+constexpr int kDwStride           = 8;
+constexpr int kWeightGrid         = 12384;  // int16 x 64 x 64 (sampled w)
+constexpr int kMemorySignature    = 20576;  // 8 x uint32[8] (256-bit assembly)
+constexpr int kMemoryScore        = 20832;  // int32 x 8     last score per slot
+constexpr int kMemoryHdc          = 20864;  // int16 x 8 x 1024
+constexpr int kActivity           = 37248;  // int32 x 256   spikes since reset
+constexpr int kTelemetry          = 38272;  // int32 x 8
+constexpr int kTelGapSteps        = 38272;
+constexpr int kTelRingWraps       = 38276;
+constexpr int kTelSaturations     = 38280;
+constexpr int kTelWeightClamps    = 38284;
+constexpr int kTelStepsRequested  = 38288;
+constexpr int kTelLearnOps        = 38292;
+constexpr int kTelRecallOps       = 38296;
+constexpr int kTelReserved        = 38300;
+
+constexpr int kTotalBytes         = 38400;  // == kBufferBytes field
+}  // namespace layout
+
+// --------------------------------------------------------------- core types
+// xorshift64* — explicit state, so a saved engine resumes the exact stream.
+struct Rng {
+  uint64_t s;
+  void seed(int32_t seed) {
+    s = 0x9E3779B97F4A7C15ull ^ (uint64_t)(uint32_t)seed;
+    if (s == 0) s = 0x9E3779B97F4A7C15ull;
+    for (int i = 0; i < 4; ++i) next();
+  }
+  uint32_t next() {
+    s ^= s >> 12;
+    s ^= s << 25;
+    s ^= s >> 27;
+    return (uint32_t)((s * 2685821657736338717ull) >> 32);
+  }
+  int32_t range(int32_t n) { return (int32_t)(next() % (uint32_t)n); }
+};
+
+struct RingEntry {
+  int32_t neuronId;
+  int32_t layer;
+  int32_t timestep;
+  int32_t seq;
+};
+
+struct DwEntry {
+  int16_t pre;
+  int16_t post;
+  int16_t delta;
+  int16_t flags;  // 1 = LTP, 2 = LTD
+};
+
+struct Memory {
+  int16_t  hdc[kHdcDim];          // signed accumulation of taught vectors
+  int16_t  profile[kL1];          // L1 spike profile seen while teaching
+  uint32_t signature[kNeurons / 32];
+  int32_t  teachLtp;
+  int32_t  teachLtd;
+  int32_t  assemblySpikes;
+  int32_t  serial;
+  int32_t  reserved;
+  char     label[kLabelLen];
+};
+
+// Result of the Kaya QA gate suite (see runQaGate()).
+struct GateReport {
+  int      pass;               // 1 when every gate below passes
+  int      reproRuns;          // runs compared (3)
+  int      reproIdentical;     // runs whose hash matched run 0
+  uint64_t reproHash[3];
+  int      reproSaturations;   // must be 0
+  int      reproInt32Errors;   // must be 0
+  int      reproInt16Errors;   // must be 0
+  int      stepsRun;           // 10000
+  int      stepGaps;           // timesteps skipped (must be 0)
+  int      droppedEvents;      // processing drops (must be 0)
+  int      ringWraps;          // display-ring overwrites (informational)
+  int      overflowDropped;    // dropped counter from the overflow test
+  int      overflowBuffer;     // same counter as read back from the snapshot
+  int      recallBefore;       // correct recalls out of 10 (<= 1 required)
+  int      recallAfter;        // (>= 9 required)
+  int      recallAfterReload;  // (>= 9 required)
+  int      recallUnrelated;    // false recalls out of 10 (<= 1 required)
+  int      recallAblation;     // with learning OFF (<= 1 required)
+  int      ltp;
+  int      ltd;
+  int      memoryCount;
+};
+
+// --------------------------------------------------------------- QA fixture
+// The single learned fact and its ten paraphrased cues, plus ten unrelated
+// cues. Shared by the C++ gate test, the Lab screen and the docs so that what
+// the test proves and what the UI shows are the same experiment.
+struct QaCase {
+  const char* taught;
+  const char* cues[10];
+  const char* unrelated[10];
+};
+
+const QaCase& qaCase();
+
+// ------------------------------------------------------------------- engine
+class Engine {
+ public:
+  Engine();
+
+  // Reset every arena to the deterministic initial state for `seed`.
+  void init(int seed);
+  void reset(int seed);
+
+  void setRunning(bool on);
+  bool running() const { return running_; }
+  void setLearningEnabled(bool on);
+  bool learningEnabled() const { return learningEnabled_; }
+
+  // Advance `steps` timesteps. steps == 1 is the UI "+1dt".
+  void step(int steps);
+  void stepOnce() { step(1); }
+
+  // Text stimulus (drives L0 while it is set). Empty string clears it.
+  void setStimulus(const char* utf8);
+  void clearStimulus() { hasStimulus_ = false; }
+
+  // Teach one memory: present the text, run STDP, keep the L1 assembly.
+  // Returns the memory serial, or -1 when the memory could not be formed
+  // (learning disabled / empty input).
+  int teach(const char* utf8);
+
+  // Recall: present the cue, score every memory, return best score in ppm.
+  // Sets lastRecallSerial()/lastRecallScorePpm(). Does not change weights.
+  int recall(const char* utf8);
+
+  int lastRecallSerial() const { return lastRecallSerial_; }
+  int lastRecallScorePpm() const { return lastRecallScore_; }
+  int memoryCount() const { return memCount_; }
+  const char* memoryLabel(int index) const;
+  int memoryScorePpm(int index) const { return memoryScore_[index]; }
+  int lastSnnPpm() const { return lastSnnPpm_; }
+  int lastHdcPpm() const { return lastHdcPpm_; }
+  static int tokenCount(const char* utf8);
+
+  int timestep() const { return timestep_; }
+  int sequenceId() const { return seqId_; }
+  int droppedEvents() const { return dropped_; }
+  int ringWraps() const { return ringWraps_; }
+  int saturations() const { return saturations_; }
+  int stepGaps() const { return stepGaps_; }
+  int weightClamps() const { return weightClamps_; }
+  int ltpCount() const { return ltp_; }
+  int ltdCount() const { return ltd_; }
+  int32_t vmem(int n) const { return v_[n]; }
+  int32_t theta(int n) const { return theta_[n]; }
+  int16_t weight(int pre, int post) const { return w_[(pre * kL1) + post]; }
+  uint64_t stateHash() const;
+
+  // Copy the raw state into a Kotlin-owned direct ByteBuffer.
+  void writeSnapshot(uint8_t* base) const;
+
+  // Snapshot for persistence (survives process death).
+  size_t serializedSize() const;
+  size_t serialize(uint8_t* out, size_t cap) const;
+  bool deserialize(const uint8_t* in, size_t len);
+
+  // Test-only: force `events` synthetic spike deliveries through the input
+  // queue, overflowing it on purpose so droppedEvents can be observed.
+  int debugOverflow(int events);
+
+  // Encode text into a bipolar (int8 +-1) hypervector. Deterministic per seed.
+  static void encodeText(const char* utf8, int seed, int8_t out[kHdcDim]);
+
+ private:
+  void stepInternal(bool allowLearning);
+  void present(const int8_t* vec, bool learn, int reps, int32_t* counts);
+  void applyStdp(int pre, int post, bool ltp);
+  void homeostaticRenormalize();
+  void recordDw(int pre, int post, int delta, bool ltp);
+  void recordSpike(int neuron, int layer);
+  void computeStimulusCurrent(const int8_t* vec);
+  void residualCounts(const int32_t* counts, int32_t* out) const;
+  void scoreMemories(const int8_t* vec, const int32_t* counts, int32_t* outPpm);
+
+  // --- state
+  int32_t  v_[kNeurons];
+  int32_t  theta_[kNeurons];
+  int32_t  baseTheta_[kNeurons];
+  int32_t  pending_[kNeurons];       // drive accumulated for the next step
+  int32_t  stimCurrent_[kL0];        // precomputed L0 drive for the stimulus
+  int32_t  l1Bias_[kL1];             // intrinsic excitability of L1 neurons
+  int32_t  adaptRate_[kNeurons];     // long-run firing rate (Q12), baseline
+  int32_t  presBaseline_[kNeurons];  // baseline captured when a cue started
+  int      presSteps_;               // steps in the current presentation
+  int32_t  sumV_[kL1];               // V_mem accumulated over a presentation
+  int32_t  actProfile_[kL1];         // mean L1 activation of the last presentation
+  int16_t  preTrace_[kNeurons];
+  int16_t  postTrace_[kNeurons];
+  int16_t  w_[kL0 * kL1];
+  uint8_t  refractory_[kNeurons];
+  uint8_t  firedMask_[kNeurons];
+  int32_t  act_[kNeurons];
+
+  RingEntry ring_[kRingCap];
+  int       ringHead_;
+  int       ringCount_;
+  uint32_t  ringWraps_;
+
+  DwEntry  dw_[kDwCap];
+  int      dwHead_;
+  int      dwCount_;
+
+  Memory   memories_[kMaxMem];
+  int      memCount_;
+  int      memNext_;
+  int32_t  memoryScore_[kMaxMem];
+  int32_t  snnPpm_[kMaxMem];
+  int32_t  hdcPpm_[kMaxMem];
+
+  int8_t   stimulus_[kHdcDim];
+  bool     hasStimulus_;
+
+  Rng      rng_;
+
+  int      seed_;
+  int      timestep_;
+  int      seqId_;
+  int      spikeSeq_;
+  int      dropped_;
+  int      saturations_;
+  int      weightClamps_;
+  int      driveClamps_;
+  int      stepGaps_;
+  int      learnOps_;
+  int      recallOps_;
+  int      stepsRequested_;
+  int      ltp_;
+  int      ltd_;
+  int      lastRecallSerial_;
+  int      lastRecallScore_;
+  int      lastSnnPpm_;
+  int      lastHdcPpm_;
+  bool     running_;
+  bool     learningEnabled_;
+};
+
+// Run the whole Kaya QA gate suite (reproducibility, zero-gap/zero-drop,
+// 1-memory learn/recall + ablation) on a fresh engine. ~2-4 s on a phone.
+GateReport runQaGate(int seed);
+
+}  // namespace synapse

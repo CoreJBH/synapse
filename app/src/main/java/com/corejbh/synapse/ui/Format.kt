@@ -1,0 +1,37 @@
+package com.corejbh.synapse.ui
+
+/** Number formatting shared by every screen. Pure Kotlin, no Compose imports,
+ *  so the JVM unit tests can check it without an Android runtime. */
+
+/** "1234567" -> "1,234,567" without a formatter per frame. */
+fun groupDigits(value: Int): String {
+    val negative = value < 0
+    var v = if (negative) -value.toLong() else value.toLong()
+    val sb = StringBuilder()
+    while (v >= 1000) {
+        val part = (v % 1000).toInt()
+        sb.insert(0, part.toString().padStart(3, '0'))
+        sb.insert(0, ',')
+        v /= 1000
+    }
+    sb.insert(0, v.toString())
+    if (negative) sb.insert(0, '-')
+    return sb.toString()
+}
+
+/** -73000 uV -> "-73.000" (mV) */
+fun microVoltsToMv(uv: Int): String {
+    val sign = if (uv < 0) "-" else ""
+    val abs = kotlin.math.abs(uv.toLong())
+    val whole = abs / 1000
+    val frac = (abs % 1000).toString().padStart(3, '0')
+    return "$sign$whole.$frac"
+}
+
+/** 0..1000000 ppm -> "0.000" */
+fun ppmToString(ppm: Int): String {
+    val clamped = ppm.coerceIn(0, 1_000_000)
+    val whole = clamped / 1_000_000
+    val frac = ((clamped % 1_000_000) / 1000).toString().padStart(3, '0')
+    return "$whole.$frac"
+}

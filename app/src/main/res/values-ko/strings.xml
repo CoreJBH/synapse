@@ -1,0 +1,92 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Synapse</string>
+    <string name="badge_no_llm">SNN/HDC v0.1 · No LLM</string>
+    <string name="status_empty">오프라인으로 도는 스파이킹 기억 코어.</string>
+    <string name="hint_input">코어에 무언가 가르쳐 보거나, 기억을 되물어 보세요…</string>
+    <string name="coming_soon">준비 중입니다 — 아직 코어에 연결되지 않았습니다.</string>
+    <string name="new_chat_title">새 대화</string>
+
+    <string name="mode_snn">SNN</string>
+    <string name="mode_echo">Echo</string>
+
+    <string name="chat_echo">에코 (코어 스텝 없음): %1$s</string>
+    <string name="chat_learning_off">STDP OFF (Ablation) — 아무것도 저장되지 않았습니다.</string>
+    <string name="chat_learn">기억 #%1$d 학습됨 · LTP %2$d / LTD %3$d</string>
+    <string name="chat_match">기억 #%1$d 일치 — %2$s</string>
+    <string name="chat_no_match">저장된 기억과 일치 없음</string>
+    <string name="chat_score">점수 %1$s · SNN %2$s · HDC %3$s</string>
+
+    <string name="brain_running">RUN</string>
+    <string name="brain_paused">PAUSED</string>
+    <string name="brain_timestep">timestep</string>
+    <string name="brain_sequence">sequenceId</string>
+    <string name="brain_dropped">droppedEvents</string>
+    <string name="brain_seed">seed</string>
+    <string name="brain_bytes">bufferBytes</string>
+    <string name="brain_ring_wraps">ringWraps</string>
+    <string name="brain_saturation">saturations</string>
+    <string name="brain_trace">V_mem · N%1$d · 문턱 %2$s mV</string>
+    <string name="brain_tap">뉴런 탭 인스펙터 — 셀을 누르세요</string>
+    <string name="brain_tap_hint">N%1$d · V_mem %2$s mV · 입력 시냅스 상위</string>
+    <string name="brain_spikes">생 스파이크 스트림</string>
+    <string name="brain_no_spikes">아직 링에 스파이크가 없습니다</string>
+    <string name="brain_dw">ΔW · LTP %1$s / LTD %2$s</string>
+    <string name="brain_no_dw">아직 기록된 가소성 변화가 없습니다</string>
+    <string name="brain_grid">가중치 격자 · 64×64 샘플 · 빨강 −/시안 +</string>
+    <string name="brain_run">실행</string>
+    <string name="brain_pause">일시정지</string>
+    <string name="brain_step">+1 dt</string>
+    <string name="brain_reset">리셋 (시드)</string>
+
+    <string name="drawer_chat">Chat</string>
+    <string name="drawer_brain">Brain</string>
+    <string name="drawer_lab">Lab</string>
+    <string name="drawer_bench">Bench</string>
+    <string name="drawer_history">대화 이력</string>
+    <string name="drawer_empty_history">아직 대화가 없습니다.</string>
+    <string name="drawer_footer">오프라인 · int8 HDC · int16 LIF/STDP</string>
+
+    <string name="lab_title">Lab · 1-기억 테스트</string>
+    <string name="lab_subtitle">C++17 테스트와 같은 게이트를 이 기기에서 돌립니다.</string>
+    <string name="lab_learning_on">STDP ON</string>
+    <string name="lab_learning_off">STDP OFF</string>
+    <string name="lab_run_gate">QA 게이트 실행</string>
+    <string name="lab_restart">재시작 · 상태 재로드</string>
+    <string name="lab_reloaded">저장 상태 %1$d B 재로드됨</string>
+    <string name="lab_teach">가르치고 회상</string>
+    <string name="lab_fixture">내 강아지 이름은 콩이야</string>
+    <string name="lab_teach_result">#%1$d 학습 · 회상 %2$d/10</string>
+    <string name="lab_reset">코어 리셋</string>
+    <string name="lab_reset_done">코어를 시드 42로 리셋했습니다</string>
+    <string name="lab_gates">Kaya 게이트</string>
+    <string name="lab_repro">재현성 (3회)</string>
+    <string name="lab_zero">10,000 스텝 · gap/drop</string>
+    <string name="lab_overflow">오버플로 카운터 코어/UI</string>
+    <string name="lab_before">학습 전 회상</string>
+    <string name="lab_after">학습 후 회상</string>
+    <string name="lab_reload">재시작 후 회상</string>
+    <string name="lab_unrelated">무관한 큐 오회상</string>
+    <string name="lab_ablation">학습 OFF 회상</string>
+    <string name="lab_pass">PASS — 모든 게이트 통과</string>
+    <string name="lab_fail">FAIL — 빨간 항목을 보세요</string>
+    <string name="lab_ablation_note">학습이 OFF입니다: teach()가 기억을 저장하지 않으므로 회상은 실패해야 합니다.</string>
+    <string name="lab_state">상태</string>
+    <string name="lab_state_file">저장된 상태 파일</string>
+    <string name="lab_memories">기억 슬롯</string>
+    <string name="lab_gate_done">게이트 실행 완료</string>
+
+    <string name="bench_title">Bench</string>
+    <string name="bench_subtitle">시뮬레이션 수치가 아니라 이 기기에서 잰 값입니다.</string>
+    <string name="bench_run">지연 측정</string>
+    <string name="bench_save">로그 저장</string>
+    <string name="bench_latency">지연 (벽시계)</string>
+    <string name="bench_ram">힙 사용량</string>
+    <string name="bench_repro">상태 해시 ×3 (리셋, 학습, 500 스텝)</string>
+    <string name="bench_zero">무결성 카운터</string>
+    <string name="bench_overflow">오버플로 테스트 (테스트 전용)</string>
+    <string name="bench_overflow_run">이벤트 1024+777 밀어넣기</string>
+    <string name="bench_device">실기기 측정 남음</string>
+    <string name="bench_device_note">턴당 p95 ≤ 500 ms, 피크 RAM ≤ 256 MB, 10분 크래시·발열·배터리: 아직 측정 전입니다.</string>
+    <string name="bench_log_saved">로그 저장됨: %1$s</string>
+</resources>

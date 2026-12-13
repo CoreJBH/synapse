@@ -1,0 +1,92 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Synapse</string>
+    <string name="badge_no_llm">SNN/HDC v0.1 · No LLM</string>
+    <string name="status_empty">オフラインで動くスパイキング記憶コア。</string>
+    <string name="hint_input">コアに何か教えるか、記憶を尋ねてください…</string>
+    <string name="coming_soon">準備中です — まだコアに接続されていません。</string>
+    <string name="new_chat_title">新しい会話</string>
+
+    <string name="mode_snn">SNN</string>
+    <string name="mode_echo">Echo</string>
+
+    <string name="chat_echo">エコー（コアステップなし）: %1$s</string>
+    <string name="chat_learning_off">STDP OFF（アブレーション） — 何も保存されていません。</string>
+    <string name="chat_learn">記憶 #%1$d を学習 · LTP %2$d / LTD %3$d</string>
+    <string name="chat_match">記憶 #%1$d に一致 — %2$s</string>
+    <string name="chat_no_match">保存済み記憶に一致なし</string>
+    <string name="chat_score">スコア %1$s · SNN %2$s · HDC %3$s</string>
+
+    <string name="brain_running">RUN</string>
+    <string name="brain_paused">PAUSED</string>
+    <string name="brain_timestep">timestep</string>
+    <string name="brain_sequence">sequenceId</string>
+    <string name="brain_dropped">droppedEvents</string>
+    <string name="brain_seed">seed</string>
+    <string name="brain_bytes">bufferBytes</string>
+    <string name="brain_ring_wraps">ringWraps</string>
+    <string name="brain_saturation">saturations</string>
+    <string name="brain_trace">V_mem · N%1$d · しきい値 %2$s mV</string>
+    <string name="brain_tap">ニューロンタップ検査 — セルを押す</string>
+    <string name="brain_tap_hint">N%1$d · V_mem %2$s mV · 入力シナプス上位</string>
+    <string name="brain_spikes">生スパイクストリーム</string>
+    <string name="brain_no_spikes">リングにまだスパイクがありません</string>
+    <string name="brain_dw">ΔW · LTP %1$s / LTD %2$s</string>
+    <string name="brain_no_dw">記録された可塑性変化はまだありません</string>
+    <string name="brain_grid">重みグリッド · 64×64 サンプル · 赤 −/シアン +</string>
+    <string name="brain_run">実行</string>
+    <string name="brain_pause">一時停止</string>
+    <string name="brain_step">+1 dt</string>
+    <string name="brain_reset">リセット（シード）</string>
+
+    <string name="drawer_chat">Chat</string>
+    <string name="drawer_brain">Brain</string>
+    <string name="drawer_lab">Lab</string>
+    <string name="drawer_bench">Bench</string>
+    <string name="drawer_history">会話履歴</string>
+    <string name="drawer_empty_history">まだ会話がありません。</string>
+    <string name="drawer_footer">オフライン · int8 HDC · int16 LIF/STDP</string>
+
+    <string name="lab_title">Lab · 1メモリテスト</string>
+    <string name="lab_subtitle">C++17 テストと同じゲートをこの端末で実行します。</string>
+    <string name="lab_learning_on">STDP ON</string>
+    <string name="lab_learning_off">STDP OFF</string>
+    <string name="lab_run_gate">QA ゲート実行</string>
+    <string name="lab_restart">再起動・状態リロード</string>
+    <string name="lab_reloaded">保存状態 %1$d B をリロード</string>
+    <string name="lab_teach">教えて想起</string>
+    <string name="lab_fixture">내 강아지 이름은 콩이야</string>
+    <string name="lab_teach_result">#%1$d 学習 · 想起 %2$d/10</string>
+    <string name="lab_reset">コアリセット</string>
+    <string name="lab_reset_done">コアをシード42にリセットしました</string>
+    <string name="lab_gates">Kaya ゲート</string>
+    <string name="lab_repro">再現性（3回）</string>
+    <string name="lab_zero">10,000 ステップ · gap/drop</string>
+    <string name="lab_overflow">オーバーフローカウンタ コア/UI</string>
+    <string name="lab_before">学習前の想起</string>
+    <string name="lab_after">学習後の想起</string>
+    <string name="lab_reload">再起動後の想起</string>
+    <string name="lab_unrelated">無関係キュー誤想起</string>
+    <string name="lab_ablation">学習OFF 想起</string>
+    <string name="lab_pass">PASS — すべてのゲート通過</string>
+    <string name="lab_fail">FAIL — 赤い行を確認</string>
+    <string name="lab_ablation_note">学習OFF: teach() は記憶を保存しないため、想起は失敗する必要があります。</string>
+    <string name="lab_state">状態</string>
+    <string name="lab_state_file">保存状態ファイル</string>
+    <string name="lab_memories">記憶スロット</string>
+    <string name="lab_gate_done">ゲート実行完了</string>
+
+    <string name="bench_title">Bench</string>
+    <string name="bench_subtitle">シミュレーション値ではなく、この端末で測った値です。</string>
+    <string name="bench_run">レイテンシ測定</string>
+    <string name="bench_save">ログ保存</string>
+    <string name="bench_latency">レイテンシ（実時間）</string>
+    <string name="bench_ram">ヒープ使用量</string>
+    <string name="bench_repro">状態ハッシュ ×3（リセット、学習、500 ステップ）</string>
+    <string name="bench_zero">整合性カウンタ</string>
+    <string name="bench_overflow">オーバーフローテスト（テスト専用）</string>
+    <string name="bench_overflow_run">イベント 1024+777 を投入</string>
+    <string name="bench_device">実機測定は未実施</string>
+    <string name="bench_device_note">ターンあたり p95 ≤ 500 ms、ピーク RAM ≤ 256 MB、10分クラッシュ・発熱・バッテリー: 未測定です。</string>
+    <string name="bench_log_saved">ログ保存: %1$s</string>
+</resources>

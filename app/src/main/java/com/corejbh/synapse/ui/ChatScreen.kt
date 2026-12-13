@@ -1,0 +1,208 @@
+package com.corejbh.synapse.ui
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.corejbh.synapse.R
+import com.corejbh.synapse.core.ChatMessage
+import com.corejbh.synapse.core.ChatStore
+import com.corejbh.synapse.core.SynapseCore
+
+@Composable
+fun ChatScreen(
+    core: SynapseCore,
+    chat: ChatStore,
+    conversationId: String,
+    modeSnn: Boolean,
+    onModeChange: (Boolean) -> Unit,
+    onOpenDrawer: () -> Unit,
+    onNewConversation: () -> Unit,
+    onUnavailable: () -> Unit,
+    onMenu: () -> Unit,
+) {
+    val context = LocalContext.current
+    var input by remember { mutableStateOf("") }
+    var messages by remember(conversationId) {
+        mutableStateOf(chat.conversation(conversationId)?.messages ?: emptyList())
+    }
+    val listState = rememberLazyListState()
+
+    fun send() {
+        val text = input.trim()
+        if (text.isEmpty()) return
+        val now = System.currentTimeMillis()
+        chat.append(conversationId, ChatMessage(now, "user", text, timeMs = now))
+        core.setStimulus(text)
+        core.step(24)
+
+        val reply: ChatMessage = when {
+            !modeSnn -> ChatMessage(
+                now + 1, "core", context.getString(R.string.chat_echo, text)
+            )
+            !core.learningEnabled() -> ChatMessage(
+                now + 1, "core", context.getString(R.string.chat_learning_off)
+            )
+            else -> {
+                val serial = core.teach(text)
+                core.save()
+                val matched = core.lastSerial()
+                val score = core.lastRecallScorePpm()
+                val builder = StringBuilder()
+                if (serial > 0) {
+                    builder.append(
+                        context.getString(R.string.chat_learn, serial, core.pdLtp(), core.pdLtd())
+                    )
+                } else {
+                    builder.append(context.getString(R.string.chat_learning_off))
+                }
+                builder.append('\n')
+                if (matched > 0) {
+                    builder.append(
+                        context.getString(
+                            R.string.chat_match, matched, core.memoryLabel(matched - 1)
+                        )
+                    )
+                } else {
+                    builder.append(context.getString(R.string.chat_no_match))
+                }
+                builder.append('\n').append(
+                    context.getString(
+                        R.string.chat_score,
+                        ppmToString(score),
+                        ppmToString(core.lastSnnPpm()),
+                        ppmToString(core.lastHdcPpm()),
+                    )
+                )
+                ChatMessage(now + 1, "core", builder.toString(), score, matched)
+            }
+        }
+        chat.append(conversationId, reply)
+        messages = chat.conversation(conversationId)?.messages ?: messages
+        input = ""
+    }
+
+    LaunchedEffect(messages.size) {
+        if (messages.isNotEmpty()) listState.animateScrollToItem(messages.size - 1)
+    }
+
+    Column(Modifier.fillMaxSize()) {
+        TopBar(
+            onDrawer = onOpenDrawer,
+            chipLabel = if (modeSnn) stringResource(R.string.mode_snn) else stringResource(R.string.mode_echo),
+            chipActive = modeSnn,
+            onChip = { onModeChange(!modeSnn) },
+            onNew = onNewConversation,
+            onMenu = onMenu,
+        )
+
+        Box(Modifier.weight(1f).fillMaxWidth()) {
+            if (messages.isEmpty()) {
+                Column(
+                    Modifier.fillMaxSize(),
+                    verticalArrangement = Arrangement.Center,
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    NeuronMark(size = 96)
+                    Spacer(Modifier.height(22.dp))
+                    Text(
+                        stringResource(R.string.status_empty),
+                        color = SynapseCyan,
+                        fontSize = 13.sp,
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        "${core.version()} · offline",
+                        color = SynapseMuted,
+                        fontSize = 10.sp,
+                        fontFamily = FontFamily.Monospace,
+                    )
+                }
+            } else {
+                LazyColumn(
+                    state = listState,
+                    modifier = Modifier.fillMaxSize().padding(horizontal = 14.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    item { Spacer(Modifier.height(6.dp)) }
+                    items(messages, key = { it.id }) { message ->
+                        MessageBubble(message)
+                    }
+                    item { Spacer(Modifier.height(10.dp)) }
+                }
+            }
+        }
+
+        Row(
+            Modifier.fillMaxWidth().padding(horizontal = 18.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                "${core.version()} · t=${core.timestep()} · mem ${core.memoryCount()}/8 · " +
+                    "LTP ${groupDigits(core.pdLtp())} / LTD ${groupDigits(core.pdLtd())}",
+                color = SynapseMuted,
+                fontSize = 9.sp,
+                fontFamily = FontFamily.Monospace,
+                modifier = Modifier.weight(1f),
+            )
+        }
+
+        PillInput(
+            value = input,
+            hint = stringResource(R.string.hint_input),
+            onValueChange = { input = it },
+            onSend = { send() },
+            onUnavailable = onUnavailable,
+        )
+    }
+}
+
+@Composable
+private fun MessageBubble(message: ChatMessage) {
+    val isUser = message.role == "user"
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = if (isUser) Arrangement.End else Arrangement.Start) {
+        Box(
+            Modifier
+                .widthIn(max = 320.dp)
+                .background(
+                    if (isUser) SynapseCyanDim.copy(alpha = 0.30f) else SynapsePanel,
+                    RoundedCornerShape(14.dp),
+                )
+                .padding(horizontal = 13.dp, vertical = 9.dp),
+        ) {
+            Text(
+                message.text,
+                color = if (isUser) SynapseText else SynapseCyan,
+                fontSize = if (isUser) 14.sp else 12.sp,
+                fontFamily = if (isUser) FontFamily.Default else FontFamily.Monospace,
+                textAlign = if (isUser) TextAlign.Start else TextAlign.Start,
+            )
+        }
+    }
+}
