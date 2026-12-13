@@ -10,7 +10,7 @@
     - the chip die itself is a square 30x30 at (39,30)-(69,60), so it can never
       read as squashed; the tail drops straight down and fans into three synapse
       dots, keeping the composition left/right symmetric
-  Stroke widths: die 3.2, pins 2, axon 3, branches 2.2, synapse dots r 2.4.
+  Stroke widths: die 3.2, pins 2, axon 3, branches 2.2, synapse dots r 2.8.
 -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="108dp"
@@ -49,7 +49,7 @@
     <path android:pathData="M54,66 L44,73.5" android:strokeColor="#CC00E5FF" android:strokeWidth="2.2" android:strokeLineCap="round" />
     <path android:pathData="M54,66 L54,76" android:strokeColor="#CC00E5FF" android:strokeWidth="2.2" android:strokeLineCap="round" />
     <path android:pathData="M54,66 L64,73.5" android:strokeColor="#CC00E5FF" android:strokeWidth="2.2" android:strokeLineCap="round" />
-    <path android:pathData="M44,73.5 m-2.4,0 a2.4,2.4 0 1,0 4.8,0 a2.4,2.4 0 1,0 -4.8,0" android:fillColor="#00E5FF" />
-    <path android:pathData="M54,76 m-2.4,0 a2.4,2.4 0 1,0 4.8,0 a2.4,2.4 0 1,0 -4.8,0" android:fillColor="#00E5FF" />
-    <path android:pathData="M64,73.5 m-2.4,0 a2.4,2.4 0 1,0 4.8,0 a2.4,2.4 0 1,0 -4.8,0" android:fillColor="#00E5FF" />
+    <path android:pathData="M44,73.5 m-2.8,0 a2.8,2.8 0 1,0 5.6,0 a2.8,2.8 0 1,0 -5.6,0" android:fillColor="#00E5FF" />
+    <path android:pathData="M54,76 m-2.8,0 a2.8,2.8 0 1,0 5.6,0 a2.8,2.8 0 1,0 -5.6,0" android:fillColor="#00E5FF" />
+    <path android:pathData="M64,73.5 m-2.8,0 a2.8,2.8 0 1,0 5.6,0 a2.8,2.8 0 1,0 -5.6,0" android:fillColor="#00E5FF" />
 </vector>
