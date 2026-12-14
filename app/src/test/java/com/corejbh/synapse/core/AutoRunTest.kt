@@ -59,6 +59,7 @@ class AutoRunTest {
         recallBefore: Int = 0,
         recallAfter: Int = 10,
         recallReload: Int = 10,
+        recallUnrelated: Int = 0,
         orderSeparated: Int = 10,
         p95: Long = 1500,
     ) = AutoRunReport(
@@ -76,7 +77,7 @@ class AutoRunTest {
         recallBefore = recallBefore,
         recallAfter = recallAfter,
         recallReload = recallReload,
-        recallUnrelated = 0,
+        recallUnrelated = recallUnrelated,
         orderSeparated = orderSeparated,
         orderPairs = 10,
         orderClass = 1,
@@ -269,6 +270,54 @@ class AutoRunTest {
         val core = FakeCore(trainedAnswer = { it.first() })
         val taught = AutoRunRecall.teachFixture(core, Fixtures.TAUGHT)
         assertEquals(10, AutoRunRecall.taughtRecalls(core, AutoRunRunner.unrelatedCues, taught))
+    }
+
+    /**
+     * Kaya's inconsistency: step 1 checked three counts and ignored the unrelated
+     * ones, so a run with `unrelated 3/10` painted step 1 DONE while the log said
+     * `RESULT: FAIL`. Both sides now read one gate.
+     */
+    @Test
+    fun unrelatedCuesFlipStepOneToFailedAndTheVerdictToFail() {
+        val r = report(GateResult.from(gateArray()), recallUnrelated = 3)
+        assertFalse(r.recallOk)
+        assertFalse(r.pass)
+        assertEquals(AutoRunStep.State.FAILED, recallStepState(0, 10, 10, 3))
+        assertTrue(formatAutoRunLog(r).trimEnd().endsWith("RESULT: FAIL"))
+    }
+
+    /** One unrelated cue is still tolerated — the gate allows ≤1, not 0. */
+    @Test
+    fun aSingleUnrelatedCueStillPassesStepOne() {
+        val r = report(GateResult.from(gateArray()), recallUnrelated = 1)
+        assertTrue(r.recallOk)
+        assertTrue(r.pass)
+        assertEquals(AutoRunStep.State.DONE, recallStepState(0, 10, 10, 1))
+    }
+
+    /** No combination may let the step state and the report verdict disagree. */
+    @Test
+    fun stepOneStateMatchesTheReportVerdictForEveryRecallCount() {
+        val counts = listOf(0, 1, 2, 8, 9, 10)
+        for (before in counts) {
+            for (after in counts) {
+                for (reload in counts) {
+                    for (unrelated in counts) {
+                        val r = report(
+                            GateResult.from(gateArray()),
+                            recallBefore = before,
+                            recallAfter = after,
+                            recallReload = reload,
+                            recallUnrelated = unrelated,
+                        )
+                        val state = recallStepState(before, after, reload, unrelated)
+                        val where = "before=$before after=$after reload=$reload unrelated=$unrelated"
+                        assertEquals("step state agrees with recallOk at $where", r.recallOk, state == AutoRunStep.State.DONE)
+                        assertEquals("recallOk and recallGate agree at $where", r.recallOk, recallGate(before, after, reload, unrelated))
+                    }
+                }
+            }
+        }
     }
 
     /** STDP OFF: teach refuses, so nothing can be recalled and the run must fail. */

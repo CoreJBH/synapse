@@ -44,6 +44,27 @@ data class AutoRunStep(
     enum class State { PENDING, RUNNING, DONE, FAILED }
 }
 
+/**
+ * The recall verdict, in exactly one place.
+ *
+ * Step 1's visible state and [AutoRunReport.recallOk] both read this, because they
+ * disagreed once: the step checked `before / after / reload` and ignored the
+ * unrelated cues, so a run whose overall verdict was `FAIL` could still paint step
+ * 1 green.
+ *
+ * - [before]    false recalls before anything was taught — want ≤ 1
+ * - [after]     cues that found a taught memory — want ≥ 9 of 10
+ * - [reload]    the same cues after save → fresh engine → load — want ≥ 9 of 10
+ * - [unrelated] taught memories claimed by cues that were never taught — want ≤ 1
+ */
+fun recallGate(before: Int, after: Int, reload: Int, unrelated: Int): Boolean =
+    before <= 1 && after >= 9 && reload >= 9 && unrelated <= 1
+
+/** Step 1 ("recall") is DONE exactly when [recallGate] passes — never otherwise. */
+fun recallStepState(before: Int, after: Int, reload: Int, unrelated: Int): AutoRunStep.State =
+    if (recallGate(before, after, reload, unrelated)) AutoRunStep.State.DONE
+    else AutoRunStep.State.FAILED
+
 /** What the Stage 2 reservoir reported while Auto Run was running. */
 data class ReservoirSnapshot(
     val neurons: Int,
@@ -100,7 +121,7 @@ data class AutoRunReport(
      * the C++ gate scores it.
      */
     val recallOk: Boolean
-        get() = recallBefore <= 1 && recallAfter >= 9 && recallReload >= 9 && recallUnrelated <= 1
+        get() = recallGate(recallBefore, recallAfter, recallReload, recallUnrelated)
 
     val orderOk: Boolean get() = orderSeparated >= 9
 
@@ -325,8 +346,9 @@ class AutoRunRunner(
         }
         emit(
             2, "recall",
-            if (before <= 1 && after >= 9 && reload >= 9) AutoRunStep.State.DONE
-            else AutoRunStep.State.FAILED,
+            // Same rule as the report's `recallOk`: a green step on a FAIL run is
+            // the inconsistency Kaya caught.
+            recallStepState(before, after, reload, unrelated),
             "before $before/$cueCount · after $after/$cueCount · reload $reload/$cueCount · unrelated $unrelated/$cueCount",
         )
 
