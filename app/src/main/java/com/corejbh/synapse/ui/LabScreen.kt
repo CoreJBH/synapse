@@ -567,7 +567,9 @@ fun LabScreen(
             LabCard(
                 index = "04",
                 title = stringResource(R.string.sync_title),
-                subtitle = stringResource(R.string.sync_subtitle),
+                // The sync block prints the device id and its own one-line
+                // explanation, so the card header keeps only the title.
+                subtitle = null,
             ) {
                 SyncSection(core = core, worker = worker, deviceId = deviceId, fileStore = store)
             }
