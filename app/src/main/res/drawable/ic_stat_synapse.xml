@@ -1,20 +1,76 @@
-<!-- Status-bar icon: a single white neuron dot with one short tail, matching
-     NeuronMark but flattened to one colour (Android tints status icons). -->
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Status-bar icon: the Synapse chip + neuron, flattened to one white colour
+  (Android tints status icons; the alpha is what shows).
+
+  Redrawn at 24 dp instead of shrinking ic_launcher_foreground.xml: the mark
+  above is 108-unit ink with 1.9-unit traces, which at 24 dp becomes a 0.4 dp
+  hairline. These numbers are the same drawing with only the parts that survive
+  at 24 dp: the chip die, its solid core, one dendrite stub each on the top,
+  left and right, and the axon sweeping down-right into one terminal.
+
+  Geometry (24 dp viewport, ink bbox x 2.4..21.6, y 2.0..20.5, centre (12, 11.3)):
+    die     rounded square 7.9..16.1 x 7.2..15.4, r 2.3, stroke 2.05
+    core    solid rounded square 10.5..13.5 x 9.8..12.8, r 0.75
+    stubs   top (12, 7.2)-(12, 4.4), left (7.9, 11.3)-(4.8, 11.3),
+            right (16.1, 11.3)-(19.2, 11.3), stroke 2.0, round caps
+    nodes   r 1.2 at (12, 3.2), (3.6, 11.3), (20.4, 11.3), (16.75, 19.3)
+    axon    M12,15.4 L12,16.2 C12,18.3 13.4,19.3 15.5,19.3, stroke 2.0
+
+  The old file was a dot, a bar, a dot and a bar stacked vertically, which read
+  as a staff/wand in the shade. Every stroke here is >= 1.9 dp so the shape
+  stays solid at 24 dp, and the three stubs plus the off-axis tail keep it from
+  reading as a stick.
+-->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="24dp"
     android:height="24dp"
     android:viewportWidth="24"
     android:viewportHeight="24">
+    <!-- chip die -->
     <path
-        android:fillColor="#FFFFFFFF"
-        android:pathData="M12,4.5a3.5,3.5 0,1 0,0.01 0z" />
+        android:pathData="M10.20,7.20 H13.80 A2.30,2.30 0 0 1 16.10,9.50 V13.10 A2.30,2.30 0 0 1 13.80,15.40 H10.20 A2.30,2.30 0 0 1 7.90,13.10 V9.50 A2.30,2.30 0 0 1 10.20,7.20 Z"
+        android:strokeColor="#FFFFFFFF"
+        android:strokeWidth="2.05"
+        android:strokeLineJoin="round" />
+    <!-- die core (solid, so the chip reads at 24 dp) -->
     <path
-        android:fillColor="#FFFFFFFF"
-        android:pathData="M11.2,8.4h1.6v6.2h-1.6z" />
+        android:pathData="M11.25,9.80 H12.75 A0.75,0.75 0 0 1 13.50,10.55 V12.05 A0.75,0.75 0 0 1 12.75,12.80 H11.25 A0.75,0.75 0 0 1 10.50,12.05 V10.55 A0.75,0.75 0 0 1 11.25,9.80 Z"
+        android:fillColor="#FFFFFFFF" />
+    <!-- dendrite stubs: top / left / right -->
     <path
-        android:fillColor="#FFFFFFFF"
-        android:pathData="M12,14.2m-2.2,0a2.2,2.2 0,1 0,4.4 0a2.2,2.2 0,1 0,-4.4 0" />
+        android:pathData="M12.00,7.20 L12.00,4.40"
+        android:strokeColor="#FFFFFFFF"
+        android:strokeWidth="2.00"
+        android:strokeLineCap="round" />
     <path
-        android:fillColor="#FFFFFFFF"
-        android:pathData="M11.2,16.4h1.6v4.1h-1.6z" />
+        android:pathData="M7.90,11.30 L4.80,11.30"
+        android:strokeColor="#FFFFFFFF"
+        android:strokeWidth="2.00"
+        android:strokeLineCap="round" />
+    <path
+        android:pathData="M16.10,11.30 L19.20,11.30"
+        android:strokeColor="#FFFFFFFF"
+        android:strokeWidth="2.00"
+        android:strokeLineCap="round" />
+    <!-- axon: down out of the die, sweeping right -->
+    <path
+        android:pathData="M12.00,15.40 L12.00,16.20 C12.00,18.30 13.40,19.30 15.50,19.30"
+        android:strokeColor="#FFFFFFFF"
+        android:strokeWidth="2.00"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round" />
+    <!-- dendrite and terminal nodes -->
+    <path
+        android:pathData="M10.80,3.20 a1.20,1.20 0 1 0 2.40,0 a1.20,1.20 0 1 0 -2.40,0 Z"
+        android:fillColor="#FFFFFFFF" />
+    <path
+        android:pathData="M2.40,11.30 a1.20,1.20 0 1 0 2.40,0 a1.20,1.20 0 1 0 -2.40,0 Z"
+        android:fillColor="#FFFFFFFF" />
+    <path
+        android:pathData="M19.20,11.30 a1.20,1.20 0 1 0 2.40,0 a1.20,1.20 0 1 0 -2.40,0 Z"
+        android:fillColor="#FFFFFFFF" />
+    <path
+        android:pathData="M15.55,19.30 a1.20,1.20 0 1 0 2.40,0 a1.20,1.20 0 1 0 -2.40,0 Z"
+        android:fillColor="#FFFFFFFF" />
 </vector>

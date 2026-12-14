@@ -20,6 +20,7 @@ import com.corejbh.synapse.core.CoreWorker
 import com.corejbh.synapse.core.GuardDecision
 import com.corejbh.synapse.core.GuardMode
 import com.corejbh.synapse.core.GuardStateMachine
+import com.corejbh.synapse.core.NotificationPalette
 import com.corejbh.synapse.core.ThermalSample
 import com.corejbh.synapse.core.formatBgLearnLine
 import kotlinx.coroutines.CoroutineScope
@@ -75,7 +76,7 @@ class BgLearningService : Service() {
             }
             ACTION_PAUSE -> {
                 userPaused = true
-                publish("Cooldown", getString(R.string.bg_paused_by_user))
+                publish(NotificationPalette.STATE_COOLDOWN, getString(R.string.bg_paused_by_user))
             }
             ACTION_RESUME -> {
                 userPaused = false
@@ -106,7 +107,7 @@ class BgLearningService : Service() {
                 lastMode = decision.mode
 
                 if (userPaused) {
-                    publish("Cooldown", getString(R.string.bg_paused_by_user))
+                    publish(NotificationPalette.STATE_COOLDOWN, getString(R.string.bg_paused_by_user))
                     if (transition) appendLog(app.worker, sample, decision, "pause", "user")
                     delay(PAUSE_POLL_MS)
                     continue
@@ -114,7 +115,7 @@ class BgLearningService : Service() {
 
                 when (decision.mode) {
                     GuardMode.PAUSE -> {
-                        publish("Cooldown", decision.reason)
+                        publish(NotificationPalette.STATE_COOLDOWN, decision.reason)
                         // Atomic checkpoint before the loop goes quiet.
                         app.worker.withCore { core -> core.save() }
                         if (transition || cycleIndex % 30 == 0) {
@@ -123,7 +124,10 @@ class BgLearningService : Service() {
                         delay(PAUSE_POLL_MS)
                     }
                     else -> {
-                        publish("Learning", "run ${decision.runMs} ms · rest ${decision.restMs} ms")
+                        publish(
+                            NotificationPalette.STATE_LEARNING,
+                            "run ${decision.runMs} ms · rest ${decision.restMs} ms",
+                        )
                         if (transition && machine.resumedAtMs > 0) {
                             appendLog(app.worker, sample, decision, "resume", "", machine.resumedAtMs)
                         }
@@ -186,6 +190,7 @@ class BgLearningService : Service() {
     }
 
     private fun buildNotification(state: String, detail: String): Notification {
+        val color = NotificationPalette.colorFor(state)
         val open = PendingIntent.getActivity(
             this, 0, Intent(this, MainActivity::class.java),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
@@ -200,8 +205,18 @@ class BgLearningService : Service() {
             .setSmallIcon(R.drawable.ic_stat_synapse)
             .setContentTitle(getString(R.string.bg_notification_title, state))
             .setContentText(detail)
+            // Colorized like PocketCore's node card, one step further towards
+            // cyan: the system paints the whole card with this colour and puts
+            // its own white text on top, so Learning glows deep teal while
+            // Idle / Cooldown stays on a dark cyan-slate. Colors and the
+            // white-text contrast are pinned by NotificationPaletteTest.
+            .setColorized(true)
+            .setColor(color)
             .setOngoing(true)
             .setOnlyAlertOnce(true)
+            .setCategory(NotificationCompat.CATEGORY_SERVICE)
+            .setPriority(NotificationCompat.PRIORITY_LOW)
+            .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
             .setContentIntent(open)
             .addAction(0, toggleLabel, toggleIntent)
             .build()
@@ -213,7 +228,7 @@ class BgLearningService : Service() {
     }
 
     private fun startInForeground() {
-        val n = buildNotification("Idle", getString(R.string.bg_starting))
+        val n = buildNotification(NotificationPalette.STATE_IDLE, getString(R.string.bg_starting))
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             startForeground(NOTIFICATION_ID, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
         } else {
