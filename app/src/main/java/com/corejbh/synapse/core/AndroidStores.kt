@@ -32,21 +32,37 @@ class FileStateStore(context: Context) : StateStore {
     }
 
     override fun write(bytes: ByteArray) {
-        try {
-            java.io.FileOutputStream(tmp).use { out ->
-                out.write(bytes)
-                out.flush()
-                out.fd.sync()
-            }
-            if (!tmp.renameTo(file)) {
-                // rename can fail across a stale file on some volumes: fall back
-                // to copy + delete, still never exposing a partial write.
-                file.delete()
-                tmp.renameTo(file)
-            }
-        } catch (e: IOException) {
-            // A failed save must not kill the session; the next save retries.
-            tmp.delete()
-        }
+        writeAtomic(bytes)
     }
+
+    /**
+     * The same temp → fsync → rename write, but it reports whether the file
+     * actually landed, which an import has to know before it reports success.
+     */
+    fun writeAtomic(bytes: ByteArray): Boolean = try {
+        java.io.FileOutputStream(tmp).use { out ->
+            out.write(bytes)
+            out.flush()
+            out.fd.sync()
+        }
+        if (!tmp.renameTo(file)) {
+            // rename can fail across a stale file on some volumes: fall back
+            // to copy + delete, still never exposing a partial write.
+            file.delete()
+            tmp.renameTo(file)
+        } else {
+            true
+        }
+    } catch (e: IOException) {
+        // A failed save must not kill the session; the next save retries.
+        tmp.delete()
+        false
+    }
+
+    fun delete(): Boolean = file.delete() || !file.exists()
+
+    /** mtime of the saved blob: when this phone last wrote a checkpoint. */
+    fun lastModifiedMs(): Long = if (file.exists()) file.lastModified() else 0L
+
+    val path: String get() = file.absolutePath
 }

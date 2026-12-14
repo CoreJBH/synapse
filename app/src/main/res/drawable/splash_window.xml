@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Legacy cold-start window (API 26–30): pure #000000 with the approved splash
+  artwork centred at its own aspect ratio — no stretch, no crop.
+
+  From Android 12 the system splash reads values-v31/themes.xml instead (black
+  background + the adaptive launcher mark), and this layer-list is never shown.
+  The bitmap is drawable-nodpi, so 512 px stays 512 px on every density.
+-->
+<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+    <item android:drawable="@color/synapse_black" />
+    <item>
+        <bitmap
+            android:src="@drawable/synapse_splash"
+            android:gravity="center"
+            android:filter="true" />
+    </item>
+</layer-list>

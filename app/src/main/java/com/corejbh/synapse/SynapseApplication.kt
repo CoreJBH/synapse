@@ -3,6 +3,7 @@ package com.corejbh.synapse
 import android.app.Application
 import com.corejbh.synapse.core.ChatStore
 import com.corejbh.synapse.core.CoreWorker
+import com.corejbh.synapse.core.DeviceIds
 import com.corejbh.synapse.core.FileStateStore
 import com.corejbh.synapse.core.PrefsKV
 import com.corejbh.synapse.core.SynapseCore
@@ -28,11 +29,16 @@ class SynapseApplication : Application() {
     lateinit var worker: CoreWorker
         private set
 
+    /** Stable per-install id the sync preview compares ('this phone' vs 'the file'). */
+    private lateinit var deviceIds: DeviceIds
+    val deviceId: String get() = deviceIds.deviceId()
+
     override fun onCreate() {
         super.onCreate()
         core = SynapseCore(FileStateStore(this))
         chat = ChatStore(PrefsKV(this))
         worker = CoreWorker(core)
+        deviceIds = DeviceIds(PrefsKV(this))
     }
 
     companion object {

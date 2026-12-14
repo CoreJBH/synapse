@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">Synapse</string>
-    <string name="badge_no_llm">SNN/HDC v0.2 · LifeHD 2-tier · No LLM</string>
+    <string name="badge_no_llm">SNN/HDC/LSM v0.4 · LifeHD + reservoir · No LLM</string>
     <string name="status_empty">A spiking memory core, running offline.</string>
     <string name="hint_input">Teach the core something, or ask it back…</string>
     <string name="coming_soon">Coming soon — not wired to the core yet.</string>
@@ -160,4 +160,45 @@
     <string name="lab_res_isolation">buffer isolation 38352..38400</string>
     <string name="lab_res_telemetry">Brain 1:1 telemetry</string>
     <string name="lab_res_arena">arena bytes</string>
+
+    <!-- Two-phone state sync (SYNSYNC1) -->
+    <string name="sync_title">Two-phone sync</string>
+    <string name="sync_subtitle">Export this core to a .synapse file and import it on the other phone. Offline, no account, no server.</string>
+    <string name="sync_device">this device %1$s</string>
+    <string name="sync_export">Export state</string>
+    <string name="sync_import">Import state</string>
+    <string name="sync_working">working…</string>
+    <string name="sync_exported">Exported %1$s · %2$s B · logicalStep %3$s</string>
+    <string name="sync_export_failed">Export failed (%1$s)</string>
+    <string name="sync_read_failed">Could not read that file.</string>
+    <string name="sync_preview_title">Import preview</string>
+    <string name="sync_col_local">this device</string>
+    <string name="sync_col_incoming">incoming</string>
+    <string name="sync_row_device">deviceId</string>
+    <string name="sync_row_step">logicalStep</string>
+    <string name="sync_row_wm_ltm">WM / LTM</string>
+    <string name="sync_row_schema">schemaVersion</string>
+    <string name="sync_row_exported">exportedAt</string>
+    <string name="sync_row_payload">payload</string>
+    <string name="sync_row_sha">sha256</string>
+    <string name="sync_blocked">Blocked — this file cannot be imported</string>
+    <string name="sync_block_magic">Not a Synapse sync file (bad magic).</string>
+    <string name="sync_block_container">Unsupported container version.</string>
+    <string name="sync_block_truncated">The file is truncated or incomplete.</string>
+    <string name="sync_block_header">The header is malformed or missing a field.</string>
+    <string name="sync_block_checksum">Checksum mismatch — the file was edited or damaged.</string>
+    <string name="sync_block_payload">The payload is not a Synapse engine state.</string>
+    <string name="sync_block_schema_new">This file needs a newer Synapse (higher schemaVersion).</string>
+    <string name="sync_block_schema_invalid">Invalid schemaVersion.</string>
+    <string name="sync_warn_older_step">Older checkpoint: its logicalStep is lower than this phone\'s.</string>
+    <string name="sync_warn_older_export">Exported before this phone last saved — it would roll this state back.</string>
+    <string name="sync_replace_note">This core\'s current state is replaced. Conversations are not in the file.</string>
+    <string name="sync_confirm_replace">Replace state</string>
+    <string name="sync_confirm_force">Replace anyway</string>
+    <string name="sync_cancel">Cancel</string>
+    <string name="sync_close">Close</string>
+    <string name="sync_applied">Imported · logicalStep %1$s · %2$s B</string>
+    <string name="sync_apply_failed">Import failed (%1$s). %2$s</string>
+    <string name="sync_rolled_back">Previous state restored.</string>
+    <string name="sync_rollback_failed">Rollback did not complete — check the saved state.</string>
 </resources>

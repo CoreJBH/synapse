@@ -1,4 +1,4 @@
-# HANDOFF — Synapse MVP + Stage 1 + Stage 2 (C++17 SNN · LifeHD 2-tier HDC · LSM reservoir · Raw Brain · Chat · Auto Run · Background learning)
+# HANDOFF — Synapse MVP + Stage 1 + Stage 2 + two-phone sync (C++17 SNN · LifeHD 2-tier HDC · LSM reservoir · Raw Brain · Chat · Auto Run · Background learning · SYNSYNC1 · approved splash)
 
 For Kaya and Iris. Everything below is in `CoreJBH/synapse@main`.
 No release was published and `CoreJBH.github.io` was not touched.
@@ -16,6 +16,8 @@ No release was published and `CoreJBH.github.io` was not touched.
 | NDK build | `app/src/main/cpp/CMakeLists.txt` | done (arm64-v8a, armeabi-v7a, x86, x86_64) |
 | Standalone Kaya QA gate tests | `native-tests/snn_qa_gate_test.cpp`, `native-tests/hdc_memory_gate_test.cpp`, `native-tests/reservoir_gate_test.cpp`, `tools/run_cpp_tests.sh` | **all three pass, exit 0** |
 | One-touch Auto Run (teach → recall → gates → bench → log) | `core/AutoRun.kt`, `ui/AutoRunPanel.kt`, Lab + Bench + drawer | done |
+| **Two-phone state sync** (`SYNSYNC1` envelope, preview, atomic apply + rollback, SAF export/import) | `core/StateSync.kt`, `core/AndroidSync.kt`, `ui/SyncSection.kt` | done, 18 JVM tests (§2d) |
+| **Approved splash** (12+ system splash + Compose wordmark frame) | `res/drawable-nodpi/synapse_splash.png`, `drawable/splash_window.xml`, `values-v31/themes.xml`, `ui/Splash.kt` | done (§2e) |
 | Background auto-learning + thermal/battery guard | `bg/BgLearningService.kt`, `core/ThermalGuard.kt`, `SynapseApplication.kt` | done, guard unit-tested |
 | Single core worker (all native calls serialized) |  `core/AutoRun.kt` (`CoreWorker`) | done |
 | App | `app/src/main/java/com/corejbh/synapse/**` | Chat / Brain / Lab / Bench |
@@ -323,6 +325,139 @@ or Stage 1 state, which is why every Stage 0/1 gate still passes unchanged.
 
 ---
 
+## 2d. Two-phone sync — `SYNSYNC1` (`core/StateSync.kt`)
+
+One `.synapse` file carries the engine's own `SYN1` v3 checkpoint plus the
+metadata an import needs to refuse safely. Pure Kotlin, no Android import, no
+network permission, no account: the file moves by Quick Share, LocalSend, USB, or
+any drive app, and the app is still offline by construction.
+
+### Naming rule (Kaya)
+
+`logicalStep` is the one name for the engine's `timestep` in **every** sync
+surface — the file, the preview, the log, this document. `SynapseCore.timestep()`
+stays the buffer register's name on the raw Brain screen; `SynapseCore.logicalStep()`
+is its sync alias (`core/AndroidSync.kt`), and nothing in the sync path uses the
+other word. No two names for one number.
+
+### Container (big-endian, so both phones read the same bytes)
+
+| Offset | Size | Field |
+| --- | --- | --- |
+| 0 | 8 | magic `"SYNSYNC1"` (ASCII) |
+| 8 | 4 | container version = `1` |
+| 12 | 4 | header length `N` |
+| 16 | `N` | header: UTF-8, one `key=value` per LF-terminated line |
+| 16+N | `P` | payload: the raw `SYN1` v3 blob from `nativeSerialize()` |
+| 16+N+P | 8 | trailer magic `"SYNEND01"` |
+| 24+N+P | 32 | SHA-256 over **every byte above**, trailer magic included |
+
+Header keys, exactly these and no others (an unknown key is a block, so a future
+field can never be ignored silently):
+
+```
+schemaVersion=1                 CURRENT_SYNC_SCHEMA_VERSION, strictly checked
+ deviceId=SYN-4F2A9C           stable per install, generated once (see below)
+exportedAt=1765710000123        epoch millis UTC, when the user exported
+logicalStep=12045               the engine's timestep at export
+wmUsed=3
+ltmUsed=1
+resTotalSteps=372
+payloadLen=616812
+payloadSha256=<64 lowercase hex of the payload>
+```
+
+On disk a seed-42 file is **≈617 KB** (616,812 B payload + ~180 B header + 40 B
+frame). `deviceId` is `SYN-` + 6 uppercase hex from `SecureRandom`, written once
+into the `synapse` prefs (`DeviceIds`, key `sync.deviceId`); it is not a hardware
+id and never leaves the file.
+
+### Preview — hard block vs warning (`previewSync`)
+
+`decode()` validates in this order, so a torn file is reported as *truncated*, not
+as a checksum mismatch: structural length/magic → container version → header
+length → trailer magic → envelope digest → header keys/values → `payloadLen` →
+payload magic `SYN1` → payload digest → **schemaVersion**.
+
+| Rule | Result |
+| --- | --- |
+| checksum mismatch (envelope or payload) | **hard block** `checksum` |
+| truncated / missing trailer / `payloadLen` mismatch | **hard block** `truncated` |
+| bad magic | **hard block** `magic` |
+| unknown/missing/non-numeric header field, bad `deviceId` | **hard block** `header` |
+| container version ≠ 1 | **hard block** `container` |
+| payload is not a `SYN1` blob | **hard block** `payload` |
+| incoming `schemaVersion` > `CURRENT_SYNC_SCHEMA_VERSION` | **hard block** `schema-too-new` |
+| `schemaVersion` ≤ 0 | **hard block** `schema-invalid` |
+| incoming `logicalStep` < this phone's | warning `older-step` — importable, needs the user's yes |
+| incoming `exportedAt` < this phone's state-file mtime | warning `older-export` — same |
+
+A hard block leaves the confirm button **absent**: there is no path past it in
+the UI. Warnings do not block; they change the button to *Replace anyway* after a
+side-by-side row per field (`deviceId`, `logicalStep`, `WM / LTM`,
+`schemaVersion`, `exportedAt`, payload size, sha256 prefix). Nothing is ever
+applied without a press.
+
+### Apply — atomic, rolled back (`SyncApplier.apply`)
+
+Runs **entirely inside one `CoreWorker.withCore { }`**, so the background
+learning loop, Chat, Brain and Auto Run cannot step the engine between the
+backup and the rollback.
+
+1. `before = engine.snapshot()` (`nativeSerialize`) — no snapshot, no import.
+2. `backup = stateFile.read()` — the only other copy on this phone.
+3. `stateFile.write(payload)` — temp file → `fsync` → atomic rename, and it now
+   reports whether it landed. Failure ⇒ restore the file, engine untouched,
+   `Failed(file-write, stateIntact = true)`.
+4. `engine.applyState(payload)` (`nativeDeserialize`). Failure ⇒ rollback.
+5. Verify `engine.logicalStep() == envelope.logicalStep`; any mismatch ⇒ rollback.
+6. Rollback = `applyState(before)` + rewrite the backup (or delete when there was
+   none), then report `rolledBack` / `stateIntact` from what actually happened —
+   a rollback that did not complete is reported as not completed, never assumed.
+
+### UI (`ui/SyncSection.kt`, Lab, under Auto Run)
+
+Export / Import buttons, both through the Storage Access Framework
+(`CreateDocument("application/octet-stream")`, `OpenDocument` with
+`application/octet-stream` + `*/*`): no storage permission, no file picker of our
+own. Export name: `synapse-<deviceId>-<logicalStep>.synapse`. The writes use mode
+`"wt"` so replacing an existing file truncates instead of appending into a
+corrupt envelope. Lab shows `this device SYN-XXXXXX` under the buttons; the result
+line carries `logicalStep` and the byte count. Strings in `en` / `ko` / `ja`.
+
+Conversations (`ChatStore`) are **not** in the file — only the engine state. The
+preview says so in the replace note.
+
+### Kaya's six sync gates — where each one is proven
+
+| # | Gate | Test (`StateSyncTest`) | Measured |
+| --- | --- | --- | --- |
+| 1 | Round trip keeps payload + metadata | `roundTripPreservesPayloadAndMetadata`, `handWrittenContainerIsAccepted` | all 7 header fields + payload bytes equal; the hand-written container (built from the spec, not by the encoder) decodes too |
+| 2 | Checksum / truncation hard-blocked | `checksumMismatchIsHardBlocked`, `truncatedFileIsHardBlocked`, `invalidMagicAndForeignPayloadAreHardBlocked`, `malformedHeaderIsHardBlocked` | flipped digest, flipped payload byte, edited payload with an unchanged digest line → `checksum`; tail cut, payload cut, over-claimed `payloadLen`, 0- and 4-byte files → `truncated`; bad magic, foreign payload, container 2, extra/missing/non-numeric header key → `magic` / `payload` / `container` / `header`; `importable == false` in every case |
+| 3 | Higher `schemaVersion` hard-blocked | `higherSchemaVersionIsHardBlocked` | encoder and hand-written path both `schema-too-new`; `0` → `schema-invalid` |
+| 4 | Older checkpoint warns, never silent | `olderLogicalStepWarnsInsteadOfOverwritingSilently`, `olderExportWarnsInsteadOfOverwritingSilently`, `ownBackupIsRecognisedAsSameDevice` | `older-step` alone, `older-export` alone, both together (2 warnings); `importable == true`, `needsConfirm == true`; same `deviceId` recognised |
+| 5 | Failed apply rolls back | `failedDeserializeRollsBackStateAndFile`, `failedFileWriteLeavesTheEngineUntouched`, `stepMismatchAfterApplyRollsBack`, `rollbackThatDoesNotCompleteIsReported`, `importWithoutAPriorStateFileSucceeds` | half-applied engine restored byte for byte at the old `logicalStep`, recall flag intact, state file back to the backup; a write that fails never reaches the engine; a rollback that fails is reported as `rolledBack == false`; an import with no prior file succeeds |
+| 6 | A → B → A keeps step and bytes | `alternatingPhonesPreserveLogicalStepAndStateBytes`, `alternatingPhonesRoundTripThroughTheFormatDoesNotDrift` | A(120) → B imports (120, identical bytes) → B learns (140) → A imports (140, identical bytes) → A's next export carries B's payload byte for byte; three format round trips do not change a byte |
+
+`./gradlew testDebugUnitTest`: **56 tests, 0 failures** (18 of them sync).
+
+## 2e. Splash — the approved artwork
+
+`/workspace/downloads/synapse-splash-approved.png` (512×512, `#000000`, cyan chip
++ neuron, `SYNAPSE` wordmark) is shipped as
+`res/drawable-nodpi/synapse_splash.png` — untouched pixels, no density scaling.
+
+| Path | What it does |
+| --- | --- |
+| Android 12+ | `Theme.Synapse.Splash` in `values-v31/themes.xml`: `windowSplashScreenBackground` `#000000`, `windowSplashScreenAnimatedIcon` `@mipmap/ic_launcher` (the same approved mark, vector, already inside its own 66 dp safe circle — the wordmark is *not* put in the icon area where the circular mask would crop it), icon background `#000000`, `windowBackground` `#000000` |
+| API 26–30 | `Theme.Synapse.Splash` in `values/themes.xml`: `windowBackground` = `drawable/splash_window.xml`, a layer-list of `#000000` + the bitmap `gravity=center` at its own size — no stretch, no crop |
+| All versions | `ui/Splash.kt` (`SplashHost`) draws the full approved image 1:1 (`fillMaxWidth(0.62f).aspectRatio(1f)`, `ContentScale.Fit`) centred on `#000000` over the already-composed app, holds 650 ms and fades 280 ms — so the wordmark is shown whole, once, without blocking anything |
+| Launcher | `ic_launcher_foreground.xml` and its adaptive icon are **unchanged**; the splash only references them |
+
+`MainActivity` switches the window background to plain `#000000` right after
+`setContent`, so the splash bitmap can never flash behind the app on a redraw.
+
+
 ## 3. JNI (`core/SynapseNative.kt` ↔ `jni_bridge.cpp`)
 
 One global engine for the process; `SynapseCore` wraps it.
@@ -484,8 +619,8 @@ experiment is visible on the phone.
 | 5 | Buffer isolation & Brain 1:1 | `res_gate [5]`, `snn_gate [4]`, `BufferLayoutTest` | Stage 2 writes only 38352..38400; all 12 int32 equal the runtime accessors; Stage 1 block 38304..38352 unchanged field by field; Stage 0 telemetry at 38272 untouched; seqlock even after the write |
 
 `./tools/run_cpp_tests.sh -v` at handoff: **`snn_gate` + `hdc_gate` + `res_gate`,
-all PASS, exit 0** (Stage 0/1 numbers unchanged from §5 below; the reservoir adds
-10,000 steps × 3 runs of its own).
+all PASS, exit 0** — 210 `[PASS]` lines, 0 `[FAIL]` (Stage 0/1 numbers unchanged
+from §5 below; the reservoir adds 10,000 steps × 3 runs of its own).
 
 ### One-touch Auto Run (UI)
 
@@ -545,6 +680,16 @@ line fields; both run in `testDebugUnitTest` with no phone attached.
 
 **Verified here**
 - All five Kaya gates above, on host g++ (CI) and via the Lab screen path.
+- **Two-phone sync (§2d): 18 JVM tests** — round trip, every hard block (checksum,
+  truncation, magic, header, container, payload, newer schema), older-checkpoint
+  warnings, apply-failure rollback (state + file + recall), and A → B → A byte
+  stability. `testDebugUnitTest`: 56 tests, 0 failures.
+- **Splash (§2e):** the approved PNG ships unchanged in `drawable-nodpi`; the
+  compiled APK carries `drawable-nodpi-v4/synapse_splash.png` and
+  `style/Theme.Synapse.Splash` with the v31 attributes
+  (`windowSplashScreenBackground`, `windowSplashScreenAnimatedIcon`,
+  `windowSplashScreenIconBackgroundColor`, `windowSplashScreenAnimationDuration`)
+  and the legacy `windowBackground → drawable/splash_window`; debug APK builds.
 - All five Stage 2 gates (§2c table): 3×10,000-step determinism, scalar/vector
   bit parity, 2.13 % firing rate with zero drops/saturations, 10/10 order pairs,
   rho 0.9004/0.9004, E/I 4.04, 38352..38400 isolation, 0 heap allocations.
@@ -568,6 +713,11 @@ line fields; both run in `testDebugUnitTest` with no phone attached.
   (artifact `synapse-debug-apk`).
 
 **Not yet measured — nobody should claim these**
+- A real two-phone export/import round trip over Quick Share / LocalSend / a drive
+  app. The format, the preview rules and the rollback are proven on the JVM; the
+  SAF picker path itself has only been compiled, not driven on a device.
+- The splash on a real phone: cold start on Android 12+ (system splash) and on
+  API 26–30 (window background), and how the 650 ms Compose hold reads.
 - Reservoir step cost on a real phone (host g++ measured 7 µs per reservoir step;
   the phone reports its own `resStepUs` in Brain/Bench and in `auto_run.log`).
 - Whether the background loop actually survives a multi-hour Doze window, and
@@ -607,6 +757,12 @@ line fields; both run in `testDebugUnitTest` with no phone attached.
 - Attach and mic are disabled and answer with "Coming soon" — they are not
   silent dead buttons.
 - No release build: `assembleRelease` throws on purpose.
+- Sync moves the **engine state only**. Chat conversations, drafts and prefs stay
+  on the phone that wrote them; importing does not merge two diverging phones —
+  the later file wins, after a preview and a press, and the loser is only
+  recoverable from its own state file.
+- `deviceId` is per **install**, not per device: reinstalling gives a new id, so a
+  backup taken before the reinstall shows up as "another device" in the preview.
 
 ## 8. Next natural steps
 

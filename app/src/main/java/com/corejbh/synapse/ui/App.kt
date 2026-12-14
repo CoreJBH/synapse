@@ -205,6 +205,7 @@ fun SynapseApp(core: SynapseCore, chat: ChatStore) {
                     core = core,
                     worker = worker,
                     autoRun = autoRun,
+                    deviceId = app.deviceId,
                     onAutoRun = { startAutoRun() },
                     onOpenDrawer = { scope.launch { drawerState.open() } },
                 )

@@ -11,6 +11,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.ui.Modifier
 import com.corejbh.synapse.core.ChatStore
 import com.corejbh.synapse.core.SynapseCore
+import com.corejbh.synapse.ui.SplashHost
 import com.corejbh.synapse.ui.SynapseApp
 import com.corejbh.synapse.ui.SynapseBlack
 import com.corejbh.synapse.ui.SynapseTheme
@@ -36,10 +37,16 @@ class MainActivity : ComponentActivity() {
         val app = application as SynapseApplication
         core = app.core
         chat = app.chat
+        // The cold-start theme paints the approved splash art in the window
+        // background (API < 31). From here Compose owns the surface: drop the
+        // bitmap so it can never flash behind the app on a redraw.
+        window.setBackgroundDrawableResource(R.color.synapse_black)
         setContent {
             SynapseTheme {
                 Surface(modifier = Modifier.fillMaxSize(), color = SynapseBlack) {
-                    SynapseApp(core = core, chat = chat)
+                    SplashHost {
+                        SynapseApp(core = core, chat = chat)
+                    }
                 }
             }
         }

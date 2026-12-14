@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">Synapse</string>
-    <string name="badge_no_llm">SNN/HDC v0.2 · LifeHD 2계층 · No LLM</string>
+    <string name="badge_no_llm">SNN/HDC/LSM v0.4 · LifeHD + 리저버 · No LLM</string>
     <string name="status_empty">오프라인으로 도는 스파이킹 기억 코어.</string>
     <string name="hint_input">코어에 무언가 가르쳐 보거나, 기억을 되물어 보세요…</string>
     <string name="coming_soon">준비 중입니다 — 아직 코어에 연결되지 않았습니다.</string>
@@ -160,4 +160,45 @@
     <string name="lab_res_isolation">버퍼 격리 38352..38400</string>
     <string name="lab_res_telemetry">Brain 1:1 텔레메트리</string>
     <string name="lab_res_arena">아레나 바이트</string>
+
+    <!-- 두 폰 상태 동기화 (SYNSYNC1) -->
+    <string name="sync_title">두 폰 동기화</string>
+    <string name="sync_subtitle">이 코어를 .synapse 파일로 내보내 다른 폰에서 불러옵니다. 오프라인, 계정도 서버도 없음.</string>
+    <string name="sync_device">이 기기 %1$s</string>
+    <string name="sync_export">상태 내보내기</string>
+    <string name="sync_import">상태 불러오기</string>
+    <string name="sync_working">작업 중…</string>
+    <string name="sync_exported">내보냄 %1$s · %2$s B · logicalStep %3$s</string>
+    <string name="sync_export_failed">내보내기 실패 (%1$s)</string>
+    <string name="sync_read_failed">파일을 읽지 못했습니다.</string>
+    <string name="sync_preview_title">불러오기 미리보기</string>
+    <string name="sync_col_local">이 기기</string>
+    <string name="sync_col_incoming">들어오는 파일</string>
+    <string name="sync_row_device">deviceId</string>
+    <string name="sync_row_step">logicalStep</string>
+    <string name="sync_row_wm_ltm">WM / LTM</string>
+    <string name="sync_row_schema">schemaVersion</string>
+    <string name="sync_row_exported">exportedAt</string>
+    <string name="sync_row_payload">payload</string>
+    <string name="sync_row_sha">sha256</string>
+    <string name="sync_blocked">차단 — 이 파일은 불러올 수 없습니다</string>
+    <string name="sync_block_magic">Synapse 동기화 파일이 아닙니다 (magic 불일치).</string>
+    <string name="sync_block_container">지원하지 않는 컨테이너 버전입니다.</string>
+    <string name="sync_block_truncated">파일이 잘렸거나 불완전합니다.</string>
+    <string name="sync_block_header">헤더가 깨졌거나 필드가 빠졌습니다.</string>
+    <string name="sync_block_checksum">체크섬 불일치 — 파일이 수정되거나 손상됐습니다.</string>
+    <string name="sync_block_payload">payload가 Synapse 엔진 상태가 아닙니다.</string>
+    <string name="sync_block_schema_new">더 새로운 Synapse가 필요한 파일입니다 (schemaVersion 높음).</string>
+    <string name="sync_block_schema_invalid">schemaVersion이 올바르지 않습니다.</string>
+    <string name="sync_warn_older_step">오래된 체크포인트: logicalStep이 이 폰보다 낮습니다.</string>
+    <string name="sync_warn_older_export">이 폰이 마지막으로 저장한 뒤에 만든 파일이 아닙니다 — 현재 상태를 되돌립니다.</string>
+    <string name="sync_replace_note">이 코어의 현재 상태가 교체됩니다. 대화 기록은 파일에 없습니다.</string>
+    <string name="sync_confirm_replace">상태 교체</string>
+    <string name="sync_confirm_force">그래도 교체</string>
+    <string name="sync_cancel">취소</string>
+    <string name="sync_close">닫기</string>
+    <string name="sync_applied">불러옴 · logicalStep %1$s · %2$s B</string>
+    <string name="sync_apply_failed">불러오기 실패 (%1$s). %2$s</string>
+    <string name="sync_rolled_back">이전 상태를 되돌렸습니다.</string>
+    <string name="sync_rollback_failed">롤백이 끝나지 않았습니다 — 저장된 상태를 확인하세요.</string>
 </resources>

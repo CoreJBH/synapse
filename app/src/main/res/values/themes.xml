@@ -6,4 +6,15 @@
         <item name="android:navigationBarColor">@color/synapse_black</item>
         <item name="android:windowLightStatusBar">false</item>
     </style>
+
+    <!--
+      Cold-start theme (API 26-30): the same black surface, with the approved
+      splash artwork centred in the window background until the first Compose
+      frame replaces it (MainActivity swaps the window background to plain black
+      right after setContent, so the art can never show behind the app).
+      Android 12+ reads values-v31/themes.xml instead.
+    -->
+    <style name="Theme.Synapse.Splash" parent="Theme.Synapse">
+        <item name="android:windowBackground">@drawable/splash_window</item>
+    </style>
 </resources>

@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!--
+      Android 12+ system splash: the approved black surface, and the same chip
+      mark the launcher icon uses (vector → crisp at any icon size, already
+      inside its own 66 dp safe circle so nothing is clipped by the circular
+      icon mask). The SYNAPSE wordmark cannot live in the system splash icon
+      area without being cropped, so it is drawn by ui/Splash.kt on the first
+      Compose frame instead.
+    -->
+    <style name="Theme.Synapse.Splash" parent="Theme.Synapse">
+        <item name="android:windowSplashScreenBackground">@color/synapse_black</item>
+        <item name="android:windowSplashScreenAnimatedIcon">@mipmap/ic_launcher</item>
+        <item name="android:windowSplashScreenIconBackgroundColor">@color/ic_launcher_background</item>
+        <item name="android:windowSplashScreenAnimationDuration">200</item>
+        <item name="android:windowBackground">@color/synapse_black</item>
+    </style>
+</resources>

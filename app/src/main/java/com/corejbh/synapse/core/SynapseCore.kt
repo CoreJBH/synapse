@@ -341,6 +341,6 @@ class SynapseCore(private val store: StateStore? = null) {
 
     companion object {
         const val SEED = 42
-        const val NO_LLM_BADGE = "SNN/HDC/LSM v0.3 · LifeHD + reservoir · No LLM"
+        const val NO_LLM_BADGE = "SNN/HDC/LSM v0.4 · LifeHD + reservoir · No LLM"
     }
 }

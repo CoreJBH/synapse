@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">Synapse</string>
-    <string name="badge_no_llm">SNN/HDC v0.2 · LifeHD 2層 · No LLM</string>
+    <string name="badge_no_llm">SNN/HDC/LSM v0.4 · LifeHD + リザバー · No LLM</string>
     <string name="status_empty">オフラインで動くスパイキング記憶コア。</string>
     <string name="hint_input">コアに何か教えるか、記憶を尋ねてください…</string>
     <string name="coming_soon">準備中です — まだコアに接続されていません。</string>
@@ -160,4 +160,45 @@
     <string name="lab_res_isolation">バッファ分離 38352..38400</string>
     <string name="lab_res_telemetry">Brain 1:1 テレメトリ</string>
     <string name="lab_res_arena">領域バイト</string>
+
+    <!-- 2台の端末の状態同期 (SYNSYNC1) -->
+    <string name="sync_title">2台同期</string>
+    <string name="sync_subtitle">このコアを .synapse ファイルに書き出し、もう一方の端末で読み込みます。オフライン、アカウントもサーバーもなし。</string>
+    <string name="sync_device">この端末 %1$s</string>
+    <string name="sync_export">状態を書き出す</string>
+    <string name="sync_import">状態を読み込む</string>
+    <string name="sync_working">処理中…</string>
+    <string name="sync_exported">書き出し %1$s · %2$s B · logicalStep %3$s</string>
+    <string name="sync_export_failed">書き出し失敗 (%1$s)</string>
+    <string name="sync_read_failed">ファイルを読み込めませんでした。</string>
+    <string name="sync_preview_title">読み込みプレビュー</string>
+    <string name="sync_col_local">この端末</string>
+    <string name="sync_col_incoming">読み込むファイル</string>
+    <string name="sync_row_device">deviceId</string>
+    <string name="sync_row_step">logicalStep</string>
+    <string name="sync_row_wm_ltm">WM / LTM</string>
+    <string name="sync_row_schema">schemaVersion</string>
+    <string name="sync_row_exported">exportedAt</string>
+    <string name="sync_row_payload">payload</string>
+    <string name="sync_row_sha">sha256</string>
+    <string name="sync_blocked">ブロック — このファイルは読み込めません</string>
+    <string name="sync_block_magic">Synapse の同期ファイルではありません (magic 不一致)。</string>
+    <string name="sync_block_container">未対応のコンテナバージョンです。</string>
+    <string name="sync_block_truncated">ファイルが途中で切れているか不完全です。</string>
+    <string name="sync_block_header">ヘッダーが壊れているか項目が足りません。</string>
+    <string name="sync_block_checksum">チェックサム不一致 — ファイルが改変または破損しています。</string>
+    <string name="sync_block_payload">payload が Synapse エンジンの状態ではありません。</string>
+    <string name="sync_block_schema_new">より新しい Synapse が必要なファイルです (schemaVersion が高い)。</string>
+    <string name="sync_block_schema_invalid">schemaVersion が不正です。</string>
+    <string name="sync_warn_older_step">古いチェックポイント: logicalStep がこの端末より小さいです。</string>
+    <string name="sync_warn_older_export">この端末の最終保存より前に書き出されたファイルです — 現在の状態を巻き戻します。</string>
+    <string name="sync_replace_note">このコアの現在の状態が置き換わります。会話はファイルに含まれません。</string>
+    <string name="sync_confirm_replace">状態を置き換える</string>
+    <string name="sync_confirm_force">それでも置き換える</string>
+    <string name="sync_cancel">キャンセル</string>
+    <string name="sync_close">閉じる</string>
+    <string name="sync_applied">読み込み完了 · logicalStep %1$s · %2$s B</string>
+    <string name="sync_apply_failed">読み込み失敗 (%1$s)。%2$s</string>
+    <string name="sync_rolled_back">以前の状態に戻しました。</string>
+    <string name="sync_rollback_failed">ロールバックが完了していません — 保存された状態を確認してください。</string>
 </resources>

@@ -55,6 +55,7 @@ fun LabScreen(
     core: SynapseCore,
     worker: CoreWorker,
     autoRun: AutoRunUi,
+    deviceId: String,
     onAutoRun: () -> Unit,
     onOpenDrawer: () -> Unit,
 ) {
@@ -108,6 +109,10 @@ fun LabScreen(
         ) {
             SectionLabel(stringResource(R.string.auto_run_title).uppercase())
             AutoRunPanel(ui = autoRun, onRun = onAutoRun)
+
+            SectionLabel(stringResource(R.string.sync_title).uppercase())
+            SyncSection(core = core, worker = worker, deviceId = deviceId, fileStore = store)
+            Spacer(Modifier.height(14.dp))
 
             SectionLabel(stringResource(R.string.lab_title))
             Text(
