@@ -35,3 +35,13 @@ fun ppmToString(ppm: Int): String {
     val frac = ((clamped % 1_000_000) / 1000).toString().padStart(3, '0')
     return "$whole.$frac"
 }
+
+/** -9765 ppm -> "-0.009"; cosine similarities can be negative, so do not clamp to 0. */
+fun signedPpmToString(ppm: Int): String {
+    val clamped = ppm.coerceIn(-1_000_000, 1_000_000)
+    val sign = if (clamped < 0) "-" else ""
+    val abs = kotlin.math.abs(clamped.toLong())
+    val whole = abs / 1_000_000
+    val frac = ((abs % 1_000_000) / 1000).toString().padStart(3, '0')
+    return "$sign$whole.$frac"
+}

@@ -37,6 +37,19 @@ data class GateResult(
     val ltp: Int,
     val ltd: Int,
     val memoryCount: Int,
+    // ---- Stage 1: LifeHD 2-tier HDC memory
+    val hdcPass: Boolean,
+    val hdcReproIdentical: Int,
+    val hdcWmUsed: Int,
+    val hdcLtmUsed: Int,
+    val hdcPromotions: Int,
+    val hdcEvictions: Int,
+    val hdcNoveltyOk: Boolean,
+    val hdcConsolidateOk: Boolean,
+    val hdcEvictOk: Boolean,
+    val hdcPersistOk: Boolean,
+    val hdcAblationOk: Boolean,
+    val hdcIntegrationOk: Boolean,
 ) {
     companion object {
         fun from(a: IntArray): GateResult = GateResult(
@@ -60,6 +73,18 @@ data class GateResult(
             ltp = a[17],
             ltd = a[18],
             memoryCount = a[19],
+            hdcPass = a[20] == 1,
+            hdcReproIdentical = a[21],
+            hdcWmUsed = a[22],
+            hdcLtmUsed = a[23],
+            hdcPromotions = a[24],
+            hdcEvictions = a[25],
+            hdcNoveltyOk = a[26] == 1,
+            hdcConsolidateOk = a[27] == 1,
+            hdcEvictOk = a[28] == 1,
+            hdcPersistOk = a[29] == 1,
+            hdcAblationOk = a[30] == 1,
+            hdcIntegrationOk = a[31] == 1,
         )
     }
 }
@@ -114,6 +139,22 @@ class SynapseCore(private val store: StateStore? = null) {
     fun vmem(neuron: Int): Int = consistent { buffer.getInt(BufferLayout.VMEM + neuron * 4) }
     fun theta(neuron: Int): Int = consistent { buffer.getInt(BufferLayout.THETA + neuron * 4) }
     fun activity(neuron: Int): Int = consistent { buffer.getInt(BufferLayout.ACTIVITY + neuron * 4) }
+
+    // ------------------------------------- Stage 1: LifeHD 2-tier HDC memory
+    fun hdcWmUsed(): Int = consistent { buffer.getInt(BufferLayout.HDC_TEL_WM_USED) }
+    fun hdcWmCap(): Int = consistent { buffer.getInt(BufferLayout.HDC_TEL_WM_CAP) }
+    fun hdcLtmUsed(): Int = consistent { buffer.getInt(BufferLayout.HDC_TEL_LTM_USED) }
+    fun hdcLtmCap(): Int = consistent { buffer.getInt(BufferLayout.HDC_TEL_LTM_CAP) }
+    fun hdcNovelty(): Boolean = consistent { buffer.getInt(BufferLayout.HDC_TEL_NOVELTY) != 0 }
+    fun hdcLastMaxPpm(): Int = consistent { buffer.getInt(BufferLayout.HDC_TEL_LAST_MAX_PPM) }
+    fun hdcPromotions(): Int = consistent { buffer.getInt(BufferLayout.HDC_TEL_PROMOTIONS) }
+    fun hdcEvictions(): Int = consistent { buffer.getInt(BufferLayout.HDC_TEL_EVICTIONS) }
+    fun hdcDim(): Int = consistent { buffer.getInt(BufferLayout.HDC_TEL_DIM) }
+    fun hdcRamBytes(): Int = consistent { buffer.getInt(BufferLayout.HDC_TEL_RAM_BYTES) }
+    /** 0 = none, 1 = Working Memory, 2 = Long-Term Memory. */
+    fun hdcLastTier(): Int = consistent { buffer.getInt(BufferLayout.HDC_TEL_LAST_TIER) }
+    fun hdcLastTag(): Int = consistent { buffer.getInt(BufferLayout.HDC_TEL_LAST_TAG) }
+    fun hdcMatchLabel(): String = SynapseNative.nativeHdcMatchLabel()
 
     fun spikedThisStep(neuron: Int): Boolean = consistent {
         val word = buffer.getInt(BufferLayout.SPIKE_MASK + (neuron / 32) * 4)
@@ -225,6 +266,6 @@ class SynapseCore(private val store: StateStore? = null) {
 
     companion object {
         const val SEED = 42
-        const val NO_LLM_BADGE = "SNN/HDC v0.1 · No LLM"
+        const val NO_LLM_BADGE = "SNN/HDC v0.2 · LifeHD 2-tier · No LLM"
     }
 }

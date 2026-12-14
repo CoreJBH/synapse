@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">Synapse</string>
-    <string name="badge_no_llm">SNN/HDC v0.1 · No LLM</string>
+    <string name="badge_no_llm">SNN/HDC v0.2 · LifeHD 2層 · No LLM</string>
     <string name="status_empty">オフラインで動くスパイキング記憶コア。</string>
     <string name="hint_input">コアに何か教えるか、記憶を尋ねてください…</string>
     <string name="coming_soon">準備中です — まだコアに接続されていません。</string>
@@ -16,6 +16,8 @@
     <string name="chat_match">記憶 #%1$d に一致 — %2$s</string>
     <string name="chat_no_match">保存済み記憶に一致なし</string>
     <string name="chat_score">スコア %1$s · SNN %2$s · HDC %3$s</string>
+    <string name="chat_hdc_match">HDC %1$s · 類似度 %2$s · %3$s</string>
+    <string name="chat_hdc_none">HDC · 2層の一致なし</string>
 
     <string name="brain_running">RUN</string>
     <string name="brain_paused">PAUSED</string>
@@ -26,6 +28,16 @@
     <string name="brain_bytes">bufferBytes</string>
     <string name="brain_ring_wraps">ringWraps</string>
     <string name="brain_saturation">saturations</string>
+    <string name="brain_hdc_title">HDC · LifeHD 2層 (作業記憶 / 長期記憶)</string>
+    <string name="brain_hdc_wm">WM</string>
+    <string name="brain_hdc_ltm">LTM</string>
+    <string name="brain_hdc_novelty">新規性</string>
+    <string name="brain_hdc_sim">最大類似度 ppm</string>
+    <string name="brain_hdc_promotions">長期昇格</string>
+    <string name="brain_hdc_evictions">追い出し</string>
+    <string name="brain_hdc_last_tier">最後の層</string>
+    <string name="brain_hdc_dim">超ベクトル</string>
+    <string name="brain_hdc_ram">HDC RAM</string>
     <string name="brain_trace">V_mem · N%1$d · しきい値 %2$s mV</string>
     <string name="brain_tap">ニューロンタップ検査 — セルを押す</string>
     <string name="brain_tap_hint">N%1$d · V_mem %2$s mV · 入力シナプス上位</string>
@@ -71,6 +83,14 @@
     <string name="lab_pass">PASS — すべてのゲート通過</string>
     <string name="lab_fail">FAIL — 赤い行を確認</string>
     <string name="lab_ablation_note">学習OFF: teach() は記憶を保存しないため、想起は失敗する必要があります。</string>
+    <string name="lab_hdc_gates">HDC 2層ゲート</string>
+    <string name="lab_hdc_novelty">WM 新規性 / 重複</string>
+    <string name="lab_hdc_consolidation">WM → LTM 定着</string>
+    <string name="lab_hdc_evict">LRU 追い出し (WM/LTM)</string>
+    <string name="lab_hdc_persist">2層の永続化</string>
+    <string name="lab_hdc_ablation">学習OFFで層を凍結</string>
+    <string name="lab_hdc_integration">teach → WM/LTM → recall</string>
+    <string name="lab_hdc_ram">HDC RAM</string>
     <string name="lab_state">状態</string>
     <string name="lab_state_file">保存状態ファイル</string>
     <string name="lab_memories">記憶スロット</string>

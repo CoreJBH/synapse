@@ -105,6 +105,21 @@ fun ChatScreen(
                         ppmToString(core.lastHdcPpm()),
                     )
                 )
+                // Stage 1: what the LifeHD 2-tier store did with this text.
+                val tier = core.hdcLastTier()
+                builder.append('\n')
+                if (tier > 0) {
+                    builder.append(
+                        context.getString(
+                            R.string.chat_hdc_match,
+                            if (tier == 2) "LTM" else "WM",
+                            signedPpmToString(core.hdcLastMaxPpm()),
+                            core.hdcMatchLabel(),
+                        )
+                    )
+                } else {
+                    builder.append(context.getString(R.string.chat_hdc_none))
+                }
                 ChatMessage(now + 1, "core", builder.toString(), score, matched)
             }
         }
@@ -183,6 +198,8 @@ fun ChatScreen(
             ) {
                 Text(
                     "${core.version()} · t=${core.timestep()} · mem ${core.memoryCount()}/8 · " +
+                        "WM ${core.hdcWmUsed()}/${core.hdcWmCap()} · " +
+                        "LTM ${core.hdcLtmUsed()}/${core.hdcLtmCap()} · " +
                         "LTP ${groupDigits(core.pdLtp())} / LTD ${groupDigits(core.pdLtd())}",
                     color = SynapseMuted,
                     fontSize = 9.sp,

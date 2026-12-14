@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">Synapse</string>
-    <string name="badge_no_llm">SNN/HDC v0.1 · No LLM</string>
+    <string name="badge_no_llm">SNN/HDC v0.2 · LifeHD 2-tier · No LLM</string>
     <string name="status_empty">A spiking memory core, running offline.</string>
     <string name="hint_input">Teach the core something, or ask it back…</string>
     <string name="coming_soon">Coming soon — not wired to the core yet.</string>
@@ -16,6 +16,8 @@
     <string name="chat_match">Match #%1$d — %2$s</string>
     <string name="chat_no_match">No stored memory matched</string>
     <string name="chat_score">score %1$s · SNN %2$s · HDC %3$s</string>
+    <string name="chat_hdc_match">HDC %1$s · sim %2$s · %3$s</string>
+    <string name="chat_hdc_none">HDC · no 2-tier match</string>
 
     <string name="brain_running">RUN</string>
     <string name="brain_paused">PAUSED</string>
@@ -26,6 +28,16 @@
     <string name="brain_bytes">bufferBytes</string>
     <string name="brain_ring_wraps">ringWraps</string>
     <string name="brain_saturation">saturations</string>
+    <string name="brain_hdc_title">HDC · LifeHD 2-tier (Working / Long-Term)</string>
+    <string name="brain_hdc_wm">WM</string>
+    <string name="brain_hdc_ltm">LTM</string>
+    <string name="brain_hdc_novelty">novelty</string>
+    <string name="brain_hdc_sim">max sim ppm</string>
+    <string name="brain_hdc_promotions">promotions</string>
+    <string name="brain_hdc_evictions">evictions</string>
+    <string name="brain_hdc_last_tier">last tier</string>
+    <string name="brain_hdc_dim">hypervector</string>
+    <string name="brain_hdc_ram">hdc RAM</string>
     <string name="brain_trace">V_mem · N%1$d · theta %2$s mV</string>
     <string name="brain_tap">neuron tap inspector — tap a cell</string>
     <string name="brain_tap_hint">N%1$d · V_mem %2$s mV · strongest incoming synapses</string>
@@ -71,6 +83,14 @@
     <string name="lab_pass">PASS — all gates green</string>
     <string name="lab_fail">FAIL — see the red rows</string>
     <string name="lab_ablation_note">Learning is OFF: teach() refuses to store a memory, so recall must fail.</string>
+    <string name="lab_hdc_gates">HDC 2-tier gates</string>
+    <string name="lab_hdc_novelty">WM novelty / duplicate</string>
+    <string name="lab_hdc_consolidation">WM → LTM consolidation</string>
+    <string name="lab_hdc_evict">LRU eviction (WM/LTM)</string>
+    <string name="lab_hdc_persist">2-tier persistence</string>
+    <string name="lab_hdc_ablation">learning-OFF freezes tiers</string>
+    <string name="lab_hdc_integration">teach → WM/LTM → recall</string>
+    <string name="lab_hdc_ram">hdc RAM</string>
     <string name="lab_state">state</string>
     <string name="lab_state_file">saved state file</string>
     <string name="lab_memories">memories</string>

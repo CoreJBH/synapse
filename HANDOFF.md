@@ -1,4 +1,4 @@
-# HANDOFF — Synapse 1st MVP (C++17 SNN · Raw Brain · Chat)
+# HANDOFF — Synapse MVP + Stage 1 (C++17 SNN · LifeHD 2-tier HDC · Raw Brain · Chat)
 
 For Kaya and Iris. Everything below is in `CoreJBH/synapse@main`.
 No release was published and `CoreJBH.github.io` was not touched.
@@ -10,17 +10,18 @@ No release was published and `CoreJBH.github.io` was not touched.
 | Layer | Files | State |
 | --- | --- | --- |
 | SNN/HDC core (portable C++17, no JNI, no heap after init) | `app/src/main/cpp/snn_core.h`, `snn_core.cpp` | done, gate-tested |
+| **Stage 1 LifeHD 2-tier HDC memory** (WM 64 + LTM 256, int8, fixed arena) | `app/src/main/cpp/hdc_memory.h`, `hdc_memory.cpp` | done, gate-tested |
 | JNI surface | `app/src/main/cpp/jni_bridge.cpp` | done |
-| NDK build | `app/src/main/cpp/CMakeLists.txt` | done |
-| Standalone Kaya QA gate test | `native-tests/snn_qa_gate_test.cpp`, `tools/run_cpp_tests.sh` | **passes, exit 0** |
+| NDK build | `app/src/main/cpp/CMakeLists.txt` | done (arm64-v8a, armeabi-v7a, x86, x86_64) |
+| Standalone Kaya QA gate tests | `native-tests/snn_qa_gate_test.cpp`, `native-tests/hdc_memory_gate_test.cpp`, `tools/run_cpp_tests.sh` | **both pass, exit 0** |
 | App | `app/src/main/java/com/corejbh/synapse/**` | Chat / Brain / Lab / Bench |
 | Strings | `res/values`, `res/values-ko`, `res/values-ja` | en / ko / ja, system locale |
 | Icon | `res/drawable/ic_launcher_foreground.xml` + background, `mipmap-anydpi-v26/` | black + `#00E5FF` chip + neuron tail |
-| CI | `.github/workflows/build.yml` | C++ gates + `testDebugUnitTest assembleDebug` + APK artifact |
+| CI | `.github/workflows/build.yml` | C++ gates (both binaries) + `testDebugUnitTest assembleDebug` + APK artifact |
 
 The core is **offline and LLM-free by construction**: the app holds no network
-permission, the badge is `SNN/HDC v0.1 · No LLM`, and every score shown is a
-number the C++ core computed on the device.
+permission, the badge is `SNN/HDC v0.2 · LifeHD 2-tier · No LLM`, and every
+score shown is a number the C++ core computed on the device.
 
 ---
 
@@ -68,8 +69,26 @@ Write discipline: `versionCounter` is **odd while writing, even when consistent*
 | 20832 | 32 | int32 × 8 | last score per memory slot, ppm |
 | 20864 | 16384 | int16 × 8 × 1024 | memory HDC prototype per slot |
 | 37248 | 1024 | int32 × 256 | spike count per neuron since reset |
-| 38272 | 32 | int32 × 8 | telemetry: `[gapSteps, ringWraps, saturations, weightClamps, stepsRequested, learnOps, recallOps, reserved]` |
-| 38304 | 96 | — | reserved padding to 38400 |
+| 38272 | 32 | int32 × 8 | telemetry: `[gapSteps, ringWraps, saturations, weightClamps, stepsRequested, learnOps, recallOps, driveClamps]` |
+| 38304 | 48 | int32 × 12 | **Stage 1 HDC telemetry** (see the table below) |
+| 38352 | 48 | — | reserved padding to 38400 |
+
+### HDC 2-tier telemetry block (`layout::kHdcTelemetry`, int32)
+
+| Offset | Field | Meaning |
+| --- | --- | --- |
+| 38304 | `wmUsed` | occupied Working Memory slots |
+| 38308 | `wmCap` | 64 |
+| 38312 | `ltmUsed` | occupied Long-Term Memory slots |
+| 38316 | `ltmCap` | 256 |
+| 38320 | `lastNovelty` | 1 = the last `teach()` allocated a new WM slot |
+| 38324 | `lastMaxPpm` | max cosine over both tiers of the last remember/query |
+| 38328 | `promotions` | cumulative WM → LTM promotions |
+| 38332 | `evictions` | cumulative LRU evictions (both tiers) |
+| 38336 | `hdcDim` | 1024 |
+| 38340 | `hdcRamBytes` | `sizeof(HdcMemory)` = 389,184 |
+| 38344 | `lastTier` | 0 none, 1 WM, 2 LTM |
+| 38348 | `lastTag` | stable tag id of the matched slot, −1 = none |
 
 Kotlin mirror: `core/BufferLayout.kt` (asserted by `BufferLayoutTest`).
 Change `snn_core.h`, `BufferLayout.kt`, `BufferLayoutTest` **and this table**
@@ -81,6 +100,82 @@ together, or the app reads garbage.
   test-only overflow path moves it.
 - `ringWraps` (telemetry[1]) — the 512-entry *display* ring overwrote its oldest
   entry. Normal at ~10 spikes/ms; **not** a drop.
+
+---
+
+## 2b. Stage 1 — LifeHD 2-tier HDC memory (`hdc_memory.h/.cpp`)
+
+An associative store that sits beside the SNN, shares its encoder, and is what
+the next stages (reservoir, R-STDP) will read from.
+
+| Tier | Slots | Slot contents | RAM |
+| --- | --- | --- | --- |
+| Working Memory | 64 | `int8_t hv[1024]`, `tagId`, `hits`, `support`, `normSq`, `lastUsedStep` (u64), `label[160]`, `occupied` | 64 × 1,216 B |
+| Long-Term Memory | 256 | same | 256 × 1,216 B |
+
+`sizeof(HdcMemory)` = **389,184 B** (≈380 KiB), fixed at compile time; the whole
+store lives inside `Engine` and is reported live as `hdcRamBytes`. No `new`,
+`malloc`, `vector` or `std::function` runs in `remember()` / `query()` — the gate
+binary replaces global `operator new` and measures **0 allocations** across 300
+remember+query calls.
+
+### Encoding
+One encoder, shared with the SNN: UTF-8 → codepoints → unigrams + adjacent
+bigrams → each hashed (xorshift64\*, seed-mixed) to a ±1 vector → bundled → sign.
+`hdcEncodeText()` in `hdc_memory.cpp` is now the single implementation;
+`Engine::encodeText()` delegates to it, so Stage 0 results are unchanged (the
+fixture's HDC cosine is still 439,453 ppm and recall is still 10/10).
+
+### Decision rule (integer only)
+
+```
+query/remember:
+  best = argmax cosine(hv, slot) over WM then LTM   (tie -> lower tier/index)
+  remember(hv):
+    best >= kHdcMatchPpm (300,000) -> merge into that slot, hits++, lastUsed=++step
+        WM slot with hits >= 3     -> promote to LTM (free slot, else LRU), WM slot freed
+    otherwise                      -> new WM slot (free slot, else LRU evict, evictions++)
+  query(hv) is read-only: no slot, hit count, LRU key, promotion or eviction changes
+```
+
+- Merge: `p += clamp((cue - p) / 4)` (min ±1 step), int8 saturating at ±127.
+- Cosine: `dot * 1e6 / isqrt(nq * nm)`, `int32` ppm, no float.
+- Novelty threshold **300,000 ppm** was measured, not chosen by taste: on the QA
+  fixture the ten paraphrases score 287,109–617,187 ppm and the ten unrelated
+  sentences −9,765–214,843 ppm (full list with `./tools/run_cpp_tests.sh -v`).
+  The one weak paraphrase below the line ("콩이 맞아?", 287,109) is still
+  recalled by the SNN term, so the threshold only decides slot allocation.
+
+### NEON / scalar parity
+`hdcDotI8()` has an `__ARM_NEON` path (`vmull_s8` + `vpadalq_s16` into four
+`int32` lanes) and a scalar path. Both are exact integer sums: the largest
+possible |dot| is 1024 × 127 × 127 = 16.5e6, far under `INT32_MAX`, and integer
+addition is associative, so the pairwise NEON accumulation is bit-identical to
+the sequential scalar one. The horizontal reduction uses `vadd_s32`/`vget_lane`
+so the same code compiles for armv7 NEON and arm64. The host gate prints the
+int8 dot next to a 64-bit reference dot and requires equality.
+
+### Persistence
+`Engine::serialize()` (magic `SYN1`, **version 2**) now appends the whole HDC
+store as a nested `H2T1` block (8-byte header + raw arena, size-checked and
+magic-checked on load) and writes an **FNV-1a checksum** into the old reserved
+header word; `deserialize()` recomputes it, so an edited or torn blob is
+rejected instead of half-loaded. A saved state blob is **456,940 B**
+(`kSerializedCap` = 524,288 B in the JNI scratch). Version 1 blobs (no HDC
+state, no checksum) are rejected cleanly and the app starts fresh.
+
+### Ablation
+`learningEnabled = false` returns −1 from `teach()` *before* encoding, so neither
+STDP nor the HDC tier moves: `wmUsed == ltmUsed == 0` after a refused teach. The
+Engine gate asserts this; Lab shows it as "learning-OFF freezes tiers".
+
+### What Chat/Brain show
+- Chat reply adds `HDC <WM|LTM> · sim 0.439 · <label>` from the same teach/recall
+  call, plus `WM n/64 · LTM m/256` in the status line.
+- Brain prints the raw HDC telemetry block (WM/LTM occupancy, novelty, max sim
+  ppm, promotions, evictions, dim, RAM) straight from the ByteBuffer.
+- Lab runs the HDC gate suite on-device and prints novelty, consolidation,
+  eviction, persistence, ablation and end-to-end integration rows.
 
 ---
 
@@ -101,9 +196,10 @@ One global engine for the process; `SynapseCore` wraps it.
 | `nativeLastSnnPpm()` / `nativeLastHdcPpm()` / `nativeLastRecallSerial()` | the two raw components and the match |
 | `nativeWeight(pre, post)` | one int16 synapse |
 | `nativeTopIncoming(neuron, outPre, outW)` | Neuron Tap Inspector: 8 strongest incoming synapses |
-| `nativeSerialize(): ByteArray?` / `nativeDeserialize(bytes)` | weights + memories + RNG state, magic `SYN1` |
-| `nativeStateHash(): Long` | FNV-1a over `V_mem`, `theta`, `w`, `act`, counters, memory prototypes |
-| `nativeRunGate(): IntArray` | the whole QA suite (20 ints, see `GateResult.from`) |
+| `nativeSerialize(): ByteArray?` / `nativeDeserialize(bytes)` | weights + memories + RNG state + **HDC 2-tier store**, magic `SYN1` v2 with checksum |
+| `nativeStateHash(): Long` | FNV-1a over `V_mem`, `theta`, `w`, `act`, counters, memory prototypes, **HDC state** |
+| `nativeHdcMatchLabel(): String` | label of the WM/LTM slot the last remember/query matched |
+| `nativeRunGate(): IntArray` | the whole QA suite (**32 ints**, see `GateResult.from`) |
 | `nativeDebugOverflow(events)` | test-only; pushes past the 1024-event queue |
 
 ### Determinism rules (do not break these)
@@ -115,7 +211,9 @@ One global engine for the process; `SynapseCore` wraps it.
 - `dW` is applied inside a fixed neuron order (L0 ascending, then L1 ascending),
   and `dW` clamp is ±512.
 - Reproducibility proof: 3 runs, same seed → identical `stateHash`
-  (`run 1 = run 2 = run 3 = 9e1f7c00e38b8584` at the time of writing).
+  (`run 1 = run 2 = run 3 = 6344f8f60277e1df` for the SNN script and
+  `8805230295623660054` → same for the pure HDC script at the time of writing).
+  The hash now includes the 2-tier HDC state, so HDC nondeterminism would fail it.
 
 ### Learning-OFF ablation
 
@@ -140,6 +238,9 @@ the memory is never formed, so recall must fail (measured 0/10).
    `HDC` = cosine of the cue vector vs the memory prototype.
 6. Match when score ≥ **420000 ppm** (0.42). Measured: cues 0.48–0.75,
    unrelated 0.10–0.36 — chosen from the measured gap, not from taste.
+7. Stage 1: the same encoded cue is also handed to `hdc_.query()` (read-only) and,
+   on `teach()`, to `hdc_.remember()`. The 2-tier match is reported separately
+   (`hdcMatchTier/Tag/Ppm/Label`); it never changes the SNN score or threshold.
 
 Homeostatic re-centring runs after each teach (each L1 neuron's weight vector is
 kept zero-mean) so the assembly stays input-selective instead of drifting to
@@ -152,16 +253,18 @@ kept zero-mean) so the assembly stays input-selective instead of drifting to
 Standalone (what CI runs first):
 
 ```bash
-./tools/run_cpp_tests.sh          # g++ -std=c++17, exit 0 = all gates pass
-./tools/run_cpp_tests.sh -v       # prints every cue / unrelated score
+./tools/run_cpp_tests.sh          # builds + runs snn_gate and hdc_gate; exit 0 = all gates pass
+./tools/run_cpp_tests.sh -v       # prints every cue / unrelated score and every HDC cosine
 ```
 
 Equivalent by hand:
 
 ```bash
 g++ -std=c++17 -O2 -I app/src/main/cpp -o snn_gate \
-    native-tests/snn_qa_gate_test.cpp app/src/main/cpp/snn_core.cpp
-./snn_gate
+    native-tests/snn_qa_gate_test.cpp app/src/main/cpp/snn_core.cpp app/src/main/cpp/hdc_memory.cpp
+g++ -std=c++17 -O2 -I app/src/main/cpp -o hdc_gate \
+    native-tests/hdc_memory_gate_test.cpp app/src/main/cpp/hdc_memory.cpp
+./snn_gate && ./hdc_gate
 ```
 
 Android:
@@ -178,7 +281,7 @@ experiment (`Fixtures.kt` ↔ `synapse::qaCase()`; `FormatTest` guards the mirro
 
 | Gate | Required | Measured |
 | --- | --- | --- |
-| 3 runs identical (V_mem, spikes, dW) | 3/3 | 3/3, hash `9e1f7c00e38b8584` |
+| 3 runs identical (V_mem, spikes, dW, HDC) | 3/3 | 3/3, hash `6344f8f60277e1df` |
 | int32 V_mem/theta saturations | 0 | 0 |
 | int16 weight bound errors | 0 | 0 |
 | 10,000 steps: gap / drop | 0 / 0 | 0 / 0 (`ringWraps` 105887, display only) |
@@ -188,6 +291,20 @@ experiment (`Fixtures.kt` ↔ `synapse::qaCase()`; `FormatTest` guards the mirro
 | recall after restart (serialize → new engine → deserialize) | ≥ 9/10 | 10/10 |
 | unrelated cue false recall | ≤ 1/10 | 0/10 |
 | learning-OFF ablation recall | ≤ 1/10 | 0/10 |
+| HDC: 3 scripted runs identical | 3/3 | 3/3, hash `8805230295623660054` |
+| HDC: int8 dot == 64-bit reference | equal | 632 = 632 (fixture pair) |
+| HDC novelty: novel → 1 slot, repeat → same slot | 1 / 1 | 1 / 1 |
+| HDC consolidation: 3rd hit WM → LTM | 1 promotion | 1, WM freed, tag/label kept |
+| HDC WM LRU: 65 novel items | evict 1, oldest gone | 64/64, evictions 1, oldest gone |
+| HDC LTM LRU: 257th promotion | evict 1, oldest gone | 256/256, evictions 1, oldest gone |
+| HDC persistence round-trip | identical hash + score | identical, truncated/magic blobs rejected |
+| HDC zero heap allocation | 0 | 0 across 300 remember+query |
+| HDC query is read-only | no change | hits/LRU/promotions/evictions unchanged |
+| HDC learning-OFF ablation | tiers frozen | WM 0 / LTM 0 after refused teach |
+| HDC Engine integration | teach → WM, 3rd → LTM, recall → LTM | ok |
+
+`./tools/run_cpp_tests.sh -v` at handoff: **116 PASS / 0 FAIL, exit 0**
+(`snn_gate` + `hdc_gate`).
 
 ---
 
@@ -195,30 +312,45 @@ experiment (`Fixtures.kt` ↔ `synapse::qaCase()`; `FormatTest` guards the mirro
 
 **Verified here**
 - All five Kaya gates above, on host g++ (CI) and via the Lab screen path.
+- Stage 1 HDC gates (determinism, novelty, consolidation, WM/LTM LRU, persistence,
+  read-only query, zero heap, learning-OFF ablation, Engine integration).
 - Deterministic seed ⇒ identical state hash; different seed ⇒ different hash.
 - 10k-step run with `droppedEvents == 0`, `stepGaps == 0`.
-- Serialized state round-trips; a truncated blob is rejected.
-- Snapshot layout constants (C++ `static` checks in the test + `BufferLayoutTest`).
-- Kotlin JVM unit tests: buffer layout, chat persistence round-trip, formatting.
-- Debug APK builds in CI (artifact `synapse-debug-apk`).
+- Serialized state round-trips (456,940 B); truncated, edited (checksum) and
+  wrong-magic blobs are rejected.
+- Snapshot layout constants (C++ `static` checks in the test + `BufferLayoutTest`),
+  including the new HDC telemetry block inside the reserved padding.
+- Kotlin JVM unit tests: buffer layout, chat persistence round-trip, formatting,
+  32-int `GateResult`.
+- Debug APK (all four ABIs) builds locally with NDK 30.0.16248370 and in CI
+  (artifact `synapse-debug-apk`).
 
 **Not yet measured — nobody should claim these**
-- Turn latency on a real phone: **p95 ≤ 500 ms** per chat turn.
-- Peak RAM **≤ 256 MB** (the core's own buffers are ~70 KB + 38 KB snapshot;
-  Compose dominates).
+- Turn latency on a real phone: **p95 ≤ 500 ms** per chat turn, now including the
+  HDC scan (≤ 320 × 1024 int8 MACs).
+- Peak RAM **≤ 256 MB** (core buffers are now ~389 KB HDC + ~70 KB SNN + 38 KB
+  snapshot; Compose dominates).
 - 10-minute continuous run: crash / thermal / battery.
-- Real-device p50/p95 of `nativeStep`. Bench measures it on the device and
-  writes `filesDir/bench.log`; run it on the phone and attach the log.
-- STDP numeric stability over very long sessions (hours of teaches).
+- Real-device p50/p95 of `nativeStep` and of `teach()`; Bench writes
+  `filesDir/bench.log` (now with WM/LTM/promotions/evictions/RAM).
+- STDP numeric stability over very long sessions (hours of teaches), and whether
+  64+256 slots are enough for a day of chat (WM evicts, LTM evicts at 256).
 
 ---
 
 ## 7. Known limits (by design, say them out loud)
 
-- One 96-neuron assembly layer, 8 memory slots, 1024-dim HDC: a **1-memory
-  demonstrator**, not a general assistant. No LLM, no tools, no world knowledge.
+- One 96-neuron assembly layer, 8 SNN memory slots, 1024-dim int8 HDC: a
+  **memory demonstrator**, not a general assistant. No LLM, no tools, no world
+  knowledge.
+- The HDC tier understands character/token n-grams, not meaning: two different
+  facts that share most characters ("강아지 이름은 콩이" vs "고양이 이름은 나비")
+  score ~0.28 and may land in one cluster. The threshold is measured on the
+  fixture, not universal.
+- LTM tags/labels are HDC-slot payloads (each slot keeps its own label); the SNN
+  side still has only 8 memory slots that recycle.
 - A memory is the *verbatim* taught text plus its assembly; heavily reworded
-  questions can miss (threshold 0.42 leaves a measured margin).
+  questions can miss (SNN threshold 0.42 leaves a measured margin).
 - Echo mode does not step the core; it says so in the reply.
 - Attach and mic are disabled and answer with "Coming soon" — they are not
   silent dead buttons.
@@ -227,8 +359,12 @@ experiment (`Fixtures.kt` ↔ `synapse::qaCase()`; `FormatTest` guards the mirro
 ## 8. Next natural steps
 
 1. Real-device bench log → fill the p95 / RAM / 10-minute gaps above.
-2. Multiple assemblies per memory (more than 8 slots) before any "memory" claim
-   beyond a demo.
-3. If a small quantized LLM is added later, keep this contract: SNN/HDC chooses
+2. Stage 2: reservoir layer feeding the existing L1 assembly (frozen random
+   recurrent pool), keeping the same snapshot/telemetry discipline.
+3. Stage 3: R-STDP with two-timescale `E_fast`/`E_slow` eligibility and the AGMP
+   astrocyte gate, plus idle Wake-Sleep replay from the LTM tier.
+4. Multiple assemblies per memory (more than 8 SNN slots) before any "memory"
+   claim beyond a demo.
+5. If a small quantized LLM is added later, keep this contract: SNN/HDC chooses
    *which* memory is injected and shows its raw score; the LLM never replaces the
    numbers on screen.

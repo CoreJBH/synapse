@@ -54,7 +54,7 @@ int main(int argc, char** argv) {
     if (std::strcmp(argv[i], "-v") == 0 || std::strcmp(argv[i], "--verbose") == 0)
       verbose = true;
 
-  std::printf("Synapse SNN/HDC core v0.1 — Kaya QA gate (seed=%d)\n", kSeedDefault);
+  std::printf("Synapse SNN/HDC core v0.2 — Kaya QA gate (seed=%d)\n", kSeedDefault);
   std::printf("=========================================================\n");
 
   // ---- buffer contract -------------------------------------------------
@@ -181,9 +181,10 @@ int main(int argc, char** argv) {
     Engine e;
     e.init(42);
     e.teach(qaCase().taught);
-    static uint8_t state[72000];
+    static uint8_t state[kSerializedCap];
     size_t n = e.serialize(state, sizeof(state));
     check(n > 0, "serialize() produced a state blob");
+    std::printf("    state blob = %zu B (SNN + HDC 2-tier)\n", n);
     Engine r;
     r.init(42);
     check(r.deserialize(state, n), "deserialize() accepted the blob");
@@ -222,12 +223,57 @@ int main(int argc, char** argv) {
       "    pass=%d reproIdentical=%d/2 sat=%d int32err=%d int16err=%d\n"
       "    steps=%d gap=%d drop=%d wraps=%d overflow=%d/%d\n"
       "    recall before=%d after=%d reload=%d unrelated=%d ablation=%d\n"
-      "    ltp=%d ltd=%d memories=%d\n",
+      "    ltp=%d ltd=%d memories=%d\n"
+      "    hdc pass=%d repro=%d wm=%d ltm=%d prom=%d evict=%d\n"
+      "    hdc novelty=%d consolidate=%d evict=%d persist=%d ablation=%d integration=%d\n",
       g.pass, g.reproIdentical, g.reproSaturations, g.reproInt32Errors, g.reproInt16Errors,
       g.stepsRun, g.stepGaps, g.droppedEvents, g.ringWraps, g.overflowDropped,
       g.overflowBuffer, g.recallBefore, g.recallAfter, g.recallAfterReload,
-      g.recallUnrelated, g.recallAblation, g.ltp, g.ltd, g.memoryCount);
+      g.recallUnrelated, g.recallAblation, g.ltp, g.ltd, g.memoryCount, g.hdcPass,
+      g.hdcReproIdentical, g.hdcWmUsed, g.hdcLtmUsed, g.hdcPromotions, g.hdcEvictions,
+      g.hdcNoveltyOk, g.hdcConsolidateOk, g.hdcEvictOk, g.hdcPersistOk, g.hdcAblationOk,
+      g.hdcIntegrationOk);
   check(g.pass == 1, "runQaGate() reports pass");
+
+  // ---- (5) Stage 1 through the Engine + snapshot telemetry ------------
+  std::printf("\n[5] LifeHD 2-tier HDC through Engine::teach/recall\n");
+  {
+    Engine e;
+    e.init(42);
+    int s1 = e.teach(qaCase().taught);
+    checkEq(e.hdcWmUsed(), 1, "first teach -> 1 WM slot");
+    checkEq(e.hdcLtmUsed(), 0, "first teach -> no LTM slot yet");
+    int s2 = e.teach(qaCase().taught);
+    checkEq(e.hdcWmUsed(), 1, "second teach reinforces the same WM slot");
+    int s3 = e.teach(qaCase().taught);
+    checkEq(e.hdcPromotions(), 1, "third teach promotes WM -> LTM");
+    checkEq(e.hdcLtmUsed(), 1, "LTM holds the consolidated item");
+    checkEq(e.hdcWmUsed(), 0, "WM slot released after consolidation");
+    check(s1 > 0 && s2 > 0 && s3 > 0, "SNN memories still formed on every teach");
+
+    int ppm = e.recall(qaCase().cues[0]);
+    checkEq(e.hdcMatchTier(), 2, "recall queries the 2-tier store and matches LTM");
+    check(e.hdcMatchTag() > 0, "recall reports a stable HDC tag");
+    check(e.hdcMatchPpm() >= kHdcMatchPpm, "recall HDC similarity clears the threshold");
+    (void)ppm;
+
+    // The raw telemetry block must carry the same numbers to Kotlin.
+    uint8_t snap[layout::kTotalBytes];
+    std::memset(snap, 0, sizeof(snap));
+    e.writeSnapshot(snap);
+    int32_t tel[12];
+    std::memcpy(tel, snap + layout::kHdcTelemetry, sizeof(tel));
+    checkEq(tel[0], e.hdcWmUsed(), "buffer wmUsed == core wmUsed");
+    checkEq(tel[1], kHdcWmCap, "buffer wmCap");
+    checkEq(tel[2], e.hdcLtmUsed(), "buffer ltmUsed == core ltmUsed");
+    checkEq(tel[3], kHdcLtmCap, "buffer ltmCap");
+    checkEq(tel[5], e.hdcLastMaxPpm(), "buffer lastMaxPpm");
+    checkEq(tel[8], kHdcDim, "buffer hdcDim");
+    checkEq(tel[9], (int)sizeof(HdcMemory), "buffer hdcRamBytes");
+    checkEq(tel[10], e.hdcMatchTier(), "buffer last tier");
+    check(layout::kHdcTelemetry + 48 <= layout::kTotalBytes,
+          "HDC telemetry block fits in the reserved padding");
+  }
 
   std::printf("\n=========================================================\n");
   if (gFailures == 0) {

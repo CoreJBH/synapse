@@ -60,6 +60,21 @@ class BufferLayoutTest {
     }
 
     @Test
+    fun hdcTelemetryBlockFitsInReservedPadding() {
+        assertEquals(38304, BufferLayout.HDC_TELEMETRY)
+        assertEquals(48, BufferLayout.HDC_TELEMETRY_BYTES)
+        assertTrue(BufferLayout.HDC_TELEMETRY % 4 == 0)
+        assertTrue(BufferLayout.HDC_TELEMETRY + BufferLayout.HDC_TELEMETRY_BYTES <= BufferLayout.TOTAL)
+        // The old telemetry block ends where the HDC block begins.
+        assertEquals(BufferLayout.TELEMETRY + 32, BufferLayout.HDC_TELEMETRY)
+        assertEquals(38304, BufferLayout.HDC_TEL_WM_USED)
+        assertEquals(38348, BufferLayout.HDC_TEL_LAST_TAG)
+        assertEquals(64, BufferLayout.HDC_WM_SLOTS)
+        assertEquals(256, BufferLayout.HDC_LTM_SLOTS)
+        assertEquals(3, BufferLayout.HDC_CONSOLIDATE_HITS)
+    }
+
+    @Test
     fun documentedOffsetsAreStable() {
         assertEquals(64, BufferLayout.VMEM)
         assertEquals(1088, BufferLayout.THETA)

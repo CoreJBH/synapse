@@ -158,7 +158,13 @@ Java_com_corejbh_synapse_core_SynapseNative_nativeStateHash(JNIEnv*, jobject) {
 
 JNIEXPORT jstring JNICALL
 Java_com_corejbh_synapse_core_SynapseNative_nativeVersion(JNIEnv* env, jobject) {
-  return env->NewStringUTF("SNN/HDC Core v0.1 (No LLM)");
+  return env->NewStringUTF("SNN/HDC Core v0.2 (LifeHD 2-tier) · No LLM");
+}
+
+// Label of the slot the last HDC query/remember matched (WM or LTM).
+JNIEXPORT jstring JNICALL
+Java_com_corejbh_synapse_core_SynapseNative_nativeHdcMatchLabel(JNIEnv* env, jobject) {
+  return env->NewStringUTF(engine()->hdcMatchLabel());
 }
 
 // State persistence: the app writes these bytes to filesDir so a learned
@@ -168,7 +174,7 @@ Java_com_corejbh_synapse_core_SynapseNative_nativeSerialize(JNIEnv* env, jobject
   size_t n = engine()->serializedSize();
   jbyteArray arr = env->NewByteArray((jsize)n);
   if (!arr) return nullptr;
-  static uint8_t scratch[72000];
+  static uint8_t scratch[synapse::kSerializedCap];
   if (n > sizeof(scratch)) return nullptr;
   size_t written = engine()->serialize(scratch, sizeof(scratch));
   if (written == 0) return nullptr;
@@ -180,7 +186,7 @@ JNIEXPORT jboolean JNICALL
 Java_com_corejbh_synapse_core_SynapseNative_nativeDeserialize(JNIEnv* env, jobject, jbyteArray data) {
   if (!data) return JNI_FALSE;
   jsize len = env->GetArrayLength(data);
-  static uint8_t scratch[72000];
+  static uint8_t scratch[synapse::kSerializedCap];
   if (len <= 0 || (size_t)len > sizeof(scratch)) return JNI_FALSE;
   env->GetByteArrayRegion(data, 0, len, (jbyte*)scratch);
   bool ok = engine()->deserialize(scratch, (size_t)len);
@@ -192,11 +198,14 @@ Java_com_corejbh_synapse_core_SynapseNative_nativeDeserialize(JNIEnv* env, jobje
 // ints: [pass, reproRuns, reproIdentical, saturations, int32Errors,
 //  int16Errors, steps, gaps, drops, ringWraps, overflowDropped, overflowBuffer,
 //  recallBefore, recallAfter, recallAfterReload, recallUnrelated,
-//  recallAblation, ltp, ltd, memoryCount]
+//  recallAblation, ltp, ltd, memoryCount,
+//  hdcPass, hdcReproIdentical, hdcWmUsed, hdcLtmUsed, hdcPromotions,
+//  hdcEvictions, hdcNoveltyOk, hdcConsolidateOk, hdcEvictOk, hdcPersistOk,
+//  hdcAblationOk, hdcIntegrationOk]
 JNIEXPORT jintArray JNICALL
 Java_com_corejbh_synapse_core_SynapseNative_nativeRunGate(JNIEnv* env, jobject) {
   synapse::GateReport g = synapse::runQaGate(synapse::kSeedDefault);
-  jint v[20] = {g.pass,
+  jint v[32] = {g.pass,
                 g.reproRuns,
                 g.reproIdentical,
                 g.reproSaturations,
@@ -215,8 +224,20 @@ Java_com_corejbh_synapse_core_SynapseNative_nativeRunGate(JNIEnv* env, jobject) 
                 g.recallAblation,
                 g.ltp,
                 g.ltd,
-                g.memoryCount};
-  return makeIntArray(env, v, 20);
+                g.memoryCount,
+                g.hdcPass,
+                g.hdcReproIdentical,
+                g.hdcWmUsed,
+                g.hdcLtmUsed,
+                g.hdcPromotions,
+                g.hdcEvictions,
+                g.hdcNoveltyOk,
+                g.hdcConsolidateOk,
+                g.hdcEvictOk,
+                g.hdcPersistOk,
+                g.hdcAblationOk,
+                g.hdcIntegrationOk};
+  return makeIntArray(env, v, 32);
 }
 
 // Neuron Tap Inspector: the strongest incoming synapses of one neuron.

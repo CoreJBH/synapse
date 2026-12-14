@@ -49,6 +49,22 @@ object BufferLayout {
     const val TEL_LEARN_OPS = 38292
     const val TEL_RECALL_OPS = 38296
 
+    // Stage 1: LifeHD 2-tier HDC telemetry, int32 x 12 in the reserved padding.
+    const val HDC_TELEMETRY = 38304
+    const val HDC_TEL_WM_USED = 38304
+    const val HDC_TEL_WM_CAP = 38308
+    const val HDC_TEL_LTM_USED = 38312
+    const val HDC_TEL_LTM_CAP = 38316
+    const val HDC_TEL_NOVELTY = 38320      // 1 = the last remember allocated a slot
+    const val HDC_TEL_LAST_MAX_PPM = 38324 // last max cosine over WM + LTM
+    const val HDC_TEL_PROMOTIONS = 38328
+    const val HDC_TEL_EVICTIONS = 38332
+    const val HDC_TEL_DIM = 38336
+    const val HDC_TEL_RAM_BYTES = 38340
+    const val HDC_TEL_LAST_TIER = 38344    // 0 none, 1 WM, 2 LTM
+    const val HDC_TEL_LAST_TAG = 38348
+    const val HDC_TELEMETRY_BYTES = 48
+
     // dimensions
     const val NEURONS = 256
     const val L0 = 160
@@ -58,4 +74,7 @@ object BufferLayout {
     const val DW_CAP = 256
     const val MAX_MEMORIES = 8
     const val GRID_N = 64
+    const val HDC_WM_SLOTS = 64
+    const val HDC_LTM_SLOTS = 256
+    const val HDC_CONSOLIDATE_HITS = 3
 }

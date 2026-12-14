@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">Synapse</string>
-    <string name="badge_no_llm">SNN/HDC v0.1 · No LLM</string>
+    <string name="badge_no_llm">SNN/HDC v0.2 · LifeHD 2계층 · No LLM</string>
     <string name="status_empty">오프라인으로 도는 스파이킹 기억 코어.</string>
     <string name="hint_input">코어에 무언가 가르쳐 보거나, 기억을 되물어 보세요…</string>
     <string name="coming_soon">준비 중입니다 — 아직 코어에 연결되지 않았습니다.</string>
@@ -16,6 +16,8 @@
     <string name="chat_match">기억 #%1$d 일치 — %2$s</string>
     <string name="chat_no_match">저장된 기억과 일치 없음</string>
     <string name="chat_score">점수 %1$s · SNN %2$s · HDC %3$s</string>
+    <string name="chat_hdc_match">HDC %1$s · 유사도 %2$s · %3$s</string>
+    <string name="chat_hdc_none">HDC · 2계층 일치 없음</string>
 
     <string name="brain_running">RUN</string>
     <string name="brain_paused">PAUSED</string>
@@ -26,6 +28,16 @@
     <string name="brain_bytes">bufferBytes</string>
     <string name="brain_ring_wraps">ringWraps</string>
     <string name="brain_saturation">saturations</string>
+    <string name="brain_hdc_title">HDC · LifeHD 2계층 (작업기억 / 장기기억)</string>
+    <string name="brain_hdc_wm">WM</string>
+    <string name="brain_hdc_ltm">LTM</string>
+    <string name="brain_hdc_novelty">새로움</string>
+    <string name="brain_hdc_sim">최대 유사도 ppm</string>
+    <string name="brain_hdc_promotions">장기 승격</string>
+    <string name="brain_hdc_evictions">축출</string>
+    <string name="brain_hdc_last_tier">마지막 계층</string>
+    <string name="brain_hdc_dim">초벡터</string>
+    <string name="brain_hdc_ram">HDC RAM</string>
     <string name="brain_trace">V_mem · N%1$d · 문턱 %2$s mV</string>
     <string name="brain_tap">뉴런 탭 인스펙터 — 셀을 누르세요</string>
     <string name="brain_tap_hint">N%1$d · V_mem %2$s mV · 입력 시냅스 상위</string>
@@ -71,6 +83,14 @@
     <string name="lab_pass">PASS — 모든 게이트 통과</string>
     <string name="lab_fail">FAIL — 빨간 항목을 보세요</string>
     <string name="lab_ablation_note">학습이 OFF입니다: teach()가 기억을 저장하지 않으므로 회상은 실패해야 합니다.</string>
+    <string name="lab_hdc_gates">HDC 2계층 게이트</string>
+    <string name="lab_hdc_novelty">WM 새로움 / 중복</string>
+    <string name="lab_hdc_consolidation">WM → LTM 정착</string>
+    <string name="lab_hdc_evict">LRU 축출 (WM/LTM)</string>
+    <string name="lab_hdc_persist">2계층 영속화</string>
+    <string name="lab_hdc_ablation">학습 OFF 시 계층 고정</string>
+    <string name="lab_hdc_integration">teach → WM/LTM → recall</string>
+    <string name="lab_hdc_ram">HDC RAM</string>
     <string name="lab_state">상태</string>
     <string name="lab_state_file">저장된 상태 파일</string>
     <string name="lab_memories">기억 슬롯</string>

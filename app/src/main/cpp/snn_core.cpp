@@ -44,14 +44,7 @@ inline int32_t clampI32(int64_t v, int32_t lo, int32_t hi, int* sat) {
   return (int32_t)v;
 }
 
-uint64_t mix64(uint64_t x) {
-  x ^= x >> 33;
-  x *= 0xff51afd7ed558ccdull;
-  x ^= x >> 33;
-  x *= 0xc4ceb9fe1a85ec53ull;
-  x ^= x >> 33;
-  return x;
-}
+uint64_t mix64(uint64_t x) { return hdcMix64(x); }
 
 void rngSeed64(Rng& r, uint64_t x) {
   r.s = mix64(x) | 1ull;
@@ -83,40 +76,6 @@ int32_t cosinePpm(const int8_t* q, const int16_t* m) {
   return (int32_t)((dot * 1000000) / (int64_t)denom);
 }
 
-int decodeUtf8(const char* s, uint32_t* out, int maxOut) {
-  if (!s) return 0;
-  const unsigned char* p = (const unsigned char*)s;
-  int n = 0;
-  while (*p && n < maxOut) {
-    uint32_t cp = 0;
-    int extra = 0;
-    if (*p < 0x80) {
-      cp = *p;
-    } else if ((*p & 0xE0) == 0xC0) {
-      cp = *p & 0x1F;
-      extra = 1;
-    } else if ((*p & 0xF0) == 0xE0) {
-      cp = *p & 0x0F;
-      extra = 2;
-    } else if ((*p & 0xF8) == 0xF0) {
-      cp = *p & 0x07;
-      extra = 3;
-    } else {
-      ++p;  // invalid lead byte: skip, keeps decoding deterministic
-      continue;
-    }
-    ++p;
-    for (int i = 0; i < extra; ++i) {
-      if ((*p & 0xC0) != 0x80) break;
-      cp = (cp << 6) | (*p & 0x3F);
-      ++p;
-    }
-    if (cp == ' ' || cp == '\t' || cp == '\n' || cp == '\r') continue;
-    out[n++] = cp;
-  }
-  return n;
-}
-
 // Random +-1 projection from 1024 HDC dimensions onto the 160 L0 neurons.
 // Generated once from a fixed constant: identical in every process and build.
 const int8_t* projectionTable() {
@@ -130,19 +89,6 @@ const int8_t* projectionTable() {
     ready = true;
   }
   return &table[0][0];
-}
-
-void appendToken(int32_t* acc, uint64_t tokenId, int position, int seed) {
-  Rng r;
-  rngSeed64(r, tokenId ^ ((uint64_t)(uint32_t)seed * 0x9E3779B97F4A7C15ull));
-  // No positional permutation: shared n-grams must land on the same
-  // dimensions, which is what makes a paraphrase similar and an unrelated
-  // sentence different. Order is carried by the bigrams.
-  (void)position;
-  for (int d = 0; d < kHdcDim; ++d) {
-    int v = (r.next() & 1u) ? 1 : -1;
-    acc[d] += v;
-  }
 }
 
 // Deterministic hash of a whole engine state. Used by the reproducibility gate.
@@ -209,6 +155,7 @@ void Engine::init(int seed) {
   std::memset(dw_, 0, sizeof(dw_));
   std::memset(memories_, 0, sizeof(memories_));
   std::memset(memoryScore_, 0, sizeof(memoryScore_));
+  hdc_.init(seed);
   std::memset(stimulus_, 0, sizeof(stimulus_));
   std::memset(stimCurrent_, 0, sizeof(stimCurrent_));
   std::memset(adaptRate_, 0, sizeof(adaptRate_));
@@ -531,22 +478,7 @@ void Engine::present(const int8_t* vec, bool learn, int reps, int32_t* counts) {
 }
 
 void Engine::encodeText(const char* utf8, int seed, int8_t out[kHdcDim]) {
-  uint32_t cps[kMaxTokens];
-  int n = decodeUtf8(utf8, cps, kMaxTokens);
-  int32_t acc[kHdcDim];
-  std::memset(acc, 0, sizeof(acc));
-  int pos = 0;
-  for (int i = 0; i < n; ++i) {
-    appendToken(acc, mix64((uint64_t)cps[i] + 0x51ED2701ull), pos++, seed);
-    if (i + 1 < n) {
-      appendToken(acc, mix64(((uint64_t)cps[i] << 32) ^ (uint64_t)cps[i + 1]), pos++, seed);
-    }
-  }
-  if (pos == 0) {
-    for (int d = 0; d < kHdcDim; ++d) out[d] = (d & 1) ? -1 : 1;
-    return;
-  }
-  for (int d = 0; d < kHdcDim; ++d) out[d] = acc[d] >= 0 ? 1 : -1;
+  hdcEncodeText(utf8, seed, out);
 }
 
 int Engine::teach(const char* utf8) {
@@ -615,6 +547,10 @@ int Engine::teach(const char* utf8) {
   std::memcpy(m.label, utf8, (size_t)len);
   m.label[len] = '\0';
 
+  // Stage 1: the same encoded cue enters the LifeHD 2-tier HDC store, so the
+  // SNN memory and the HDC memory always describe one observation.
+  hdc_.remember(vec, m.label);
+
   int8_t probe[kHdcDim];
   encodeText(utf8, seed_, probe);
   int32_t counts2[kNeurons];
@@ -668,6 +604,7 @@ int Engine::recall(const char* utf8) {
   if (memCount_ == 0 || !utf8 || !*utf8) {
     lastRecallSerial_ = -1;
     lastRecallScore_ = 0;
+    hdc_.resetMatch();
     ++recallOps_;
     return 0;
   }
@@ -677,6 +614,8 @@ int Engine::recall(const char* utf8) {
   present(vec, false, 1, counts);
   int32_t ppm[kMaxMem];
   scoreMemories(vec, counts, ppm);
+  // Read-only probe of the 2-tier store (no slot, hit count or LRU changes).
+  hdc_.query(vec);
   int best = -1;
   int32_t bestScore = -1;
   for (int i = 0; i < memCount_; ++i) {
@@ -696,7 +635,7 @@ int Engine::recall(const char* utf8) {
 
 int Engine::tokenCount(const char* utf8) {
   uint32_t cps[kMaxTokens];
-  int n = decodeUtf8(utf8, cps, kMaxTokens);
+  int n = hdcDecodeUtf8(utf8, cps, kMaxTokens);
   if (n <= 0) return 0;
   return n + (n - 1);
 }
@@ -727,6 +666,8 @@ uint64_t Engine::stateHash() const {
     h.bytes(memories_[i].hdc, sizeof(memories_[i].hdc));
     h.bytes(memories_[i].signature, sizeof(memories_[i].signature));
   }
+  const uint64_t hdcHash = hdc_.stateHash();
+  h.bytes(&hdcHash, sizeof(hdcHash));
   return h.h;
 }
 
@@ -823,6 +764,21 @@ void Engine::writeSnapshot(uint8_t* base) const {
   tel[6] = recallOps_;
   tel[7] = driveClamps_;
 
+  // Stage 1 HDC 2-tier telemetry (raw values, read straight by Brain).
+  int32_t* ht = (int32_t*)(base + layout::kHdcTelemetry);
+  ht[0] = hdc_.wmUsed();
+  ht[1] = kHdcWmCap;
+  ht[2] = hdc_.ltmUsed();
+  ht[3] = kHdcLtmCap;
+  ht[4] = hdc_.lastNovelty();
+  ht[5] = hdc_.lastMaxPpm();
+  ht[6] = hdc_.promotions();
+  ht[7] = hdc_.evictions();
+  ht[8] = kHdcDim;
+  ht[9] = (int32_t)sizeof(HdcMemory);
+  ht[10] = hdc_.lastMatchTier();
+  ht[11] = hdc_.lastMatchTag();
+
   hdr[layout::kVersionCounter / 4] = vc + 2;  // even again: consistent
 }
 
@@ -847,6 +803,7 @@ size_t Engine::serializedSize() const {
   n += sizeof(uint8_t) * 4;        // flags
   n += sizeof(uint64_t);           // rng state
   n += 8;                          // lastRecallSerial + lastRecallScore
+  n += HdcMemory::serializedSize();  // Stage 1: WM + LTM slots, step, seed
   return n;
 }
 
@@ -894,6 +851,19 @@ size_t Engine::serialize(uint8_t* out, size_t cap) const {
   put(&lrs, 4);
   put(&lsc, 4);
   put(&rng_.s, sizeof(rng_.s));
+  // Stage 1: the whole 2-tier HDC store rides along with the SNN state.
+  const size_t wrote = hdc_.serialize(out + off, cap - off);
+  if (wrote == 0) return 0;
+  off += wrote;
+  // FNV-1a checksum over everything after the 16-byte prefix; stored where the
+  // old format kept a reserved zero, so a torn or edited blob is rejected.
+  uint64_t sum = 1469598103934665603ull;
+  for (size_t i = 16; i < off; ++i) {
+    sum ^= out[i];
+    sum *= 1099511628211ull;
+  }
+  const int32_t checksum = (int32_t)(sum & 0x7FFFFFFFull);
+  std::memcpy(out + 12, &checksum, 4);
   return off;
 }
 
@@ -908,10 +878,18 @@ bool Engine::deserialize(const uint8_t* in, size_t len) {
   };
   char magic[4];
   if (!get(magic, 4) || std::memcmp(magic, "SYN1", 4) != 0) return false;
-  int32_t ver = 0, total = 0, zero = 0;
+  int32_t ver = 0, total = 0, checksum = 0;
   if (!get(&ver, 4) || ver != kVersion) return false;
-  if (!get(&total, 4) || !get(&zero, 4)) return false;
+  if (!get(&total, 4) || !get(&checksum, 4)) return false;
   if ((size_t)total != len) return false;
+  {
+    uint64_t sum = 1469598103934665603ull;
+    for (size_t i = 16; i < len; ++i) {
+      sum ^= in[i];
+      sum *= 1099511628211ull;
+    }
+    if ((int32_t)(sum & 0x7FFFFFFFull) != checksum) return false;
+  }
 
   int32_t counters[16];
   if (!get(counters, sizeof(counters))) return false;
@@ -961,6 +939,8 @@ bool Engine::deserialize(const uint8_t* in, size_t len) {
   lastRecallSerial_ = lrs;
   lastRecallScore_ = lsc;
   if (!get(&rng_.s, sizeof(rng_.s))) return false;
+  if (!hdc_.deserialize(in + off, len - off)) return false;
+  off = len;
   for (int i = 0; i < memCount_ && i < kMaxMem; ++i)
     memories_[i].label[kLabelLen - 1] = '\0';
   return true;
@@ -1059,12 +1039,17 @@ GateReport runQaGate(int seed) {
     g.recallAfter = countRecalls(e, c.cues, 10, serial);
     g.recallUnrelated = countRecalls(e, c.unrelated, 10, serial);
 
-    static uint8_t state[72000];
+    static uint8_t state[kSerializedCap];
     size_t n = e.serialize(state, sizeof(state));
     Engine restored;
     restored.init(seed);
     bool ok = n > 0 && restored.deserialize(state, n);
     g.recallAfterReload = ok ? countRecalls(restored, c.cues, 10, serial) : 0;
+    // The 2-tier store must come back with the SNN state.
+    g.hdcPersistOk = (ok && restored.hdcWmUsed() == e.hdcWmUsed() &&
+                      restored.hdcLtmUsed() == e.hdcLtmUsed())
+                         ? 1
+                         : 0;
 
     Engine ablated;
     ablated.init(seed);
@@ -1072,6 +1057,38 @@ GateReport runQaGate(int seed) {
     int abSerial = ablated.teach(c.taught);  // must refuse
     g.recallAblation = countRecalls(ablated, c.cues, 10, abSerial > 0 ? abSerial : 1);
     if (abSerial > 0) g.recallAblation = -1;  // a memory formed while STDP was off
+    // Learning OFF must freeze both HDC tiers as well as STDP.
+    g.hdcAblationOk =
+        (abSerial < 0 && ablated.hdcWmUsed() == 0 && ablated.hdcLtmUsed() == 0) ? 1 : 0;
+  }
+
+  // ---- (4) Stage 1: LifeHD 2-tier HDC gates + Engine integration
+  {
+    HdcGateReport hr = runHdcMemoryGate(seed);
+    g.hdcPass = hr.pass;
+    g.hdcReproIdentical = hr.reproIdentical;
+    g.hdcNoveltyOk = (hr.wmAfterNovel == 1 && hr.wmAfterDuplicate == 1) ? 1 : 0;
+    g.hdcConsolidateOk = hr.consolidateOk;
+    g.hdcEvictOk = hr.evictOk;
+    if (g.hdcPersistOk == 0) g.hdcPersistOk = hr.persistOk;
+    g.hdcPersistOk = (g.hdcPersistOk == 1 && hr.persistOk == 1) ? 1 : 0;
+    g.hdcPromotions = hr.promotions;
+    g.hdcEvictions = hr.evictions;
+
+    // End to end through Engine::teach/recall: first teach -> WM slot, third
+    // teach of the same text -> LTM consolidation, recall -> read-only query.
+    Engine h;
+    h.init(seed);
+    int t1 = h.teach(c.taught);
+    int t2 = h.teach(c.taught);
+    int t3 = h.teach(c.taught);
+    bool integrated = (t1 > 0 && t2 > 0 && t3 > 0 && h.hdcWmUsed() == 0 && h.hdcLtmUsed() == 1 &&
+                       h.hdcPromotions() == 1 && h.hdcMatchTier() == 2);
+    h.recall(c.cues[0]);
+    integrated = integrated && h.hdcMatchTier() == 2 && h.hdcMatchTag() > 0;
+    g.hdcIntegrationOk = integrated ? 1 : 0;
+    g.hdcWmUsed = h.hdcWmUsed();
+    g.hdcLtmUsed = h.hdcLtmUsed();
   }
 
   g.pass = (g.reproIdentical == 2 && g.reproSaturations == 0 &&
@@ -1080,7 +1097,8 @@ GateReport runQaGate(int seed) {
             g.overflowBuffer == g.overflowDropped && g.overflowDropped > 0 &&
             g.recallBefore <= 1 && g.recallAfter >= 9 &&
             g.recallAfterReload >= 9 && g.recallUnrelated <= 1 &&
-            g.recallAblation <= 1)
+            g.recallAblation <= 1 && g.hdcPass == 1 && g.hdcPersistOk == 1 &&
+            g.hdcAblationOk == 1 && g.hdcIntegrationOk == 1)
                ? 1
                : 0;
   return g;

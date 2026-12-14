@@ -26,6 +26,7 @@ object SynapseNative {
     external fun nativeDebugOverflow(events: Int): Int
     external fun nativeStateHash(): Long
     external fun nativeVersion(): String
+    external fun nativeHdcMatchLabel(): String
     external fun nativeSerialize(): ByteArray?
     external fun nativeDeserialize(data: ByteArray): Boolean
     external fun nativeRunGate(): IntArray

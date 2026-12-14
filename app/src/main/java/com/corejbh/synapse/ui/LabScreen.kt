@@ -36,6 +36,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.corejbh.synapse.R
+import com.corejbh.synapse.core.BufferLayout
 import com.corejbh.synapse.core.FileStateStore
 import com.corejbh.synapse.core.GateResult
 import com.corejbh.synapse.core.SynapseCore
@@ -159,6 +160,38 @@ fun LabScreen(core: SynapseCore, onOpenDrawer: () -> Unit) {
                 GateRow(stringResource(R.string.lab_unrelated), "${g.recallUnrelated}/10", g.recallUnrelated <= 1)
                 GateRow(stringResource(R.string.lab_ablation), "${g.recallAblation}/10", g.recallAblation <= 1)
 
+                SectionLabel(stringResource(R.string.lab_hdc_gates))
+                GateRow(
+                    stringResource(R.string.lab_hdc_novelty),
+                    "WM ${g.hdcWmUsed}/${BufferLayout.HDC_WM_SLOTS} · repro ${g.hdcReproIdentical + 1}/3",
+                    g.hdcNoveltyOk && g.hdcReproIdentical == 2,
+                )
+                GateRow(
+                    stringResource(R.string.lab_hdc_consolidation),
+                    "×${BufferLayout.HDC_CONSOLIDATE_HITS} → LTM ${g.hdcLtmUsed}/${BufferLayout.HDC_LTM_SLOTS}",
+                    g.hdcConsolidateOk,
+                )
+                GateRow(
+                    stringResource(R.string.lab_hdc_evict),
+                    "prom ${g.hdcPromotions} · evict ${g.hdcEvictions}",
+                    g.hdcEvictOk,
+                )
+                GateRow(
+                    stringResource(R.string.lab_hdc_persist),
+                    if (g.hdcPersistOk) "same after reload" else "lost on reload",
+                    g.hdcPersistOk,
+                )
+                GateRow(
+                    stringResource(R.string.lab_hdc_ablation),
+                    if (g.hdcAblationOk) "tiers frozen" else "tiers moved",
+                    g.hdcAblationOk,
+                )
+                GateRow(
+                    stringResource(R.string.lab_hdc_integration),
+                    if (g.hdcIntegrationOk) "teach → WM/LTM → recall" else "integration failed",
+                    g.hdcIntegrationOk,
+                )
+
                 Spacer(Modifier.height(10.dp))
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     GlyphIcon(if (g.pass) Glyph.Check else Glyph.Cross, tint = if (g.pass) SynapseGood else SynapseBad)
@@ -193,6 +226,9 @@ fun LabScreen(core: SynapseCore, onOpenDrawer: () -> Unit) {
                 "${store.read()?.size ?: 0} B",
             )
             KeyValueRow(stringResource(R.string.lab_memories), "${core.memoryCount()} / 8")
+            KeyValueRow("WM", "${core.hdcWmUsed()} / ${core.hdcWmCap()}")
+            KeyValueRow("LTM", "${core.hdcLtmUsed()} / ${core.hdcLtmCap()}")
+            KeyValueRow(stringResource(R.string.lab_hdc_ram), "${core.hdcRamBytes()} B")
             KeyValueRow("seed", "${core.seed()}")
             Spacer(Modifier.height(24.dp))
         }
@@ -267,13 +303,19 @@ fun BenchScreen(core: SynapseCore, onOpenDrawer: () -> Unit) {
     fun saveLog() {
         val file = File(context.filesDir, "bench.log")
         val text = buildString {
-            appendLine("Synapse SNN/HDC v0.1 bench")
+            appendLine("Synapse SNN/HDC v0.2 LifeHD 2-tier bench")
             appendLine("device=${android.os.Build.MANUFACTURER} ${android.os.Build.MODEL} sdk=${android.os.Build.VERSION.SDK_INT}")
             appendLine("step100 p50=${p50}us p95=${p95}us")
             appendLine("heapUsed=${heapMb}MB")
             appendLine("hashes=$hashes")
             appendLine("timestep=${core.timestep()} dropped=${core.droppedEvents()} saturations=${core.saturations()}")
             appendLine("buffer=${core.bufferBytes()}B seed=${core.seed()}")
+            appendLine(
+                "hdc wm=${core.hdcWmUsed()}/${core.hdcWmCap()} " +
+                    "ltm=${core.hdcLtmUsed()}/${core.hdcLtmCap()} " +
+                    "prom=${core.hdcPromotions()} evict=${core.hdcEvictions()} " +
+                    "ram=${core.hdcRamBytes()}B"
+            )
         }
         file.writeText(text)
         note = context.getString(R.string.bench_log_saved, file.absolutePath)

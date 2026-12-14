@@ -24,6 +24,8 @@
 #include <cstdint>
 #include <cstddef>
 
+#include "hdc_memory.h"
+
 namespace synapse {
 
 // ---------------------------------------------------------------- dimensions
@@ -32,17 +34,18 @@ constexpr int kL0         = 160;   // input layer (HDC projection)
 constexpr int kL1         = 96;    // assembly layer (learned)
 constexpr int kL0Index    = 0;     // L0 occupies [0, 160)
 constexpr int kL1Index    = kL0;   // L1 occupies [160, 256)
-constexpr int kHdcDim     = 1024;  // hypervector dimension
+// kHdcDim, kMaxTokens and the 2-tier capacities live in hdc_memory.h now.
 constexpr int kRingCap    = 512;   // spike ring entries kept for display
 constexpr int kDwCap      = 256;   // dW delta entries kept for display
-constexpr int kMaxMem     = 8;     // memory slots
+constexpr int kMaxMem     = 8;     // SNN memory slots
 constexpr int kAssemblyK  = 20;    // neurons that make up a memory assembly
-constexpr int kMaxTokens  = 96;    // tokens taken from one input string
 constexpr int kGridN      = 64;    // weight grid is kGridN x kGridN
 constexpr int kPresSteps  = 24;    // timesteps used to present one vector
 constexpr int kLabelLen   = 160;   // bytes kept per memory label (UTF-8)
-constexpr int kVersion    = 1;
+constexpr int kVersion    = 2;     // 2 = SNN state + LifeHD 2-tier HDC state
 constexpr int kSeedDefault = 42;
+// Upper bound of a serialized state blob (SNN ~70 KB + HDC 2-tier ~389 KB).
+constexpr size_t kSerializedCap = 524288;
 
 // ------------------------------------------------------------ buffer sections
 // Snapshot buffer: one ByteBuffer.allocateDirect(38400) owned by Kotlin.
@@ -90,6 +93,20 @@ constexpr int kTelStepsRequested  = 38288;
 constexpr int kTelLearnOps        = 38292;
 constexpr int kTelRecallOps       = 38296;
 constexpr int kTelReserved        = 38300;
+// Stage 1 HDC 2-tier telemetry, int32 x 12, inside the old reserved padding.
+constexpr int kHdcTelemetry       = 38304;
+constexpr int kHdcTelWmUsed       = 38304;
+constexpr int kHdcTelWmCap        = 38308;
+constexpr int kHdcTelLtmUsed      = 38312;
+constexpr int kHdcTelLtmCap       = 38316;
+constexpr int kHdcTelNovelty      = 38320;  // 1 = last remember allocated a slot
+constexpr int kHdcTelLastMaxPpm   = 38324;  // last max cosine over both tiers
+constexpr int kHdcTelPromotions   = 38328;
+constexpr int kHdcTelEvictions    = 38332;
+constexpr int kHdcTelDim          = 38336;
+constexpr int kHdcTelRamBytes     = 38340;
+constexpr int kHdcTelLastTier     = 38344;  // 0 none, 1 WM, 2 LTM
+constexpr int kHdcTelLastTag      = 38348;
 
 constexpr int kTotalBytes         = 38400;  // == kBufferBytes field
 }  // namespace layout
@@ -161,6 +178,19 @@ struct GateReport {
   int      ltp;
   int      ltd;
   int      memoryCount;
+  // ---- Stage 1: LifeHD 2-tier HDC memory (12 ints, mirrored in GateResult)
+  int      hdcPass;            // 1 when the HDC gate suite passed
+  int      hdcReproIdentical;  // runs whose HDC state hash matched run 0
+  int      hdcWmUsed;          // engine end state after teach x3
+  int      hdcLtmUsed;
+  int      hdcPromotions;
+  int      hdcEvictions;
+  int      hdcNoveltyOk;       // novel -> new slot, repeat -> same slot
+  int      hdcConsolidateOk;   // WM -> LTM after kHdcConsolidateHits
+  int      hdcEvictOk;         // LRU eviction in WM and LTM
+  int      hdcPersistOk;       // 2-tier state survives serialize/reload
+  int      hdcAblationOk;      // learning OFF leaves both tiers frozen
+  int      hdcIntegrationOk;   // teach() -> WM, 3rd teach -> LTM, recall() -> query
 };
 
 // --------------------------------------------------------------- QA fixture
@@ -214,6 +244,21 @@ class Engine {
   int lastSnnPpm() const { return lastSnnPpm_; }
   int lastHdcPpm() const { return lastHdcPpm_; }
   static int tokenCount(const char* utf8);
+
+  // ------------------------------------------- Stage 1: LifeHD 2-tier HDC
+  int hdcWmUsed() const { return hdc_.wmUsed(); }
+  int hdcLtmUsed() const { return hdc_.ltmUsed(); }
+  int hdcPromotions() const { return hdc_.promotions(); }
+  int hdcEvictions() const { return hdc_.evictions(); }
+  int hdcLastNovelty() const { return hdc_.lastNovelty(); }
+  int hdcLastMaxPpm() const { return hdc_.lastMaxPpm(); }
+  int hdcMatchTier() const { return hdc_.lastMatchTier(); }
+  int hdcMatchTag() const { return hdc_.lastMatchTag(); }
+  int hdcMatchPpm() const { return hdc_.lastMatchPpm(); }
+  const char* hdcMatchLabel() const { return hdc_.lastMatchLabel(); }
+  static int hdcDim() { return kHdcDim; }
+  static int hdcRamBytes() { return (int)sizeof(HdcMemory); }
+  const HdcMemory& hdcMemory() const { return hdc_; }
 
   int timestep() const { return timestep_; }
   int sequenceId() const { return seqId_; }
@@ -289,6 +334,9 @@ class Engine {
   int32_t  memoryScore_[kMaxMem];
   int32_t  snnPpm_[kMaxMem];
   int32_t  hdcPpm_[kMaxMem];
+
+  // Stage 1: LifeHD-style Working + Long-Term HDC store (~389 KB, fixed).
+  HdcMemory hdc_;
 
   int8_t   stimulus_[kHdcDim];
   bool     hasStimulus_;

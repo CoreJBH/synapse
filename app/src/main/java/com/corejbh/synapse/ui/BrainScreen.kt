@@ -124,7 +124,46 @@ fun BrainScreen(core: SynapseCore, onOpenDrawer: () -> Unit) {
                 Telemetry(stringResource(R.string.brain_bytes), "${core.bufferBytes()}")
                 Telemetry(stringResource(R.string.brain_ring_wraps), "${core.ringWraps()}")
                 Telemetry(stringResource(R.string.brain_saturation), "${core.saturations()}", core.saturations() > 0)
+                Telemetry(
+                    stringResource(R.string.brain_hdc_wm),
+                    "${core.hdcWmUsed()}/${core.hdcWmCap()}",
+                )
+                Telemetry(
+                    stringResource(R.string.brain_hdc_ltm),
+                    "${core.hdcLtmUsed()}/${core.hdcLtmCap()}",
+                )
+                Telemetry(stringResource(R.string.brain_hdc_novelty), "${if (core.hdcNovelty()) 1 else 0}")
+                Telemetry(stringResource(R.string.brain_hdc_sim), "${core.hdcLastMaxPpm()}")
             }
+
+            // ---- Stage 1: LifeHD 2-tier HDC memory (raw values)
+            SectionLabel(stringResource(R.string.brain_hdc_title))
+            KeyValueRow(
+                "WM ${core.hdcWmUsed()}/${core.hdcWmCap()}",
+                stringResource(R.string.brain_hdc_novelty) + " ${if (core.hdcNovelty()) 1 else 0}",
+            )
+            KeyValueRow(
+                "LTM ${core.hdcLtmUsed()}/${core.hdcLtmCap()}",
+                stringResource(R.string.brain_hdc_last_tier) + " ${core.hdcLastTier()} · " +
+                    "tag ${core.hdcLastTag()}",
+            )
+            KeyValueRow(
+                stringResource(R.string.brain_hdc_sim),
+                "${core.hdcLastMaxPpm()}",
+            )
+            KeyValueRow(
+                stringResource(R.string.brain_hdc_promotions),
+                "${core.hdcPromotions()}",
+            )
+            KeyValueRow(
+                stringResource(R.string.brain_hdc_evictions),
+                "${core.hdcEvictions()}",
+            )
+            KeyValueRow(
+                stringResource(R.string.brain_hdc_dim),
+                "int8 · ${core.hdcDim()} · 1216 B/slot",
+            )
+            KeyValueRow(stringResource(R.string.brain_hdc_ram), "${core.hdcRamBytes()} B")
 
             // ---- oscilloscope
             SectionLabel(stringResource(R.string.brain_trace, selected, microVoltsToMv(core.theta(selected))))
