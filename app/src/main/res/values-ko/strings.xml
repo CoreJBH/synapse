@@ -90,6 +90,10 @@
     <string name="lab_hdc_persist">2계층 영속화</string>
     <string name="lab_hdc_ablation">학습 OFF 시 계층 고정</string>
     <string name="lab_hdc_integration">teach → WM/LTM → recall</string>
+    <string name="lab_hdc_boundary">새로움 경계 (ppm)</string>
+    <string name="lab_hdc_dot">NEON / 스칼라 int32 내적</string>
+    <string name="lab_hdc_arena">고정 아레나: 슬롯 = 카운터</string>
+    <string name="lab_hdc_corrupt">손상된 상태 거부</string>
     <string name="lab_hdc_ram">HDC RAM</string>
     <string name="lab_state">상태</string>
     <string name="lab_state_file">저장된 상태 파일</string>
@@ -101,6 +105,9 @@
     <string name="bench_run">지연 측정</string>
     <string name="bench_save">로그 저장</string>
     <string name="bench_latency">지연 (벽시계)</string>
+    <string name="bench_thermal">열 상태</string>
+    <string name="bench_battery">배터리 온도</string>
+    <string name="bench_throttle">실행 중 스로틀</string>
     <string name="bench_ram">힙 사용량</string>
     <string name="bench_repro">상태 해시 ×3 (리셋, 학습, 500 스텝)</string>
     <string name="bench_zero">무결성 카운터</string>

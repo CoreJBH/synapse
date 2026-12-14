@@ -1,5 +1,11 @@
 package com.corejbh.synapse.ui
 
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.os.BatteryManager
+import android.os.Build
+import android.os.PowerManager
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -191,6 +197,26 @@ fun LabScreen(core: SynapseCore, onOpenDrawer: () -> Unit) {
                     if (g.hdcIntegrationOk) "teach → WM/LTM → recall" else "integration failed",
                     g.hdcIntegrationOk,
                 )
+                GateRow(
+                    stringResource(R.string.lab_hdc_boundary),
+                    "300,781 ≥ · 298,828 <",
+                    g.hdcBoundaryOk,
+                )
+                GateRow(
+                    stringResource(R.string.lab_hdc_dot),
+                    if (g.hdcDotParityOk) "NEON = scalar" else "dot mismatch",
+                    g.hdcDotParityOk,
+                )
+                GateRow(
+                    stringResource(R.string.lab_hdc_arena),
+                    if (g.hdcArenaOk) "slots = counters" else "arena mismatch",
+                    g.hdcArenaOk,
+                )
+                GateRow(
+                    stringResource(R.string.lab_hdc_corrupt),
+                    if (g.hdcCorruptOk) "magic/truncated/checksum rejected" else "corrupt blob accepted",
+                    g.hdcCorruptOk,
+                )
 
                 Spacer(Modifier.height(10.dp))
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -273,9 +299,34 @@ fun BenchScreen(core: SynapseCore, onOpenDrawer: () -> Unit) {
     var hashes by remember { mutableStateOf("") }
     var note by remember { mutableStateOf("") }
     var running by remember { mutableStateOf(false) }
+    // Thermal context for the same run: an assistant that reports p95 without
+    // saying whether the phone was throttling is hiding half the number.
+    var thermalStart by remember { mutableStateOf(-1) }
+    var thermalEnd by remember { mutableStateOf(-1) }
+    var batteryStart by remember { mutableStateOf(Float.NaN) }
+    var batteryEnd by remember { mutableStateOf(Float.NaN) }
+    var throttled by remember { mutableStateOf(false) }
+
+    fun thermalLevel(): Int {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return -1
+        val pm = context.getSystemService(Context.POWER_SERVICE) as? PowerManager ?: return -1
+        return pm.currentThermalStatus
+    }
+
+    fun batteryTempC(): Float {
+        val intent = context.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+        val tenths = intent?.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, Int.MIN_VALUE)
+            ?: Int.MIN_VALUE
+        return if (tenths == Int.MIN_VALUE) Float.NaN else tenths / 10f
+    }
+
+    fun formatTemp(c: Float): String =
+        if (c.isNaN()) "—" else String.format(java.util.Locale.US, "%.1f °C", c)
 
     fun measure() {
         running = true
+        thermalStart = thermalLevel()
+        batteryStart = batteryTempC()
         core.setStimulus("benchmark input vector")
         val samples = LongArray(100)
         for (i in 0 until 100) {
@@ -286,6 +337,11 @@ fun BenchScreen(core: SynapseCore, onOpenDrawer: () -> Unit) {
         samples.sort()
         p50 = samples[49] / 1000
         p95 = samples[94] / 1000
+        thermalEnd = thermalLevel()
+        batteryEnd = batteryTempC()
+        throttled = (thermalEnd >= 0 && thermalEnd != thermalStart &&
+            thermalEnd >= PowerManager.THERMAL_STATUS_MODERATE) ||
+            (!batteryEnd.isNaN() && !batteryStart.isNaN() && batteryEnd - batteryStart >= 2f)
         val runtime = Runtime.getRuntime()
         heapMb = (runtime.totalMemory() - runtime.freeMemory()) / (1024 * 1024)
 
@@ -307,6 +363,8 @@ fun BenchScreen(core: SynapseCore, onOpenDrawer: () -> Unit) {
             appendLine("device=${android.os.Build.MANUFACTURER} ${android.os.Build.MODEL} sdk=${android.os.Build.VERSION.SDK_INT}")
             appendLine("step100 p50=${p50}us p95=${p95}us")
             appendLine("heapUsed=${heapMb}MB")
+            appendLine("thermal start=$thermalStart end=$thermalEnd throttled=$throttled")
+            appendLine("batteryTemp start=${formatTemp(batteryStart)} end=${formatTemp(batteryEnd)}")
             appendLine("hashes=$hashes")
             appendLine("timestep=${core.timestep()} dropped=${core.droppedEvents()} saturations=${core.saturations()}")
             appendLine("buffer=${core.bufferBytes()}B seed=${core.seed()}")
@@ -367,6 +425,19 @@ fun BenchScreen(core: SynapseCore, onOpenDrawer: () -> Unit) {
             KeyValueRow("step(100) × 100", if (p50 == 0L) "—" else "p50 ${p50} µs · p95 ${p95} µs")
             KeyValueRow(stringResource(R.string.bench_ram), "$heapMb MB")
             KeyValueRow("bufferBytes", "${core.bufferBytes()} B")
+            KeyValueRow(
+                stringResource(R.string.bench_thermal),
+                if (thermalStart < 0) "—" else "start $thermalStart → end $thermalEnd",
+            )
+            KeyValueRow(
+                stringResource(R.string.bench_battery),
+                "${formatTemp(batteryStart)} → ${formatTemp(batteryEnd)}",
+            )
+            KeyValueRow(
+                stringResource(R.string.bench_throttle),
+                if (throttled) "yes" else "no",
+                throttled,
+            )
 
             SectionLabel(stringResource(R.string.bench_repro))
             Text(

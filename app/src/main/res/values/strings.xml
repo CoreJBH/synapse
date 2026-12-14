@@ -90,6 +90,10 @@
     <string name="lab_hdc_persist">2-tier persistence</string>
     <string name="lab_hdc_ablation">learning-OFF freezes tiers</string>
     <string name="lab_hdc_integration">teach → WM/LTM → recall</string>
+    <string name="lab_hdc_boundary">novelty boundary (ppm)</string>
+    <string name="lab_hdc_dot">NEON / scalar int32 dot</string>
+    <string name="lab_hdc_arena">fixed arena: slots = counters</string>
+    <string name="lab_hdc_corrupt">corrupted state rejected</string>
     <string name="lab_hdc_ram">hdc RAM</string>
     <string name="lab_state">state</string>
     <string name="lab_state_file">saved state file</string>
@@ -101,6 +105,9 @@
     <string name="bench_run">Measure latency</string>
     <string name="bench_save">Save log</string>
     <string name="bench_latency">latency (wall clock)</string>
+    <string name="bench_thermal">thermal status</string>
+    <string name="bench_battery">battery temperature</string>
+    <string name="bench_throttle">throttled during run</string>
     <string name="bench_ram">heap used</string>
     <string name="bench_repro">state hash ×3 (reset, teach, 500 steps)</string>
     <string name="bench_zero">integrity counters</string>

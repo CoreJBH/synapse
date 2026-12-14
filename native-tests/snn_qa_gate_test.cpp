@@ -225,14 +225,15 @@ int main(int argc, char** argv) {
       "    recall before=%d after=%d reload=%d unrelated=%d ablation=%d\n"
       "    ltp=%d ltd=%d memories=%d\n"
       "    hdc pass=%d repro=%d wm=%d ltm=%d prom=%d evict=%d\n"
-      "    hdc novelty=%d consolidate=%d evict=%d persist=%d ablation=%d integration=%d\n",
+      "    hdc novelty=%d consolidate=%d evict=%d persist=%d ablation=%d integration=%d\n"
+      "    hdc boundary=%d dotParity=%d arena=%d corrupt=%d\n",
       g.pass, g.reproIdentical, g.reproSaturations, g.reproInt32Errors, g.reproInt16Errors,
       g.stepsRun, g.stepGaps, g.droppedEvents, g.ringWraps, g.overflowDropped,
       g.overflowBuffer, g.recallBefore, g.recallAfter, g.recallAfterReload,
       g.recallUnrelated, g.recallAblation, g.ltp, g.ltd, g.memoryCount, g.hdcPass,
       g.hdcReproIdentical, g.hdcWmUsed, g.hdcLtmUsed, g.hdcPromotions, g.hdcEvictions,
       g.hdcNoveltyOk, g.hdcConsolidateOk, g.hdcEvictOk, g.hdcPersistOk, g.hdcAblationOk,
-      g.hdcIntegrationOk);
+      g.hdcIntegrationOk, g.hdcBoundaryOk, g.hdcDotParityOk, g.hdcArenaOk, g.hdcCorruptOk);
   check(g.pass == 1, "runQaGate() reports pass");
 
   // ---- (5) Stage 1 through the Engine + snapshot telemetry ------------
@@ -242,8 +243,7 @@ int main(int argc, char** argv) {
     e.init(42);
     int s1 = e.teach(qaCase().taught);
     checkEq(e.hdcWmUsed(), 1, "first teach -> 1 WM slot");
-    checkEq(e.hdcLtmUsed(), 0, "first teach -> no LTM slot yet");
-    int s2 = e.teach(qaCase().taught);
+    checkEq(e.hdcLtmUsed(), 0, "first teach -> no LTM slot yet");    int s2 = e.teach(qaCase().taught);
     checkEq(e.hdcWmUsed(), 1, "second teach reinforces the same WM slot");
     int s3 = e.teach(qaCase().taught);
     checkEq(e.hdcPromotions(), 1, "third teach promotes WM -> LTM");
@@ -257,7 +257,8 @@ int main(int argc, char** argv) {
     check(e.hdcMatchPpm() >= kHdcMatchPpm, "recall HDC similarity clears the threshold");
     (void)ppm;
 
-    // The raw telemetry block must carry the same numbers to Kotlin.
+    // The raw telemetry block must carry the same numbers to Kotlin: Brain prints
+    // these exact fields, so the profiler and the runtime are 1:1.
     uint8_t snap[layout::kTotalBytes];
     std::memset(snap, 0, sizeof(snap));
     e.writeSnapshot(snap);
@@ -267,10 +268,17 @@ int main(int argc, char** argv) {
     checkEq(tel[1], kHdcWmCap, "buffer wmCap");
     checkEq(tel[2], e.hdcLtmUsed(), "buffer ltmUsed == core ltmUsed");
     checkEq(tel[3], kHdcLtmCap, "buffer ltmCap");
+    checkEq(tel[4], e.hdcLastNovelty(), "buffer novelty flag == core");
     checkEq(tel[5], e.hdcLastMaxPpm(), "buffer lastMaxPpm");
+    checkEq(tel[6], e.hdcPromotions(), "buffer promotions == core");
+    checkEq(tel[7], e.hdcEvictions(), "buffer evictions == core");
     checkEq(tel[8], kHdcDim, "buffer hdcDim");
     checkEq(tel[9], (int)sizeof(HdcMemory), "buffer hdcRamBytes");
     checkEq(tel[10], e.hdcMatchTier(), "buffer last tier");
+    checkEq(tel[11], e.hdcMatchTag(), "buffer last tag == core");
+    int32_t droppedFromBuffer = 0;
+    std::memcpy(&droppedFromBuffer, snap + layout::kDroppedEvents, 4);
+    checkEq(droppedFromBuffer, e.droppedEvents(), "buffer droppedEvents == core");
     check(layout::kHdcTelemetry + 48 <= layout::kTotalBytes,
           "HDC telemetry block fits in the reserved padding");
   }

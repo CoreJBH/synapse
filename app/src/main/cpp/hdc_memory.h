@@ -52,8 +52,18 @@ int hdcDecodeUtf8(const char* utf8, uint32_t* out, int maxOut);
 // core RNG seeding, so a build on any CPU hashes identically.
 uint64_t hdcMix64(uint64_t x);
 
-// Exact int8 dot product. NEON (arm64) and scalar (host) return the same int32.
+// Exact int8 dot product. NEON (arm64/armv7) and scalar return the same int32.
 int32_t hdcDotI8(const int8_t* a, const int8_t* b, int n);
+
+// Pure scalar reference dot (never uses NEON). On arm64 the gate compares it
+// with hdcDotI8 and requires bit-identical int32 results.
+int32_t hdcDotScalarI8(const int8_t* a, const int8_t* b, int n);
+
+// int8 saturation and the bounded one-step merge the prototype uses. Exposed
+// so the gate can test the clamp edges directly instead of hoping a workload
+// reaches them.
+int8_t hdcSaturateI8(int32_t value);
+int8_t hdcMergeStep(int8_t prototype, int8_t cue);
 
 // ---------------------------------------------------------------- slots
 // 16-byte aligned so a NEON vld1q_s8 of hv[] never straddles a cache line in a
@@ -83,6 +93,9 @@ struct HdcGateReport {
   int consolidateOk;    // 3rd hit promoted WM -> LTM, WM slot freed
   int evictOk;          // 65th novel item evicted the LRU WM slot
   int persistOk;        // serialize -> new object -> deserialize -> same recall
+  int boundaryOk;       // 300,781 ppm matches, 298,828 ppm is novel
+  int dotParityOk;      // hdcDotI8 == pure scalar reference (NEON vs scalar)
+  int arenaOk;          // occupied slots == wmUsed/ltmUsed after churn
   int wmUsed;           // end state of the scripted run
   int ltmUsed;
   int promotions;

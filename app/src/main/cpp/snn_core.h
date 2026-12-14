@@ -191,6 +191,10 @@ struct GateReport {
   int      hdcPersistOk;       // 2-tier state survives serialize/reload
   int      hdcAblationOk;      // learning OFF leaves both tiers frozen
   int      hdcIntegrationOk;   // teach() -> WM, 3rd teach -> LTM, recall() -> query
+  int      hdcBoundaryOk;      // 300,781 ppm matches, 298,828 ppm is novel
+  int      hdcDotParityOk;     // NEON dot == scalar reference dot
+  int      hdcArenaOk;         // occupied slots == used counters after churn
+  int      hdcCorruptOk;       // bad magic / truncated / bad checksum rejected cleanly
 };
 
 // --------------------------------------------------------------- QA fixture

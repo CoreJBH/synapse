@@ -132,6 +132,14 @@ uint64_t hdcMix64(uint64_t x) {
   return x;
 }
 
+int32_t hdcDotScalarI8(const int8_t* a, const int8_t* b, int n) {
+  // Identical value to the NEON path: integer addition is associative and no
+  // partial sum can overflow int32 (|sum| <= 1024 * 127^2 = 16.5e6).
+  int32_t s = 0;
+  for (int i = 0; i < n; ++i) s += (int32_t)a[i] * (int32_t)b[i];
+  return s;
+}
+
 int32_t hdcDotI8(const int8_t* a, const int8_t* b, int n) {
 #if defined(__ARM_NEON)
   int32x4_t acc = vdupq_n_s32(0);
@@ -153,12 +161,21 @@ int32_t hdcDotI8(const int8_t* a, const int8_t* b, int n) {
   for (; i < n; ++i) s += (int32_t)a[i] * (int32_t)b[i];
   return s;
 #else
-  // Scalar fallback: identical value, because integer addition is associative
-  // and no partial sum can overflow int32 (|sum| <= 1024 * 127^2 = 16.5e6).
-  int32_t s = 0;
-  for (int i = 0; i < n; ++i) s += (int32_t)a[i] * (int32_t)b[i];
-  return s;
+  return hdcDotScalarI8(a, b, n);
 #endif
+}
+
+int8_t hdcSaturateI8(int32_t value) {
+  if (value > kHdcValueMax) return (int8_t)kHdcValueMax;
+  if (value < -kHdcValueMax) return (int8_t)-kHdcValueMax;
+  return (int8_t)value;
+}
+
+int8_t hdcMergeStep(int8_t prototype, int8_t cue) {
+  const int32_t diff = (int32_t)cue - (int32_t)prototype;
+  int32_t delta = diff / kMergeDiv;
+  if (delta == 0 && diff != 0) delta = (diff > 0) ? 1 : -1;
+  return hdcSaturateI8((int32_t)prototype + delta);
 }
 
 void hdcEncodeText(const char* utf8, int seed, int8_t out[kHdcDim]) {
@@ -253,17 +270,7 @@ void HdcMemory::prepareSlot(HdcSlot& s, const int8_t* hv, const char* label) {
 }
 
 void HdcMemory::mergeInto(HdcSlot& s, const int8_t* hv) {
-  for (int d = 0; d < kHdcDim; ++d) {
-    const int32_t p = s.hv[d];
-    const int32_t cue = hv[d];
-    const int32_t diff = cue - p;
-    int32_t delta = diff / kMergeDiv;
-    if (delta == 0 && diff != 0) delta = (diff > 0) ? 1 : -1;
-    int32_t v = p + delta;
-    if (v > kHdcValueMax) v = kHdcValueMax;
-    if (v < -kHdcValueMax) v = -kHdcValueMax;
-    s.hv[d] = (int8_t)v;
-  }
+  for (int d = 0; d < kHdcDim; ++d) s.hv[d] = hdcMergeStep(s.hv[d], hv[d]);
   s.normSq = normSq(s.hv);
 }
 
@@ -407,6 +414,7 @@ HdcGateReport runHdcMemoryGate(int seed) {
   HdcGateReport g;
   std::memset(&g, 0, sizeof(g));
   g.reproRuns = 3;
+  g.arenaOk = 1;
 
   int8_t taught[kHdcDim];
   hdcEncodeText(kTaught, seed, taught);
@@ -429,6 +437,58 @@ HdcGateReport runHdcMemoryGate(int seed) {
   g.ltmUsed = m.ltmUsed();
   g.promotions = m.promotions();
   g.evictions = m.evictions();
+
+  // ---- novelty boundary: cosine just above / just below kHdcMatchPpm
+  // With a ±1 prototype and a ±1 cue, flipping f dimensions gives exactly
+  // 1,000,000 - 2f*1e6/1024 ppm. f=358 -> 300,781 (matches), f=359 -> 298,828
+  // (novel), so the two cases straddle the 300,000 ppm threshold.
+  {
+    constexpr int kFlipsAbove = 358;
+    constexpr int kFlipsBelow = 359;
+    auto flip = [&](int8_t* out, int flips) {
+      std::memcpy(out, taught, (size_t)kHdcDim);
+      for (int i = 0; i < flips; ++i) out[i] = (int8_t)-out[i];
+    };
+    HdcMemory above;
+    above.init(seed);
+    const int tag0 = above.remember(taught, kTaught);
+    int8_t cue[kHdcDim];
+    flip(cue, kFlipsAbove);
+    const int simAbove = above.query(cue);
+    const int tagAbove = above.remember(cue, "boundary-above");
+    const bool matched = (simAbove >= kHdcMatchPpm && simAbove < kHdcMatchPpm + 2000 &&
+                          above.lastNovelty() == 0 && above.wmUsed() == 1 &&
+                          tagAbove == tag0);
+
+    HdcMemory below;
+    below.init(seed);
+    below.remember(taught, kTaught);
+    flip(cue, kFlipsBelow);
+    const int simBelow = below.query(cue);
+    const int tagBelow = below.remember(cue, "boundary-below");
+    const bool novel = (simBelow < kHdcMatchPpm && simBelow > kHdcMatchPpm - 2000 &&
+                        below.lastNovelty() == 1 && below.wmUsed() == 2 && tagBelow != tag0);
+    g.boundaryOk = (matched && novel) ? 1 : 0;
+  }
+
+  // ---- NEON vs scalar dot parity (on x86 both paths are the scalar one; on an
+  // arm device this compares the real NEON path with the reference loop).
+  {
+    int8_t v[4][kHdcDim];
+    hdcEncodeText(kTaught, seed, v[0]);
+    hdcEncodeText(kCue, seed, v[1]);
+    hdcEncodeText(kCue2, seed, v[2]);
+    hdcEncodeText(kUnrelated, seed, v[3]);
+    bool ok = true;
+    for (int i = 0; i < 4; ++i) {
+      for (int j = 0; j < 4; ++j) {
+        const int32_t neon = hdcDotI8(v[i], v[j], kHdcDim);
+        const int32_t scalar = hdcDotScalarI8(v[i], v[j], kHdcDim);
+        if (neon != scalar) ok = false;
+      }
+    }
+    g.dotParityOk = ok ? 1 : 0;
+  }
 
   // ---- persistence round-trip (same object state -> same recall)
   {
@@ -469,6 +529,10 @@ HdcGateReport runHdcMemoryGate(int seed) {
                  w.containsTag(secondTag) && w.containsTag(lastTag))
                     ? 1
                     : 0;
+    int occupied = 0;
+    for (int i = 0; i < kHdcWmCap; ++i)
+      if (w.wmSlot(i).occupied) ++occupied;
+    if (occupied != w.wmUsed()) g.arenaOk = 0;
   }
 
   // ---- LTM evacuation: 256 promotions fill LTM, the 257th evicts the oldest
@@ -499,6 +563,12 @@ HdcGateReport runHdcMemoryGate(int seed) {
     const bool evicted = (l.ltmUsed() == kHdcLtmCap && l.wmUsed() == 0 &&
                           l.evictions() == 1 && !l.containsTag(firstTag) && l.containsTag(lastTag));
     if (!(full && evicted)) g.evictOk = 0;
+    int wmOcc = 0, ltmOcc = 0;
+    for (int i = 0; i < kHdcWmCap; ++i)
+      if (l.wmSlot(i).occupied) ++wmOcc;
+    for (int i = 0; i < kHdcLtmCap; ++i)
+      if (l.ltmSlot(i).occupied) ++ltmOcc;
+    if (wmOcc != l.wmUsed() || ltmOcc != l.ltmUsed()) g.arenaOk = 0;
   }
 
   // ---- 3 identical scripted runs -> identical state hash
@@ -528,7 +598,8 @@ HdcGateReport runHdcMemoryGate(int seed) {
   }
 
   g.pass = (g.reproIdentical == 2 && g.wmAfterNovel == 1 && g.wmAfterDuplicate == 1 &&
-            g.consolidateOk == 1 && g.evictOk == 1 && g.persistOk == 1)
+            g.consolidateOk == 1 && g.evictOk == 1 && g.persistOk == 1 &&
+            g.boundaryOk == 1 && g.dotParityOk == 1 && g.arenaOk == 1)
                ? 1
                : 0;
   return g;

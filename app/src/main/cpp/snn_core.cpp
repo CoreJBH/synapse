@@ -1045,11 +1045,23 @@ GateReport runQaGate(int seed) {
     restored.init(seed);
     bool ok = n > 0 && restored.deserialize(state, n);
     g.recallAfterReload = ok ? countRecalls(restored, c.cues, 10, serial) : 0;
-    // The 2-tier store must come back with the SNN state.
-    g.hdcPersistOk = (ok && restored.hdcWmUsed() == e.hdcWmUsed() &&
-                      restored.hdcLtmUsed() == e.hdcLtmUsed())
-                         ? 1
-                         : 0;
+
+    // Save/restore must keep the tier counts, counters, tag and checksum.
+    int32_t storedChecksum = 0;
+    std::memcpy(&storedChecksum, state + 12, 4);
+    uint64_t sum = 1469598103934665603ull;
+    for (size_t i = 16; i < n; ++i) {
+      sum ^= state[i];
+      sum *= 1099511628211ull;
+    }
+    const bool checksumOk =
+        n > 0 && (int32_t)(sum & 0x7FFFFFFFull) == storedChecksum;
+    const bool countersOk = ok && restored.hdcWmUsed() == e.hdcWmUsed() &&
+                            restored.hdcLtmUsed() == e.hdcLtmUsed() &&
+                            restored.hdcPromotions() == e.hdcPromotions() &&
+                            restored.hdcEvictions() == e.hdcEvictions() &&
+                            restored.hdcMatchTag() == e.hdcMatchTag();
+    g.hdcPersistOk = (checksumOk && countersOk) ? 1 : 0;
 
     Engine ablated;
     ablated.init(seed);
@@ -1070,7 +1082,9 @@ GateReport runQaGate(int seed) {
     g.hdcNoveltyOk = (hr.wmAfterNovel == 1 && hr.wmAfterDuplicate == 1) ? 1 : 0;
     g.hdcConsolidateOk = hr.consolidateOk;
     g.hdcEvictOk = hr.evictOk;
-    if (g.hdcPersistOk == 0) g.hdcPersistOk = hr.persistOk;
+    g.hdcBoundaryOk = hr.boundaryOk;
+    g.hdcDotParityOk = hr.dotParityOk;
+    g.hdcArenaOk = hr.arenaOk;
     g.hdcPersistOk = (g.hdcPersistOk == 1 && hr.persistOk == 1) ? 1 : 0;
     g.hdcPromotions = hr.promotions;
     g.hdcEvictions = hr.evictions;
@@ -1089,6 +1103,54 @@ GateReport runQaGate(int seed) {
     g.hdcIntegrationOk = integrated ? 1 : 0;
     g.hdcWmUsed = h.hdcWmUsed();
     g.hdcLtmUsed = h.hdcLtmUsed();
+
+    // The 3-teach state (one promotion) must round-trip with the same counters
+    // and the same HDC arena hash, not merely the same occupancy.
+    static uint8_t hstate[kSerializedCap];
+    const size_t hn = h.serialize(hstate, sizeof(hstate));
+    Engine hrestored;
+    hrestored.init(seed);
+    const bool hok = hn > 0 && hrestored.deserialize(hstate, hn);
+    const bool countersSame =
+        hok && hrestored.hdcWmUsed() == h.hdcWmUsed() &&
+        hrestored.hdcLtmUsed() == h.hdcLtmUsed() &&
+        hrestored.hdcPromotions() == h.hdcPromotions() &&
+        hrestored.hdcEvictions() == h.hdcEvictions() &&
+        hrestored.hdcMatchTag() == h.hdcMatchTag() &&
+        hrestored.hdcMemory().stateHash() == h.hdcMemory().stateHash();
+    if (!countersSame) g.hdcPersistOk = 0;
+  }
+
+  // ---- (5) corrupted persistence: explicit rejection, no state mutation
+  {
+    Engine keep;
+    keep.init(seed);
+    keep.teach(c.taught);
+    keep.teach(c.taught);
+    const uint64_t before = keep.stateHash();
+    static uint8_t good[kSerializedCap];
+    const size_t n = keep.serialize(good, sizeof(good));
+    static uint8_t bad[kSerializedCap];
+    auto rejects = [&](const uint8_t* buf, size_t len) {
+      Engine probe;
+      probe.init(seed);
+      return probe.deserialize(buf, len) == false;
+    };
+    std::memcpy(bad, good, n);
+    bad[0] = 'X';  // wrong magic
+    const bool magicOk = rejects(bad, n);
+    const bool truncOk = rejects(good, n - 8);  // truncated
+    std::memcpy(bad, good, n);
+    bad[n / 2] ^= 0x5A;  // payload byte -> checksum mismatch
+    const bool checksumOk = rejects(bad, n);
+
+    // A failed load must leave the source engine untouched and usable.
+    const bool untouched = (keep.stateHash() == before);
+    keep.recall(c.cues[0]);
+    const bool usable = (keep.lastRecallSerial() > 0 && keep.hdcMatchTier() >= 1 &&
+                         keep.hdcMatchTag() > 0);
+    g.hdcCorruptOk =
+        (n > 0 && magicOk && truncOk && checksumOk && untouched && usable) ? 1 : 0;
   }
 
   g.pass = (g.reproIdentical == 2 && g.reproSaturations == 0 &&
@@ -1098,7 +1160,8 @@ GateReport runQaGate(int seed) {
             g.recallBefore <= 1 && g.recallAfter >= 9 &&
             g.recallAfterReload >= 9 && g.recallUnrelated <= 1 &&
             g.recallAblation <= 1 && g.hdcPass == 1 && g.hdcPersistOk == 1 &&
-            g.hdcAblationOk == 1 && g.hdcIntegrationOk == 1)
+            g.hdcAblationOk == 1 && g.hdcIntegrationOk == 1 && g.hdcBoundaryOk == 1 &&
+            g.hdcDotParityOk == 1 && g.hdcArenaOk == 1 && g.hdcCorruptOk == 1)
                ? 1
                : 0;
   return g;

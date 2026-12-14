@@ -113,6 +113,73 @@ int main(int argc, char** argv) {
           "taught vs paraphrase dot > taught vs unrelated dot");
   }
 
+  // ---- 1b. int8 saturation / merge edge cases ---------------------------
+  std::printf("\n[1b] int8 saturation / bounded merge\n");
+  {
+    checkEq(hdcSaturateI8(0), 0, "saturate 0");
+    checkEq(hdcSaturateI8(127), 127, "saturate max stays");
+    checkEq(hdcSaturateI8(128), 127, "saturate 128 -> 127");
+    checkEq(hdcSaturateI8(100000), 127, "saturate far above -> 127");
+    checkEq(hdcSaturateI8(-127), -127, "saturate min stays");
+    checkEq(hdcSaturateI8(-128), -127, "saturate -128 -> -127");
+    checkEq(hdcSaturateI8(-100000), -127, "saturate far below -> -127");
+
+    checkEq(hdcMergeStep(127, 127), 127, "merge at +max toward +max");
+    checkEq(hdcMergeStep(127, -1), 95, "merge at +max toward -1 (bounded 1/4 step)");
+    checkEq(hdcMergeStep(-127, 1), -95, "merge at -max toward +1");
+    checkEq(hdcMergeStep(0, 1), 1, "merge moves at least one LSB upward");
+    checkEq(hdcMergeStep(0, -1), -1, "merge moves at least one LSB downward");
+    checkEq(hdcMergeStep(1, 0), 0, "merge moves one LSB toward 0");
+    checkEq(hdcMergeStep(127, 126), 126, "merge near +max stays in range");
+    checkEq(hdcMergeStep(-127, -126), -126, "merge near -max stays in range");
+
+    bool inRange = true, between = true;
+    for (int p = -127; p <= 127; p += 7) {
+      for (int c = -127; c <= 127; c += 7) {
+        const int r = hdcMergeStep((int8_t)p, (int8_t)c);
+        if (r < -127 || r > 127) inRange = false;
+        const int lo = p < c ? p : c;
+        const int hi = p < c ? c : p;
+        if (r < lo || r > hi) between = false;
+      }
+    }
+    check(inRange, "sweep: every merge result stays inside int8 [-127,127]");
+    check(between, "sweep: every merge result stays between prototype and cue");
+  }
+
+  // ---- 1c. int32 dot: NEON vs scalar parity -----------------------------
+  std::printf("\n[1c] int8 dot parity (NEON / scalar)\n");
+  {
+    int8_t v[5][kHdcDim];
+    hdcEncodeText(kTaught, 42, v[0]);
+    hdcEncodeText("강아지 이름이 뭐야?", 42, v[1]);
+    hdcEncodeText("비트코인 시세 알려줘", 42, v[2]);
+    hdcEncodeText("", 42, v[3]);
+    uint64_t s = 0x1234567890ABCDEFull;
+    for (int d = 0; d < kHdcDim; ++d) {
+      s = hdcMix64(s + (uint64_t)d);
+      v[4][d] = (int8_t)((int32_t)(s % 255u) - 127);
+    }
+    bool allEqual = true;
+    long checked = 0;
+    for (int i = 0; i < 5; ++i) {
+      for (int j = 0; j < 5; ++j) {
+        const int32_t fast = hdcDotI8(v[i], v[j], kHdcDim);
+        const int32_t ref = hdcDotScalarI8(v[i], v[j], kHdcDim);
+        if (fast != ref) allEqual = false;
+        ++checked;
+      }
+    }
+    std::printf("    %ld vector pairs compared (%s build)\n", checked,
+#if defined(__ARM_NEON)
+                "NEON"
+#else
+                "scalar"
+#endif
+    );
+    check(allEqual, "hdcDotI8 == pure scalar reference on every pair (bit-identical int32)");
+  }
+
   // ---- 2. novelty detection ----------------------------------------------
   std::printf("\n[2] novelty detection (WM)\n");
   {
@@ -155,6 +222,44 @@ int main(int argc, char** argv) {
       std::printf("    paraphrase sim=%d ppm  unrelated sim=%d ppm  threshold=%d ppm\n",
                   paraphrasePpm, p.lastMatchPpm(), kHdcMatchPpm);
     }
+  }
+
+  // ---- 2b. novelty boundary ---------------------------------------------
+  std::printf("\n[2b] novelty boundary (threshold %d ppm)\n", kHdcMatchPpm);
+  {
+    int8_t taught[kHdcDim];
+    hdcEncodeText(kTaught, 42, taught);
+    auto flip = [&](int8_t* out, int flips) {
+      std::memcpy(out, taught, kHdcDim);
+      for (int i = 0; i < flips; ++i) out[i] = (int8_t)-out[i];
+    };
+
+    HdcMemory a;
+    a.init(42);
+    const int tagA0 = a.remember(taught, kTaught);
+    int8_t cue[kHdcDim];
+    flip(cue, 358);
+    const int simAbove = a.query(cue);
+    const int tagA = a.remember(cue, "boundary-above");
+    std::printf("   358 flipped dims -> %d ppm\n", simAbove);
+    checkEq(simAbove, 300781, "358 flips -> exactly 300,781 ppm");
+    check(simAbove >= kHdcMatchPpm, "just above the line is a match");
+    checkEq(a.lastNovelty(), 0, "just above the line allocated nothing");
+    checkEq(a.wmUsed(), 1, "just above the line kept one WM slot");
+    checkEq(tagA, tagA0, "just above the line kept the tag");
+
+    HdcMemory b;
+    b.init(42);
+    const int tagB0 = b.remember(taught, kTaught);
+    flip(cue, 359);
+    const int simBelow = b.query(cue);
+    const int tagB = b.remember(cue, "boundary-below");
+    std::printf("   359 flipped dims -> %d ppm\n", simBelow);
+    checkEq(simBelow, 298828, "359 flips -> exactly 298,828 ppm");
+    check(simBelow < kHdcMatchPpm, "just below the line is novel");
+    checkEq(b.lastNovelty(), 1, "just below the line allocated a WM slot");
+    checkEq(b.wmUsed(), 2, "just below the line added a second WM slot");
+    check(tagB != tagB0, "just below the line got a new tag");
   }
 
   // ---- 3. consolidation WM -> LTM ----------------------------------------
@@ -203,6 +308,10 @@ int main(int argc, char** argv) {
     check(!m.containsTag(firstTag), "least recently used slot was evicted");
     check(m.containsTag(secondTag), "next-oldest slot retained");
     check(m.containsTag(newestTag), "newest slot retained");
+    int occupied = 0;
+    for (int i = 0; i < kHdcWmCap; ++i)
+      if (m.wmSlot(i).occupied) ++occupied;
+    checkEq(occupied, m.wmUsed(), "WM occupied slots == wmUsed (no arena overflow)");
   }
 
   // ---- 5. LTM LRU eviction -----------------------------------------------
@@ -239,6 +348,13 @@ int main(int argc, char** argv) {
     checkEq(m.evictions(), 1, "promotion into a full LTM evicted one slot");
     check(!m.containsTag(firstTag), "oldest LTM item was evicted");
     check(m.containsTag(newestTag), "newly promoted item retained");
+    int wmOcc = 0, ltmOcc = 0;
+    for (int i = 0; i < kHdcWmCap; ++i)
+      if (m.wmSlot(i).occupied) ++wmOcc;
+    for (int i = 0; i < kHdcLtmCap; ++i)
+      if (m.ltmSlot(i).occupied) ++ltmOcc;
+    checkEq(wmOcc, m.wmUsed(), "WM occupied slots == wmUsed after 257 promotions");
+    checkEq(ltmOcc, m.ltmUsed(), "LTM occupied slots == ltmUsed after 257 promotions");
   }
 
   // ---- 6. persistence round-trip ----------------------------------------
@@ -332,9 +448,11 @@ int main(int argc, char** argv) {
     HdcGateReport g = runHdcMemoryGate(42);
     std::printf(
         "    pass=%d repro=%d/2 wmNovel=%d wmDup=%d consolidate=%d evict=%d persist=%d\n"
+        "    boundary=%d dotParity=%d arena=%d\n"
         "    wm=%d ltm=%d promotions=%d evictions=%d maxSim=%d ppm\n",
         g.pass, g.reproIdentical, g.wmAfterNovel, g.wmAfterDuplicate, g.consolidateOk,
-        g.evictOk, g.persistOk, g.wmUsed, g.ltmUsed, g.promotions, g.evictions, g.maxSimPpm);
+        g.evictOk, g.persistOk, g.boundaryOk, g.dotParityOk, g.arenaOk, g.wmUsed,
+        g.ltmUsed, g.promotions, g.evictions, g.maxSimPpm);
     checkEq(g.reproRuns, 3, "reproducibility ran 3 times");
     checkEq(g.reproIdentical, 2, "3 runs produced identical HDC state hashes");
     checkEq(g.wmAfterNovel, 1, "novel input -> one WM slot");
@@ -342,6 +460,9 @@ int main(int argc, char** argv) {
     checkEq(g.consolidateOk, 1, "consolidation gate");
     checkEq(g.evictOk, 1, "LRU eviction gate (WM and LTM)");
     checkEq(g.persistOk, 1, "persistence gate");
+    checkEq(g.boundaryOk, 1, "novelty boundary gate");
+    checkEq(g.dotParityOk, 1, "dot parity gate");
+    checkEq(g.arenaOk, 1, "fixed arena gate");
     checkEq(g.pass, 1, "runHdcMemoryGate reports pass");
   }
 

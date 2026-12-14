@@ -173,9 +173,14 @@ Engine gate asserts this; Lab shows it as "learning-OFF freezes tiers".
 - Chat reply adds `HDC <WM|LTM> · sim 0.439 · <label>` from the same teach/recall
   call, plus `WM n/64 · LTM m/256` in the status line.
 - Brain prints the raw HDC telemetry block (WM/LTM occupancy, novelty, max sim
-  ppm, promotions, evictions, dim, RAM) straight from the ByteBuffer.
+  ppm, promotions, evictions, dim, RAM) straight from the ByteBuffer, field for
+  field the same values the engine holds (asserted by `snn_gate [5]`).
 - Lab runs the HDC gate suite on-device and prints novelty, consolidation,
-  eviction, persistence, ablation and end-to-end integration rows.
+  eviction, persistence, ablation, integration, boundary, dot parity, arena and
+  corrupted-state rows.
+- Bench records thermal status and battery temperature before/after the latency
+  run and flags throttling next to p50/p95/RAM; the same lines go to
+  `filesDir/bench.log`.
 
 ---
 
@@ -302,9 +307,28 @@ experiment (`Fixtures.kt` ↔ `synapse::qaCase()`; `FormatTest` guards the mirro
 | HDC query is read-only | no change | hits/LRU/promotions/evictions unchanged |
 | HDC learning-OFF ablation | tiers frozen | WM 0 / LTM 0 after refused teach |
 | HDC Engine integration | teach → WM, 3rd → LTM, recall → LTM | ok |
+| HDC novelty boundary | 300,781 match / 298,828 novel | exact |
+| HDC NEON vs scalar dot | bit-identical | 25/25 pairs |
+| HDC fixed arena after churn | slots == counters | 64/64 WM, 256/256 LTM |
+| HDC corrupted state | rejected before mutation | bad magic, truncated, bad checksum all `false` |
 
-`./tools/run_cpp_tests.sh -v` at handoff: **116 PASS / 0 FAIL, exit 0**
+`./tools/run_cpp_tests.sh -v` at handoff: **155 PASS / 0 FAIL, exit 0**
 (`snn_gate` + `hdc_gate`).
+
+### Kaya's six Stage-1 gates — where each one is proven
+
+| # | Kaya gate | Test | Measured |
+| --- | --- | --- | --- |
+| 1 | Novelty boundary, frequency promotion, LRU eviction order, overflow counter without crash | `hdc_gate [2][2b][3][4][5]`, `runHdcMemoryGate` | threshold straddled: 358 flipped dims = **300,781 ppm → match**, 359 = **298,828 ppm → novel**; 3rd hit promotes; 65th novel → WM eviction, 257th promotion → LTM eviction, counter +1 each, no crash |
+| 2 | Recall pre/post/restart/unrelated/ablation | `snn_gate [3]`, `runQaGate` | 0/10 · 10/10 · 10/10 · 0/10 · 0/10 |
+| 3 | 3-run determinism; save/restore counts + checksum; corrupted file must not crash and must fail explicitly | `hdc_gate [6][9]`, `snn_gate [4]`, `runQaGate (5)` | hashes identical 3/3; restored WM/LTM/promotions/evictions/tag/arena hash identical; bad magic, truncated and checksum-flipped blobs all return `false` **before touching state**, source engine hash unchanged and still recalls |
+| 4 | Hot path 0 heap, arena overflow 0, int8 saturation edges, NEON == scalar int32 dot | `hdc_gate [1b][1c][4][5][8]`, `runHdcMemoryGate` | 0 allocations over 300 remember+query; occupied slots == used counters after 65/257 churn; clamp edges 128→127, −128→−127, merge sweep stays inside [−127,127] and between p and cue; 25 vector pairs `hdcDotI8 == hdcDotScalarI8` (on the phone this compares the real NEON path — Lab row "NEON / scalar int32 dot") |
+| 5 | Bench records thermal start/end + throttling with p95/RAM | `Bench` screen | `PowerManager.currentThermalStatus` and battery temperature captured before/after the run; `throttled` = status rose to ≥ MODERATE or battery warmed ≥ 2 °C; shown on screen and written to `filesDir/bench.log` as `thermal start=… end=… throttled=…` / `batteryTemp start=… end=…` next to p50/p95/RAM |
+| 6 | Brain shows WM/LTM, novelty flag/score, promotion/eviction/drop counters 1:1 with the runtime | `snn_gate [5]` | `writeSnapshot` values compared field by field with the engine: wmUsed, wmCap, ltmUsed, ltmCap, novelty, lastMaxPpm, promotions, evictions, dim, ramBytes, tier, tag and droppedEvents all equal |
+
+The Lab screen runs `runQaGate()` on the device and shows every row above
+(boundary, dot parity, arena, corrupted-state rows included), so the same
+experiment is visible on the phone.
 
 ---
 
@@ -330,7 +354,9 @@ experiment (`Fixtures.kt` ↔ `synapse::qaCase()`; `FormatTest` guards the mirro
   HDC scan (≤ 320 × 1024 int8 MACs).
 - Peak RAM **≤ 256 MB** (core buffers are now ~389 KB HDC + ~70 KB SNN + 38 KB
   snapshot; Compose dominates).
-- 10-minute continuous run: crash / thermal / battery.
+- 10-minute continuous run: crash / thermal / battery. Bench now records thermal
+  start/end, throttling and battery temperature, but no phone run has supplied
+  those numbers yet.
 - Real-device p50/p95 of `nativeStep` and of `teach()`; Bench writes
   `filesDir/bench.log` (now with WM/LTM/promotions/evictions/RAM).
 - STDP numeric stability over very long sessions (hours of teaches), and whether

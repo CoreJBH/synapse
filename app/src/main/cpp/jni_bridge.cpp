@@ -201,11 +201,12 @@ Java_com_corejbh_synapse_core_SynapseNative_nativeDeserialize(JNIEnv* env, jobje
 //  recallAblation, ltp, ltd, memoryCount,
 //  hdcPass, hdcReproIdentical, hdcWmUsed, hdcLtmUsed, hdcPromotions,
 //  hdcEvictions, hdcNoveltyOk, hdcConsolidateOk, hdcEvictOk, hdcPersistOk,
-//  hdcAblationOk, hdcIntegrationOk]
+//  hdcAblationOk, hdcIntegrationOk, hdcBoundaryOk, hdcDotParityOk, hdcArenaOk,
+//  hdcCorruptOk]
 JNIEXPORT jintArray JNICALL
 Java_com_corejbh_synapse_core_SynapseNative_nativeRunGate(JNIEnv* env, jobject) {
   synapse::GateReport g = synapse::runQaGate(synapse::kSeedDefault);
-  jint v[32] = {g.pass,
+  jint v[36] = {g.pass,
                 g.reproRuns,
                 g.reproIdentical,
                 g.reproSaturations,
@@ -236,8 +237,12 @@ Java_com_corejbh_synapse_core_SynapseNative_nativeRunGate(JNIEnv* env, jobject) 
                 g.hdcEvictOk,
                 g.hdcPersistOk,
                 g.hdcAblationOk,
-                g.hdcIntegrationOk};
-  return makeIntArray(env, v, 32);
+                g.hdcIntegrationOk,
+                g.hdcBoundaryOk,
+                g.hdcDotParityOk,
+                g.hdcArenaOk,
+                g.hdcCorruptOk};
+  return makeIntArray(env, v, 36);
 }
 
 // Neuron Tap Inspector: the strongest incoming synapses of one neuron.

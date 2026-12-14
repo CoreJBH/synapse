@@ -90,6 +90,10 @@
     <string name="lab_hdc_persist">2層の永続化</string>
     <string name="lab_hdc_ablation">学習OFFで層を凍結</string>
     <string name="lab_hdc_integration">teach → WM/LTM → recall</string>
+    <string name="lab_hdc_boundary">新規性の境界 (ppm)</string>
+    <string name="lab_hdc_dot">NEON / スカラー int32 内積</string>
+    <string name="lab_hdc_arena">固定アリーナ: スロット = カウンタ</string>
+    <string name="lab_hdc_corrupt">破損状態を拒否</string>
     <string name="lab_hdc_ram">HDC RAM</string>
     <string name="lab_state">状態</string>
     <string name="lab_state_file">保存状態ファイル</string>
@@ -101,6 +105,9 @@
     <string name="bench_run">レイテンシ測定</string>
     <string name="bench_save">ログ保存</string>
     <string name="bench_latency">レイテンシ（実時間）</string>
+    <string name="bench_thermal">熱状態</string>
+    <string name="bench_battery">バッテリー温度</string>
+    <string name="bench_throttle">実行中のスロットリング</string>
     <string name="bench_ram">ヒープ使用量</string>
     <string name="bench_repro">状態ハッシュ ×3（リセット、学習、500 ステップ）</string>
     <string name="bench_zero">整合性カウンタ</string>

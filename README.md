@@ -18,8 +18,9 @@ slots, novelty detection, consolidation, LRU forgetting, 0 heap after init).
   learn & recall, restart persistence, learning-OFF ablation) **and the Stage 1
   HDC gates** (novelty, consolidation, LRU eviction, persistence, read-only
   query, zero heap, integration).
-- `Bench` — device latency, heap, state hashes, integrity counters, HDC tier
-  counters, log export.
+- `Bench` — device latency, heap, **thermal status / battery temperature /
+  throttling start-to-end**, state hashes, integrity counters, HDC tier counters,
+  log export.
 
 ## Build
 

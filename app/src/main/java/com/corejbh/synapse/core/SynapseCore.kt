@@ -50,6 +50,10 @@ data class GateResult(
     val hdcPersistOk: Boolean,
     val hdcAblationOk: Boolean,
     val hdcIntegrationOk: Boolean,
+    val hdcBoundaryOk: Boolean,
+    val hdcDotParityOk: Boolean,
+    val hdcArenaOk: Boolean,
+    val hdcCorruptOk: Boolean,
 ) {
     companion object {
         fun from(a: IntArray): GateResult = GateResult(
@@ -85,6 +89,10 @@ data class GateResult(
             hdcPersistOk = a[29] == 1,
             hdcAblationOk = a[30] == 1,
             hdcIntegrationOk = a[31] == 1,
+            hdcBoundaryOk = a[32] == 1,
+            hdcDotParityOk = a[33] == 1,
+            hdcArenaOk = a[34] == 1,
+            hdcCorruptOk = a[35] == 1,
         )
     }
 }

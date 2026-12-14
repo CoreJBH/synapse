@@ -74,7 +74,7 @@ class ChatStoreTest {
     fun gateResultParsesNativeIntArray() {
         val raw = intArrayOf(
             1, 3, 2, 0, 0, 0, 10000, 0, 0, 4242, 777, 777, 0, 10, 10, 0, 0, 100, 90, 1,
-            1, 2, 0, 1, 1, 0, 1, 1, 1, 1, 1, 1,
+            1, 2, 0, 1, 1, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
         )
         val g = GateResult.from(raw)
         assertTrue(g.pass)
@@ -91,5 +91,6 @@ class ChatStoreTest {
         assertEquals(1, g.hdcPromotions)
         assertTrue(g.hdcNoveltyOk && g.hdcConsolidateOk && g.hdcEvictOk)
         assertTrue(g.hdcPersistOk && g.hdcAblationOk && g.hdcIntegrationOk)
+        assertTrue(g.hdcBoundaryOk && g.hdcDotParityOk && g.hdcArenaOk && g.hdcCorruptOk)
     }
 }
