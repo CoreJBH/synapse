@@ -4,7 +4,6 @@ import android.os.Build
 import android.widget.Toast
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -47,15 +46,19 @@ import com.corejbh.synapse.SynapseApplication
 import com.corejbh.synapse.core.AutoRunMeta
 import com.corejbh.synapse.core.AutoRunRunner
 import com.corejbh.synapse.core.ChatStore
+import com.corejbh.synapse.core.Conversation
 import com.corejbh.synapse.core.CoreWorker
 import com.corejbh.synapse.core.Fixtures
-import com.corejbh.synapse.core.formatAutoRunLog
-import com.corejbh.synapse.core.Conversation
 import com.corejbh.synapse.core.SynapseCore
+import com.corejbh.synapse.core.formatAutoRunLog
 import kotlinx.coroutines.launch
 import java.io.File
 
-enum class Screen { Chat, Brain, Lab, Bench }
+/**
+ * Exactly two top-level destinations. Brain, Bench and Auto Run are not screens
+ * of their own any more: they are the four cards inside [Screen.Lab].
+ */
+enum class Screen { Chat, Lab }
 
 @Composable
 fun SynapseApp(core: SynapseCore, chat: ChatStore) {
@@ -146,12 +149,7 @@ fun SynapseApp(core: SynapseCore, chat: ChatStore) {
                 DrawerBody(
                     core = core,
                     chat = chat,
-                    currentScreen = screen,
                     currentConversation = conversationId,
-                    onNavigate = { target ->
-                        screen = target
-                        scope.launch { drawerState.close() }
-                    },
                     onOpenConversation = { id ->
                         conversationId = id
                         screen = Screen.Chat
@@ -161,11 +159,6 @@ fun SynapseApp(core: SynapseCore, chat: ChatStore) {
                         conversationId = chat.newConversation().id
                         screen = Screen.Chat
                         scope.launch { drawerState.close() }
-                    },
-                    onAutoRun = {
-                        screen = Screen.Lab
-                        scope.launch { drawerState.close() }
-                        startAutoRun()
                     },
                     onDeleteConversation = { id ->
                         chat.delete(id)
@@ -178,62 +171,55 @@ fun SynapseApp(core: SynapseCore, chat: ChatStore) {
             }
         },
     ) {
-        Box(Modifier.fillMaxSize().background(SynapseBlack)) {
-            when (screen) {
-                Screen.Chat -> ChatScreen(
-                    core = core,
-                    worker = worker,
-                    chat = chat,
-                    conversationId = conversationId,
-                    modeSnn = modeSnn,
-                    onModeChange = { modeSnn = it },
-                    onOpenDrawer = { scope.launch { drawerState.open() } },
-                    onNewConversation = {
-                        conversationId = chat.newConversation().id
-                    },
-                    onUnavailable = ::unavailable,
-                    onMenu = {
-                        conversationId = chat.newConversation().id
-                    },
-                )
-                Screen.Brain -> BrainScreen(
-                    core = core,
-                    worker = worker,
-                    onOpenDrawer = { scope.launch { drawerState.open() } },
-                )
-                Screen.Lab -> LabScreen(
-                    core = core,
-                    worker = worker,
-                    autoRun = autoRun,
-                    deviceId = app.deviceId,
-                    onAutoRun = { startAutoRun() },
-                    onOpenDrawer = { scope.launch { drawerState.open() } },
-                )
-                Screen.Bench -> BenchScreen(
-                    core = core,
-                    worker = worker,
-                    autoRun = autoRun,
-                    onAutoRun = {
-                        screen = Screen.Lab
-                        startAutoRun()
-                    },
-                    onOpenDrawer = { scope.launch { drawerState.open() } },
-                )
+        Column(Modifier.fillMaxSize().background(SynapseBlack)) {
+            Box(Modifier.weight(1f).fillMaxWidth()) {
+                when (screen) {
+                    Screen.Chat -> ChatScreen(
+                        core = core,
+                        worker = worker,
+                        chat = chat,
+                        conversationId = conversationId,
+                        modeSnn = modeSnn,
+                        onModeChange = { modeSnn = it },
+                        onOpenDrawer = { scope.launch { drawerState.open() } },
+                        onNewConversation = {
+                            conversationId = chat.newConversation().id
+                        },
+                        onUnavailable = ::unavailable,
+                    )
+                    Screen.Lab -> LabScreen(
+                        core = core,
+                        worker = worker,
+                        autoRun = autoRun,
+                        deviceId = app.deviceId,
+                        onAutoRun = { startAutoRun() },
+                        onOpenDrawer = { scope.launch { drawerState.open() } },
+                    )
+                }
             }
+            BottomTabBar(
+                tabs = listOf(
+                    Glyph.Bubble to stringResource(R.string.tab_chat),
+                    Glyph.Flask to stringResource(R.string.tab_lab),
+                ),
+                selected = if (screen == Screen.Chat) 0 else 1,
+                onSelect = { index -> screen = if (index == 0) Screen.Chat else Screen.Lab },
+            )
         }
     }
 }
 
+/**
+ * The drawer is conversation history only — the two destinations live in the
+ * bottom bar, so nothing here navigates to Brain, Bench or Auto Run.
+ */
 @Composable
 private fun DrawerBody(
     core: SynapseCore,
     chat: ChatStore,
-    currentScreen: Screen,
     currentConversation: String,
-    onNavigate: (Screen) -> Unit,
     onOpenConversation: (String) -> Unit,
     onNewConversation: () -> Unit,
-    onAutoRun: () -> Unit,
     onDeleteConversation: (String) -> Unit,
 ) {
     Column(Modifier.fillMaxSize().padding(horizontal = 14.dp, vertical = 18.dp)) {
@@ -252,25 +238,6 @@ private fun DrawerBody(
         }
 
         Spacer(Modifier.height(18.dp))
-        DrawerItem(stringResource(R.string.drawer_chat), currentScreen == Screen.Chat) {
-            onNavigate(Screen.Chat)
-        }
-        DrawerItem(stringResource(R.string.drawer_brain), currentScreen == Screen.Brain) {
-            onNavigate(Screen.Brain)
-        }
-        DrawerItem(stringResource(R.string.drawer_lab), currentScreen == Screen.Lab) {
-            onNavigate(Screen.Lab)
-        }
-        DrawerItem(stringResource(R.string.drawer_bench), currentScreen == Screen.Bench) {
-            onNavigate(Screen.Bench)
-        }
-        // One tap from anywhere: starts the run and lands on Lab where the
-        // progress, the log and the Copy button are.
-        DrawerItem(stringResource(R.string.drawer_auto_run), selected = false) {
-            onAutoRun()
-        }
-
-        HorizontalDivider(Modifier.padding(vertical = 12.dp), color = SynapseCyanDim)
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(
                 stringResource(R.string.drawer_history),
@@ -292,20 +259,19 @@ private fun DrawerBody(
                 fontSize = 12.sp,
                 modifier = Modifier.padding(vertical = 10.dp),
             )
+            Spacer(Modifier.weight(1f))
         } else {
             LazyColumn(Modifier.weight(1f).fillMaxWidth()) {
                 items(conversations, key = { it.id }) { conv ->
                     ConversationRow(
                         conv = conv,
-                        selected = conv.id == currentConversation && currentScreen == Screen.Chat,
+                        selected = conv.id == currentConversation,
                         onClick = { onOpenConversation(conv.id) },
                         onDelete = { onDeleteConversation(conv.id) },
                     )
                 }
             }
         }
-
-        if (conversations.isEmpty()) Spacer(Modifier.weight(1f))
 
         HorizontalDivider(Modifier.padding(vertical = 10.dp), color = SynapseCyanDim)
         Text(
@@ -319,27 +285,6 @@ private fun DrawerBody(
             color = SynapseMuted,
             fontSize = 9.sp,
             fontFamily = FontFamily.Monospace,
-        )
-    }
-}
-
-@Composable
-private fun DrawerItem(label: String, selected: Boolean, onClick: () -> Unit) {
-    Row(
-        Modifier
-            .fillMaxWidth()
-            .padding(vertical = 3.dp)
-            .background(if (selected) SynapseCyanDim.copy(alpha = 0.30f) else Color.Transparent)
-            .clickable(onClick = onClick)
-            .padding(horizontal = 8.dp, vertical = 11.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
-    ) {
-        GlyphIcon(Glyph.Dot, tint = if (selected) SynapseCyan else SynapseMuted, size = 10)
-        Text(
-            label,
-            color = if (selected) SynapseText else SynapseMuted,
-            fontSize = 14.sp,
         )
     }
 }

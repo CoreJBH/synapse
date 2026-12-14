@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
@@ -54,7 +55,6 @@ fun ChatScreen(
     onOpenDrawer: () -> Unit,
     onNewConversation: () -> Unit,
     onUnavailable: () -> Unit,
-    onMenu: () -> Unit,
 ) {
     val context = LocalContext.current
     var input by remember { mutableStateOf("") }
@@ -163,7 +163,7 @@ fun ChatScreen(
             chipActive = modeSnn,
             onChip = { onModeChange(!modeSnn) },
             onNew = onNewConversation,
-            onMenu = onMenu,
+            onMenu = null,
         )
 
         Box(Modifier.weight(1f).fillMaxWidth()) {
@@ -203,13 +203,13 @@ fun ChatScreen(
             }
         }
 
-        // Status line + input sit above the navigation bar and rise with the IME
-        // when the keyboard opens. safeDrawing's bottom inset is the larger of the
-        // navigation-bar and IME insets, so the two can never be added twice.
+        // Status line + input sit above the tab bar and rise with the IME when
+        // the keyboard opens. The bottom bar below owns the navigation-bar
+        // inset, so this column only has to clear the keyboard.
         Column(
             Modifier
                 .fillMaxWidth()
-                .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom)),
+                .imePadding(),
         ) {
             Row(
                 Modifier.fillMaxWidth().padding(horizontal = 18.dp),

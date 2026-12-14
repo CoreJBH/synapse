@@ -53,25 +53,21 @@ class AutoRunUi {
 }
 
 @Composable
-fun AutoRunPanel(ui: AutoRunUi, onRun: () -> Unit) {
+fun AutoRunPanel(ui: AutoRunUi, onRun: () -> Unit, environment: String) {
     val clipboard = LocalClipboardManager.current
     val context = LocalContext.current
     val report = ui.report
 
-    Row(Modifier.fillMaxWidth().padding(top = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-        Column(Modifier.weight(1f)) {
-            Text(
-                stringResource(R.string.auto_run_title),
-                color = SynapseCyan,
-                fontSize = 14.sp,
-                fontFamily = FontFamily.Monospace,
-            )
-            Text(
-                stringResource(R.string.auto_run_subtitle),
-                color = SynapseMuted,
-                fontSize = 10.sp,
-            )
-        }
+    // The Lab card already carries the title; this row carries the state of the
+    // phone the run will happen on, and the one button.
+    Row(Modifier.fillMaxWidth().padding(top = 2.dp), verticalAlignment = Alignment.CenterVertically) {
+        Text(
+            environment,
+            color = SynapseMuted,
+            fontSize = 9.sp,
+            fontFamily = FontFamily.Monospace,
+            modifier = Modifier.weight(1f),
+        )
         Box(
             Modifier
                 .background(

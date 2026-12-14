@@ -6,14 +6,19 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
@@ -32,7 +37,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
-enum class Glyph { Drawer, Plus, Dots, Send, Attach, Mic, Dot, Back, Check, Cross }
+enum class Glyph { Drawer, Plus, Dots, Send, Attach, Mic, Dot, Back, Check, Cross, Bubble, Flask, ChevronDown, ChevronUp }
 
 /** All iconography is drawn: no icon dependency, and every stroke is the accent. */
 @Composable
@@ -115,6 +120,34 @@ fun GlyphIcon(
             Glyph.Cross -> {
                 drawLine(tint, Offset(s * 0.28f, s * 0.28f), Offset(s * 0.72f, s * 0.72f), stroke.width)
                 drawLine(tint, Offset(s * 0.72f, s * 0.28f), Offset(s * 0.28f, s * 0.72f), stroke.width)
+            }
+            Glyph.Bubble -> {
+                drawRoundRect(
+                    color = tint,
+                    topLeft = Offset(s * 0.16f, s * 0.22f),
+                    size = androidx.compose.ui.geometry.Size(s * 0.68f, s * 0.5f),
+                    cornerRadius = androidx.compose.ui.geometry.CornerRadius(s * 0.14f),
+                    style = stroke,
+                )
+                drawLine(tint, Offset(s * 0.34f, s * 0.72f), Offset(s * 0.30f, s * 0.84f), stroke.width)
+                drawLine(tint, Offset(s * 0.30f, s * 0.84f), Offset(s * 0.46f, s * 0.72f), stroke.width)
+            }
+            Glyph.Flask -> {
+                // neck, shoulder, body, base — a lab flask, no fill
+                drawLine(tint, Offset(s * 0.42f, s * 0.2f), Offset(s * 0.42f, s * 0.4f), stroke.width)
+                drawLine(tint, Offset(s * 0.58f, s * 0.2f), Offset(s * 0.58f, s * 0.4f), stroke.width)
+                drawLine(tint, Offset(s * 0.36f, s * 0.2f), Offset(s * 0.64f, s * 0.2f), stroke.width)
+                drawLine(tint, Offset(s * 0.42f, s * 0.4f), Offset(s * 0.24f, s * 0.76f), stroke.width)
+                drawLine(tint, Offset(s * 0.58f, s * 0.4f), Offset(s * 0.76f, s * 0.76f), stroke.width)
+                drawLine(tint, Offset(s * 0.24f, s * 0.76f), Offset(s * 0.76f, s * 0.76f), stroke.width)
+            }
+            Glyph.ChevronDown -> {
+                drawLine(tint, Offset(s * 0.28f, s * 0.42f), Offset(s * 0.5f, s * 0.64f), stroke.width)
+                drawLine(tint, Offset(s * 0.5f, s * 0.64f), Offset(s * 0.72f, s * 0.42f), stroke.width)
+            }
+            Glyph.ChevronUp -> {
+                drawLine(tint, Offset(s * 0.28f, s * 0.58f), Offset(s * 0.5f, s * 0.36f), stroke.width)
+                drawLine(tint, Offset(s * 0.5f, s * 0.36f), Offset(s * 0.72f, s * 0.58f), stroke.width)
             }
         }
     }
@@ -249,7 +282,7 @@ fun TopBar(
     chipActive: Boolean,
     onChip: () -> Unit,
     onNew: (() -> Unit)?,
-    onMenu: () -> Unit,
+    onMenu: (() -> Unit)?,
     trailing: (@Composable () -> Unit)? = null,
 ) {
     Row(
@@ -275,10 +308,12 @@ fun TopBar(
                 contentAlignment = Alignment.Center,
             ) { GlyphIcon(Glyph.Plus, tint = SynapseMuted) }
         }
-        Box(
-            Modifier.size(42.dp).clickable(onClick = onMenu),
-            contentAlignment = Alignment.Center,
-        ) { GlyphIcon(Glyph.Dots, tint = SynapseMuted) }
+        if (onMenu != null) {
+            Box(
+                Modifier.size(42.dp).clickable(onClick = onMenu),
+                contentAlignment = Alignment.Center,
+            ) { GlyphIcon(Glyph.Dots, tint = SynapseMuted) }
+        }
     }
 }
 
@@ -357,5 +392,116 @@ fun KeyValueRow(key: String, value: String, warn: Boolean = false) {
             fontSize = 11.sp,
             fontFamily = FontFamily.Monospace,
         )
+    }
+}
+
+/**
+ * A numbered Lab card. The Lab screen is one scroll of four of these, so a
+ * section is always visibly its own block instead of a run of loose rows.
+ */
+@Composable
+fun LabCard(
+    index: String,
+    title: String,
+    subtitle: String? = null,
+    trailing: (@Composable () -> Unit)? = null,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    val shape = RoundedCornerShape(14.dp)
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .padding(top = 10.dp)
+            .border(1.dp, SynapseCyanDim.copy(alpha = 0.55f), shape)
+            .background(SynapsePanel, shape)
+            .padding(horizontal = 12.dp, vertical = 12.dp),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                index,
+                color = SynapseCyan,
+                fontSize = 10.sp,
+                fontFamily = FontFamily.Monospace,
+                modifier = Modifier
+                    .border(1.dp, SynapseCyanDim, RoundedCornerShape(6.dp))
+                    .padding(horizontal = 5.dp, vertical = 2.dp),
+            )
+            Spacer(Modifier.width(8.dp))
+            Column(Modifier.weight(1f)) {
+                Text(title, color = SynapseText, fontSize = 13.sp, fontFamily = FontFamily.Monospace)
+                if (subtitle != null) {
+                    Text(subtitle, color = SynapseMuted, fontSize = 9.sp)
+                }
+            }
+            trailing?.invoke()
+        }
+        Spacer(Modifier.height(10.dp))
+        content()
+    }
+}
+
+/** A row that opens a block of raw registers in place. */
+@Composable
+fun ExpandRow(label: String, expanded: Boolean, onClick: () -> Unit) {
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick)
+            .padding(vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            label,
+            color = SynapseCyan,
+            fontSize = 11.sp,
+            fontFamily = FontFamily.Monospace,
+            modifier = Modifier.weight(1f),
+        )
+        GlyphIcon(
+            if (expanded) Glyph.ChevronUp else Glyph.ChevronDown,
+            tint = SynapseMuted,
+            size = 16,
+        )
+    }
+}
+
+/**
+ * The two top-level destinations, always both visible at the bottom.
+ * There is no third entry and no developer menu: everything else lives inside
+ * the Lab screen's four cards.
+ */
+@Composable
+fun BottomTabBar(tabs: List<Pair<Glyph, String>>, selected: Int, onSelect: (Int) -> Unit) {
+    Column(Modifier.fillMaxWidth().background(SynapseBlack)) {
+        HorizontalDivider(color = SynapseCyanDim.copy(alpha = 0.6f))
+        Row(
+            Modifier.fillMaxWidth().navigationBarsPadding().padding(vertical = 4.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            tabs.forEachIndexed { i, (glyph, label) ->
+                val on = i == selected
+                Row(
+                    Modifier
+                        .weight(1f)
+                        .clickable { onSelect(i) }
+                        .background(
+                            if (on) SynapseCyanDim.copy(alpha = 0.22f) else Color.Transparent,
+                            RoundedCornerShape(10.dp),
+                        )
+                        .padding(vertical = 8.dp),
+                    horizontalArrangement = Arrangement.Center,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    GlyphIcon(glyph, tint = if (on) SynapseCyan else SynapseMuted, size = 16)
+                    Spacer(Modifier.width(7.dp))
+                    Text(
+                        label,
+                        color = if (on) SynapseCyan else SynapseMuted,
+                        fontSize = 12.sp,
+                        fontFamily = FontFamily.Monospace,
+                    )
+                }
+            }
+        }
     }
 }

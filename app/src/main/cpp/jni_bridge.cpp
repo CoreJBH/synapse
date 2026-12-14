@@ -167,6 +167,12 @@ Java_com_corejbh_synapse_core_SynapseNative_nativeHdcMatchLabel(JNIEnv* env, job
   return env->NewStringUTF(engine()->hdcMatchLabel());
 }
 
+// 1 = the reservoir step runs the real arm_neon.h body on this build/CPU.
+JNIEXPORT jint JNICALL
+Java_com_corejbh_synapse_core_SynapseNative_nativeVectorPathNeon(JNIEnv*, jobject) {
+  return (jint)synapse::reservoirVectorPathNeon();
+}
+
 // State persistence: the app writes these bytes to filesDir so a learned
 // memory survives a process restart.
 JNIEXPORT jbyteArray JNICALL

@@ -148,7 +148,7 @@ data class GateResult(
  * are guarded by an even/odd version counter (seqlock) so a read that raced a
  * step is retried instead of showing a torn value.
  */
-class SynapseCore(private val store: StateStore? = null) {
+class SynapseCore(private val store: StateStore? = null) : RecallProbe {
 
     val buffer: ByteBuffer = ByteBuffer.allocateDirect(BufferLayout.TOTAL)
         .order(ByteOrder.nativeOrder())
@@ -221,6 +221,8 @@ class SynapseCore(private val store: StateStore? = null) {
     fun resTotalSteps(): Int = consistent { buffer.getInt(BufferLayout.RES_TEL_TOTAL_STEPS) }
     fun resSaturations(): Int = consistent { buffer.getInt(BufferLayout.RES_TEL_SATURATIONS) }
     fun resStepUs(): Int = consistent { buffer.getInt(BufferLayout.RES_TEL_STEP_US) }
+    /** True when this build's reservoir step runs the real NEON body. */
+    fun resVectorPathNeon(): Boolean = SynapseNative.nativeVectorPathNeon() != 0
 
     fun spikedThisStep(neuron: Int): Boolean = consistent {
         val word = buffer.getInt(BufferLayout.SPIKE_MASK + (neuron / 32) * 4)
@@ -290,11 +292,11 @@ class SynapseCore(private val store: StateStore? = null) {
     fun setLearningEnabled(on: Boolean) = SynapseNative.nativeSetLearningEnabled(on)
     fun setStimulus(text: String) = SynapseNative.nativeSetStimulus(text)
     fun clearStimulus() = SynapseNative.nativeClearStimulus()
-    fun teach(text: String): Int = SynapseNative.nativeTeach(text)
-    fun recall(text: String): Int = SynapseNative.nativeRecall(text)
+    override fun teach(text: String): Int = SynapseNative.nativeTeach(text)
+    override fun recall(text: String): Int = SynapseNative.nativeRecall(text)
     fun lastSnnPpm(): Int = SynapseNative.nativeLastSnnPpm()
     fun lastHdcPpm(): Int = SynapseNative.nativeLastHdcPpm()
-    fun lastSerial(): Int = SynapseNative.nativeLastRecallSerial()
+    override fun lastSerial(): Int = SynapseNative.nativeLastRecallSerial()
     fun stateHash(): Long = SynapseNative.nativeStateHash()
     fun droppedEventsNow(): Int = SynapseNative.nativeDroppedEvents()
     fun overflowTest(events: Int): Int = SynapseNative.nativeDebugOverflow(events)

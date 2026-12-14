@@ -51,10 +51,6 @@
     <string name="brain_step">+1 dt</string>
     <string name="brain_reset">리셋 (시드)</string>
 
-    <string name="drawer_chat">Chat</string>
-    <string name="drawer_brain">Brain</string>
-    <string name="drawer_lab">Lab</string>
-    <string name="drawer_bench">Bench</string>
     <string name="drawer_history">대화 이력</string>
     <string name="drawer_empty_history">아직 대화가 없습니다.</string>
     <string name="drawer_footer">오프라인 · int8 HDC · int16 LIF/STDP</string>
@@ -94,14 +90,11 @@
     <string name="lab_hdc_dot">NEON / 스칼라 int32 내적</string>
     <string name="lab_hdc_arena">고정 아레나: 슬롯 = 카운터</string>
     <string name="lab_hdc_corrupt">손상된 상태 거부</string>
-    <string name="lab_hdc_ram">HDC RAM</string>
     <string name="lab_state">상태</string>
     <string name="lab_state_file">저장된 상태 파일</string>
     <string name="lab_memories">기억 슬롯</string>
     <string name="lab_gate_done">게이트 실행 완료</string>
 
-    <string name="bench_title">Bench</string>
-    <string name="bench_subtitle">시뮬레이션 수치가 아니라 이 기기에서 잰 값입니다.</string>
     <string name="bench_run">지연 측정</string>
     <string name="bench_save">로그 저장</string>
     <string name="bench_latency">지연 (벽시계)</string>
@@ -116,8 +109,6 @@
     <string name="bench_device">실기기 측정 남음</string>
     <string name="bench_device_note">턴당 p95 ≤ 500 ms, 피크 RAM ≤ 256 MB, 10분 크래시·발열·배터리: 아직 측정 전입니다.</string>
     <string name="bench_log_saved">로그 저장됨: %1$s</string>
-    <string name="drawer_auto_run">자동 실행</string>
-    <string name="auto_run_title">원터치 자동 실행</string>
     <string name="auto_run_subtitle">가르치기 → 회상 → 게이트 → 벤치 → 로그까지 한 번에.</string>
     <string name="auto_run_start">자동 실행 시작</string>
     <string name="auto_run_running">실행 중…</string>
@@ -125,7 +116,6 @@
     <string name="auto_run_copied">복사됨</string>
     <string name="auto_run_saved">로그 저장됨: %1$s</string>
     <string name="auto_run_idle">아직 실행하지 않았습니다.</string>
-    <string name="auto_run_finished">자동 실행 완료</string>
     <string name="bg_title">백그라운드 자동 학습</string>
     <string name="bg_toggle_on">켜짐</string>
     <string name="bg_toggle_off">꺼짐</string>
@@ -137,7 +127,6 @@
     <string name="bg_pause">일시정지</string>
     <string name="bg_resume">재개</string>
     <string name="bg_paused_by_user">사용자가 일시정지함</string>
-    <string name="bg_log_path">로그 %1$s</string>
     <string name="brain_res_title">LSM 리저버 · Stage 2 (원시 값)</string>
     <string name="brain_res_neurons">뉴런</string>
     <string name="brain_res_active">직전 스텝 발화</string>
@@ -201,4 +190,21 @@
     <string name="sync_apply_failed">불러오기 실패 (%1$s). %2$s</string>
     <string name="sync_rolled_back">이전 상태를 되돌렸습니다.</string>
     <string name="sync_rollback_failed">롤백이 끝나지 않았습니다 — 저장된 상태를 확인하세요.</string>
+
+    <!-- Two-destination navigation and the four Lab cards -->
+    <string name="tab_chat">Chat</string>
+    <string name="tab_lab">Lab</string>
+    <string name="lab_card_auto_run">원터치 자동 실행 · 백그라운드 학습</string>
+    <string name="lab_card_brain">두뇌 상태</string>
+    <string name="lab_card_brain_sub">계층·리저버·이 빌드가 쓰는 커널. 원시 레지스터는 펼쳐서 봅니다.</string>
+    <string name="lab_card_bench">벤치 &amp; 게이트</string>
+    <string name="lab_card_bench_sub">이 기기에서 직접 측정한 값. C++ 게이트 스위트도 이 블록에서 돌아갑니다.</string>
+    <string name="auto_run_env">열 %1$s · 배터리 %2$s · %3$d%%</string>
+    <string name="lab_kernel">리저버 커널</string>
+    <string name="lab_kernel_neon">NEON 본문</string>
+    <string name="lab_kernel_scalar">스칼라 셰임</string>
+    <string name="lab_logical_step">논리 스텝</string>
+    <string name="lab_brain_expand">원시 레지스터 펼치기</string>
+    <string name="lab_brain_collapse">원시 레지스터 접기</string>
+    <string name="brain_registers">원시 레지스터</string>
 </resources>

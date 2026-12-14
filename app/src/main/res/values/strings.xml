@@ -51,10 +51,6 @@
     <string name="brain_step">+1 dt</string>
     <string name="brain_reset">Reset (seed)</string>
 
-    <string name="drawer_chat">Chat</string>
-    <string name="drawer_brain">Brain</string>
-    <string name="drawer_lab">Lab</string>
-    <string name="drawer_bench">Bench</string>
     <string name="drawer_history">CONVERSATIONS</string>
     <string name="drawer_empty_history">No conversations yet.</string>
     <string name="drawer_footer">Offline · int8 HDC · int16 LIF/STDP</string>
@@ -94,14 +90,11 @@
     <string name="lab_hdc_dot">NEON / scalar int32 dot</string>
     <string name="lab_hdc_arena">fixed arena: slots = counters</string>
     <string name="lab_hdc_corrupt">corrupted state rejected</string>
-    <string name="lab_hdc_ram">hdc RAM</string>
     <string name="lab_state">state</string>
     <string name="lab_state_file">saved state file</string>
     <string name="lab_memories">memories</string>
     <string name="lab_gate_done">Gate suite finished</string>
 
-    <string name="bench_title">Bench</string>
-    <string name="bench_subtitle">Measured here, on this device — not simulated numbers.</string>
     <string name="bench_run">Measure latency</string>
     <string name="bench_save">Save log</string>
     <string name="bench_latency">latency (wall clock)</string>
@@ -116,8 +109,6 @@
     <string name="bench_device">device measurement still owed</string>
     <string name="bench_device_note">p95 ≤ 500 ms per turn, peak RAM ≤ 256 MB, 10-minute crash/thermal/battery run: not yet measured.</string>
     <string name="bench_log_saved">Log saved: %1$s</string>
-    <string name="drawer_auto_run">Auto Run</string>
-    <string name="auto_run_title">One-touch Auto Run</string>
     <string name="auto_run_subtitle">Teach → recall → gates → bench → log, in one tap.</string>
     <string name="auto_run_start">Start Auto Run</string>
     <string name="auto_run_running">running…</string>
@@ -125,7 +116,6 @@
     <string name="auto_run_copied">Copied</string>
     <string name="auto_run_saved">Log saved: %1$s</string>
     <string name="auto_run_idle">Not run yet.</string>
-    <string name="auto_run_finished">Auto Run finished</string>
     <string name="bg_title">Background auto-learning</string>
     <string name="bg_toggle_on">on</string>
     <string name="bg_toggle_off">off</string>
@@ -137,7 +127,6 @@
     <string name="bg_pause">Pause</string>
     <string name="bg_resume">Resume</string>
     <string name="bg_paused_by_user">paused by you</string>
-    <string name="bg_log_path">log %1$s</string>
     <string name="brain_res_title">LSM reservoir · Stage 2 (raw values)</string>
     <string name="brain_res_neurons">neurons</string>
     <string name="brain_res_active">active last step</string>
@@ -201,4 +190,21 @@
     <string name="sync_apply_failed">Import failed (%1$s). %2$s</string>
     <string name="sync_rolled_back">Previous state restored.</string>
     <string name="sync_rollback_failed">Rollback did not complete — check the saved state.</string>
+
+    <!-- Two-destination navigation and the four Lab cards -->
+    <string name="tab_chat">Chat</string>
+    <string name="tab_lab">Lab</string>
+    <string name="lab_card_auto_run">Auto Run &amp; background learning</string>
+    <string name="lab_card_brain">Brain state</string>
+    <string name="lab_card_brain_sub">Tiers, reservoir, and the kernel this build runs. Raw registers on demand.</string>
+    <string name="lab_card_bench">Bench &amp; gates</string>
+    <string name="lab_card_bench_sub">Measured here, on this device. The C++ gate suite runs in this block too.</string>
+    <string name="auto_run_env">thermal %1$s · battery %2$s · %3$d%%</string>
+    <string name="lab_kernel">reservoir kernel</string>
+    <string name="lab_kernel_neon">NEON body</string>
+    <string name="lab_kernel_scalar">scalar shim</string>
+    <string name="lab_logical_step">logicalStep</string>
+    <string name="lab_brain_expand">show raw registers</string>
+    <string name="lab_brain_collapse">hide raw registers</string>
+    <string name="brain_registers">raw registers</string>
 </resources>

@@ -814,6 +814,8 @@ void runSequence(Reservoir& r, const char* first, const char* second, int seed,
 
 }  // namespace
 
+int reservoirVectorPathNeon() { return SY_RES_NEON; }
+
 ReservoirGateReport runReservoirGate(int seed) {
   ReservoirGateReport g;
   std::memset(&g, 0, sizeof(g));

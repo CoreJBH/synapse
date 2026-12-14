@@ -123,6 +123,12 @@ struct ReservoirGateReport {
 };
 
 // ---------------------------------------------------------------- reservoir
+
+// 1 = this build's reservoir step runs the real arm_neon.h body on this CPU,
+// 0 = the portable vector-extension shim. Compile-time choice (SY_RES_NEON),
+// exposed so Brain reports the kernel it is actually running.
+int reservoirVectorPathNeon();
+
 class alignas(16) Reservoir {
  public:
   void init(int seed);

@@ -56,7 +56,9 @@ class AutoRunTest {
 
     private fun report(
         gates: GateResult,
+        recallBefore: Int = 0,
         recallAfter: Int = 10,
+        recallReload: Int = 10,
         orderSeparated: Int = 10,
         p95: Long = 1500,
     ) = AutoRunReport(
@@ -71,9 +73,9 @@ class AutoRunTest {
         teachSerial = 1,
         wmUsed = 0,
         ltmUsed = 1,
-        recallBefore = 0,
+        recallBefore = recallBefore,
         recallAfter = recallAfter,
-        recallReload = 10,
+        recallReload = recallReload,
         recallUnrelated = 0,
         orderSeparated = orderSeparated,
         orderPairs = 10,
@@ -178,6 +180,118 @@ class AutoRunTest {
         val r = report(GateResult.from(gateArray()), p95 = 900_000)
         assertFalse(r.benchOk)
         assertFalse(r.pass)
+    }
+
+    // ------------------------------------------------ Stage 1 recall accounting
+
+    /**
+     * A stand-in for the native engine: teaching the same text three times creates
+     * serials 1, 2, 3 (it really does — one SNN memory per presentation), and a cue
+     * may come back as any of them.
+     */
+    private class FakeCore(
+        private val trainedAnswer: (taught: List<Int>) -> Int,
+        private val remembersBeforeTeaching: Int = -1,
+    ) : RecallProbe {
+        private val serials = ArrayList<Int>()
+        private var released = 0
+        private var last = -1
+        val taught: List<Int> get() = serials
+
+        override fun teach(text: String): Int {
+            if (!learningOn) return -1
+            val serial = ++released
+            serials += serial
+            last = serial
+            return serial
+        }
+
+        override fun recall(text: String): Int {
+            last = if (serials.isEmpty()) remembersBeforeTeaching else trainedAnswer(serials)
+            return 0
+        }
+
+        override fun lastSerial(): Int = last
+
+        var learningOn = true
+    }
+
+    private val tenCues = Fixtures.cues
+
+    /**
+     * The exact device failure: every cue ties onto slot 0, so recall answered
+     * serial 1 every time. Counting against the 3rd teach's serial 3 gave 0/10 for
+     * a core that was working; counting against the taught set gives 10/10.
+     */
+    @Test
+    fun deviceTieOnTheFirstTaughtSerialIsTenOfTenNotZero() {
+        val core = FakeCore(trainedAnswer = { it.first() })
+        val taught = AutoRunRecall.teachFixture(core, Fixtures.TAUGHT)
+        assertEquals(setOf(1, 2, 3), taught)
+        assertEquals(10, AutoRunRecall.taughtRecalls(core, tenCues, taught))
+
+        // What the first on-device build compared against: only the last teach.
+        val oldRule = tenCues.count {
+            core.recall(it)
+            core.lastSerial() == taught.last()
+        }
+        assertEquals(0, oldRule)
+    }
+
+    /** On the host the same ties break the other way (serial 3): still 10/10. */
+    @Test
+    fun hostTieOnTheThirdTaughtSerialIsTenOfTen() {
+        val core = FakeCore(trainedAnswer = { it.last() })
+        val taught = AutoRunRecall.teachFixture(core, Fixtures.TAUGHT)
+        assertEquals(10, AutoRunRecall.taughtRecalls(core, tenCues, taught))
+    }
+
+    /** A clean engine answers a cue with "nothing stored" (serial -1): 0/10 false. */
+    @Test
+    fun cleanEngineHasNoFalseRecallBeforeTeaching() {
+        val core = FakeCore(trainedAnswer = { it.first() })
+        assertEquals(0, AutoRunRecall.falseRecalls(core, tenCues))
+    }
+
+    /** A dirty engine that still answers from an old memory must not pass. */
+    @Test
+    fun dirtyEngineThatStillRecallsIsCountedAsAFalseRecall() {
+        val core = FakeCore(trainedAnswer = { it.first() }, remembersBeforeTeaching = 4)
+        assertEquals(10, AutoRunRecall.falseRecalls(core, tenCues))
+        val r = report(GateResult.from(gateArray()), recallBefore = 10)
+        assertFalse(r.recallOk)
+        assertFalse(r.pass)
+    }
+
+    /** An unrelated cue that matches a taught memory is a false recall (want ≤1). */
+    @Test
+    fun unrelatedCueThatMatchesIsAFalseRecall() {
+        val core = FakeCore(trainedAnswer = { it.first() })
+        val taught = AutoRunRecall.teachFixture(core, Fixtures.TAUGHT)
+        assertEquals(10, AutoRunRecall.taughtRecalls(core, AutoRunRunner.unrelatedCues, taught))
+    }
+
+    /** STDP OFF: teach refuses, so nothing can be recalled and the run must fail. */
+    @Test
+    fun learningOffFormsNoMemoryAndTheRunFails() {
+        val core = FakeCore(trainedAnswer = { it.first() })
+        core.learningOn = false
+        val taught = AutoRunRecall.teachFixture(core, Fixtures.TAUGHT)
+        assertTrue(taught.isEmpty())
+        assertEquals(0, AutoRunRecall.taughtRecalls(core, tenCues, taught))
+        val r = report(GateResult.from(gateArray()), recallAfter = 0)
+        assertFalse(r.recallOk)
+        assertFalse(r.pass)
+    }
+
+    /** The log states the direction of every recall number, so no one reads it inverted. */
+    @Test
+    fun logLabelsTheDirectionOfEachRecallCount() {
+        val log = formatAutoRunLog(report(GateResult.from(gateArray())))
+        assertTrue(log.contains("recall before    0/10   false recalls, want ≤1"))
+        assertTrue(log.contains("recall after     10/10   any taught memory, want ≥9"))
+        assertTrue(log.contains("recall reload    10/10   after save + reload, want ≥9"))
+        assertTrue(log.contains("teach            ×3 serial #1"))
     }
 
     @Test

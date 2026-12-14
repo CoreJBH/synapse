@@ -94,6 +94,11 @@ data class AutoRunReport(
     val stateFileBytes: Int,
     val reservoir: ReservoirSnapshot,
 ) {
+    /**
+     * `recallBefore` counts the cues the core *falsely* recalled before anything
+     * was taught, so it belongs on the "must stay near zero" side — the same way
+     * the C++ gate scores it.
+     */
     val recallOk: Boolean
         get() = recallBefore <= 1 && recallAfter >= 9 && recallReload >= 9 && recallUnrelated <= 1
 
@@ -121,11 +126,11 @@ fun formatAutoRunLog(r: AutoRunReport): String {
     sb.appendLine("state     ${r.stateFileBytes} B saved engine blob")
     sb.appendLine()
     sb.appendLine("[1] TEACH + RECALL")
-    sb.appendLine("teach            serial #${r.teachSerial} · WM ${r.wmUsed}/${BufferLayout.HDC_WM_SLOTS} · LTM ${r.ltmUsed}/${BufferLayout.HDC_LTM_SLOTS}")
-    sb.appendLine("recall before    ${r.recallBefore}/10")
-    sb.appendLine("recall after     ${r.recallAfter}/10")
-    sb.appendLine("recall reload    ${r.recallReload}/10")
-    sb.appendLine("recall unrelated ${r.recallUnrelated}/10")
+    sb.appendLine("teach            ×${AutoRunRecall.TEACH_REPEATS} serial #${r.teachSerial} · WM ${r.wmUsed}/${BufferLayout.HDC_WM_SLOTS} · LTM ${r.ltmUsed}/${BufferLayout.HDC_LTM_SLOTS}")
+    sb.appendLine("recall before    ${r.recallBefore}/10   false recalls, want ≤1")
+    sb.appendLine("recall after     ${r.recallAfter}/10   any taught memory, want ≥9")
+    sb.appendLine("recall reload    ${r.recallReload}/10   after save + reload, want ≥9")
+    sb.appendLine("recall unrelated ${r.recallUnrelated}/10   want ≤1")
     sb.appendLine("verdict          ${yes(r.recallOk)}")
     sb.appendLine()
     sb.appendLine("[2] STAGE 2 ORDER SEPARATION")
@@ -175,6 +180,73 @@ data class AutoRunMeta(
 )
 
 /**
+ * The three engine calls the recall stage needs, as an interface so the
+ * counting policy below can be proven on the JVM. [SynapseCore] implements it;
+ * the unit test drives a fake.
+ */
+interface RecallProbe {
+    fun teach(text: String): Int
+    fun recall(text: String): Int
+    fun lastSerial(): Int
+}
+
+/**
+ * How Auto Run counts recalls — the one place the "before / after / reload"
+ * numbers come from.
+ *
+ * Two rules matter, and both were wrong in the first on-device run
+ * (`before 10/10, after 0/10, reload 0/10`):
+ *
+ *  1. BEFORE teaching, a *hit is a false recall*: the core answered a cue with a
+ *     memory it never formed. Counting the misses instead printed 10/10 and then
+ *     failed the `recallBefore <= 1` verdict of a perfectly clean engine.
+ *  2. AFTER teaching, the fixture is presented [TEACH_REPEATS] times because the
+ *     3rd presentation is what promotes the HDC working-memory slot into
+ *     long-term memory. The SNN side keeps one memory per presentation (serials
+ *     1, 2, 3 for slots 0, 1, 2), and a cue can match ANY of them: the engine
+ *     breaks a tie on the lowest slot index, so the phone answered every cue with
+ *     serial 1 while Auto Run compared it against the 3rd teach's serial 3 and
+ *     reported 0/10. A hit is therefore "the core matched a memory this fixture
+ *     created", i.e. any serial in [teachFixture]'s result.
+ */
+object AutoRunRecall {
+
+    /** 3rd presentation of the same text promotes WM -> LTM (kHdcConsolidateHits). */
+    const val TEACH_REPEATS = 3
+
+    /** Present [text] [times] times and return every serial that created a memory. */
+    fun teachFixture(probe: RecallProbe, text: String, times: Int = TEACH_REPEATS): Set<Int> {
+        val taught = LinkedHashSet<Int>(times)
+        repeat(times) {
+            val serial = probe.teach(text)
+            if (serial > 0) taught += serial
+        }
+        return taught
+    }
+
+    /** Cues the core claimed to remember before anything was taught (want 0). */
+    fun falseRecalls(probe: RecallProbe, cues: List<String>): Int {
+        var hits = 0
+        for (cue in cues) {
+            probe.recall(cue)
+            if (probe.lastSerial() >= 0) hits++
+        }
+        return hits
+    }
+
+    /** Cues that recalled one of the memories [teachFixture] created (want 10). */
+    fun taughtRecalls(probe: RecallProbe, cues: List<String>, taught: Set<Int>): Int {
+        if (taught.isEmpty()) return 0
+        var hits = 0
+        for (cue in cues) {
+            probe.recall(cue)
+            if (probe.lastSerial() in taught) hits++
+        }
+        return hits
+    }
+}
+
+/**
  * The one-touch run: teach → recall → native gates → order separation → bench,
  * then leaves the engine exactly as it found it.
  *
@@ -209,17 +281,25 @@ class AutoRunRunner(
         val savedBlob = worker.withCore { core -> core.snapshotState() }
         try {
             val r = worker.withCore { core ->
+                // Start from a clean engine (a dirty, previously-taught state must
+                // never leak a serial into the "before" count).
                 core.resetTransient(core.seed())
-                val b = countRecalls(core, cues, expected = null)
-                val serial = core.teach(fixture)
-                core.teach(fixture)
-                core.teach(fixture)   // 3rd teach promotes WM -> LTM
-                val a = countRecalls(core, cues, expected = serial)
-                val u = countRecalls(core, cues = unrelatedCues, expected = serial)
+                val b = AutoRunRecall.falseRecalls(core, cues)
+                val taught = AutoRunRecall.teachFixture(core, fixture)
+                val a = AutoRunRecall.taughtRecalls(core, cues, taught)
+                val u = AutoRunRecall.taughtRecalls(core, unrelatedCues, taught)
+                // Reload: the same questions after save -> fresh engine -> load.
                 val blob = core.snapshotState()
                 core.resetTransient(core.seed())
-                val rl = if (blob != null && core.restoreState(blob)) countRecalls(core, cues, expected = serial) else 0
-                intArrayOf(serial, b, a, u, rl, core.hdcWmUsed(), core.hdcLtmUsed())
+                val rl = if (blob != null && core.restoreState(blob)) {
+                    AutoRunRecall.taughtRecalls(core, cues, taught)
+                } else {
+                    0
+                }
+                intArrayOf(
+                    taught.lastOrNull() ?: -1, b, a, u, rl,
+                    core.hdcWmUsed(), core.hdcLtmUsed(), taught.size,
+                )
             }
             teachSerial = r[0]
             before = r[1]
@@ -228,11 +308,27 @@ class AutoRunRunner(
             reload = r[4]
             wm = r[5]
             ltm = r[6]
-            emit(1, "teach", AutoRunStep.State.DONE, "serial #$teachSerial · WM $wm · LTM $ltm")
+            val taughtCount = r[7]
+            val detail = if (taughtCount == AutoRunRecall.TEACH_REPEATS) {
+                "serial #$teachSerial · WM $wm · LTM $ltm"
+            } else {
+                "no memory formed ($taughtCount/${AutoRunRecall.TEACH_REPEATS}) · STDP off?"
+            }
+            emit(
+                1, "teach",
+                if (taughtCount == AutoRunRecall.TEACH_REPEATS) AutoRunStep.State.DONE
+                else AutoRunStep.State.FAILED,
+                detail,
+            )
         } catch (t: Throwable) {
             emit(1, "teach", AutoRunStep.State.FAILED, t.message ?: t.javaClass.simpleName)
         }
-        emit(2, "recall", AutoRunStep.State.DONE, "before $before/$cueCount · after $after/$cueCount · reload $reload/$cueCount · unrelated $unrelated/$cueCount")
+        emit(
+            2, "recall",
+            if (before <= 1 && after >= 9 && reload >= 9) AutoRunStep.State.DONE
+            else AutoRunStep.State.FAILED,
+            "before $before/$cueCount · after $after/$cueCount · reload $reload/$cueCount · unrelated $unrelated/$cueCount",
+        )
 
         // ---------------------------------------------------------- [3] gates
         emit(3, "native QA gates", AutoRunStep.State.RUNNING)
@@ -328,20 +424,6 @@ class AutoRunRunner(
             stateFileBytes = meta.stateFileBytes(),
             reservoir = reservoir,
         )
-    }
-
-    private fun countRecalls(core: SynapseCore, cues: List<String>, expected: Int?): Int {
-        var hits = 0
-        for (c in cues) {
-            core.recall(c)
-            val serial = core.lastSerial()
-            if (expected == null) {
-                if (serial < 0) hits++
-            } else if (serial == expected) {
-                hits++
-            }
-        }
-        return hits
     }
 
     private fun isThrottled(a: ThermalSample, b: ThermalSample): Boolean =

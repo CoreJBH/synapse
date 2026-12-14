@@ -1,4 +1,4 @@
-# HANDOFF — Synapse MVP + Stage 1 + Stage 2 + two-phone sync (C++17 SNN · LifeHD 2-tier HDC · LSM reservoir · Raw Brain · Chat · Auto Run · Background learning · SYNSYNC1 · approved splash)
+# HANDOFF — Synapse MVP + Stage 1 + Stage 2 + two-phone sync (C++17 SNN · LifeHD 2-tier HDC · LSM reservoir · Chat + Lab (2 destinations, 4 cards) · Auto Run · Background learning · SYNSYNC1 · approved splash)
 
 For Kaya and Iris. Everything below is in `CoreJBH/synapse@main`.
 No release was published and `CoreJBH.github.io` was not touched.
@@ -14,16 +14,16 @@ No release was published and `CoreJBH.github.io` was not touched.
 | **Stage 2 LSM reservoir** (1024 LIF, 819 E / 205 I, CSR k = 16, order readout) | `app/src/main/cpp/reservoir.h`, `reservoir.cpp` | done, gate-tested |
 | JNI surface | `app/src/main/cpp/jni_bridge.cpp` | done |
 | NDK build | `app/src/main/cpp/CMakeLists.txt` | done (arm64-v8a, armeabi-v7a, x86, x86_64) |
-| Standalone Kaya QA gate tests | `native-tests/snn_qa_gate_test.cpp`, `native-tests/hdc_memory_gate_test.cpp`, `native-tests/reservoir_gate_test.cpp`, `tools/run_cpp_tests.sh` | **all three pass, exit 0** |
-| One-touch Auto Run (teach → recall → gates → bench → log) | `core/AutoRun.kt`, `ui/AutoRunPanel.kt`, Lab + Bench + drawer | done |
+| Standalone Kaya QA gate tests | `native-tests/snn_qa_gate_test.cpp`, `native-tests/hdc_memory_gate_test.cpp`, `native-tests/reservoir_gate_test.cpp`, `native-tests/autorun_gate_test.cpp`, `tools/run_cpp_tests.sh` | **all four pass, exit 0** |
+| One-touch Auto Run (teach → recall → gates → bench → log) | `core/AutoRun.kt`, `ui/AutoRunPanel.kt`, **Lab card ①** | done, recall accounting gate-tested |
 | **Two-phone state sync** (`SYNSYNC1` envelope, preview, atomic apply + rollback, SAF export/import) | `core/StateSync.kt`, `core/AndroidSync.kt`, `ui/SyncSection.kt` | done, 18 JVM tests (§2d) |
 | **Approved splash** (12+ system splash + Compose wordmark frame) | `res/drawable-nodpi/synapse_splash.png`, `drawable/splash_window.xml`, `values-v31/themes.xml`, `ui/Splash.kt` | done (§2e) |
 | Background auto-learning + thermal/battery guard | `bg/BgLearningService.kt`, `core/ThermalGuard.kt`, `SynapseApplication.kt` | done, guard unit-tested |
 | Single core worker (all native calls serialized) |  `core/AutoRun.kt` (`CoreWorker`) | done |
-| App | `app/src/main/java/com/corejbh/synapse/**` | Chat / Brain / Lab / Bench |
+| App | `app/src/main/java/com/corejbh/synapse/**` | **Chat / Lab only** (v0.4.2: Lab holds 4 cards — Auto Run · Brain state · Bench & gates · Sync) |
 | Strings | `res/values`, `res/values-ko`, `res/values-ja` | en / ko / ja, system locale |
 | Icon | `res/drawable/ic_launcher_foreground.xml` + background, `mipmap-anydpi-v26/` | black + `#00E5FF` chip + neuron tail |
-| CI | `.github/workflows/build.yml` | C++ gates (both binaries) + `testDebugUnitTest assembleDebug` + APK artifact |
+| CI | `.github/workflows/build.yml` | C++ gates (four binaries) + `testDebugUnitTest assembleDebug` + APK artifact |
 
 The core is **offline and LLM-free by construction**: the app holds no network
 permission, the badge is `SNN/HDC v0.2 · LifeHD 2-tier · No LLM`, and every
@@ -505,6 +505,7 @@ One global engine for the process; `SynapseCore` wraps it.
 | `nativeSerialize(): ByteArray?` / `nativeDeserialize(bytes)` | weights + memories + RNG state + **HDC 2-tier store**, magic `SYN1` v2 with checksum |
 | `nativeStateHash(): Long` | FNV-1a over `V_mem`, `theta`, `w`, `act`, counters, memory prototypes, **HDC state** |
 | `nativeHdcMatchLabel(): String` | label of the WM/LTM slot the last remember/query matched |
+| `nativeVectorPathNeon(): Int` | 1 = this build's reservoir step runs the real `arm_neon.h` body (Brain card shows it as the kernel) |
 | `nativeRunGate(): IntArray` | the whole QA suite (**57 ints**: Stage 0/1 = 36, Stage 2 = 21; see `GateResult.from`) |
 | `nativeDebugOverflow(events)` | test-only; pushes past the 1024-event queue |
 
@@ -645,16 +646,18 @@ experiment is visible on the phone.
 | 4 | Spectral radius & E/I | `res_gate [4]` | rho **900,436 ppm**, verify start **900,421 ppm** (both inside 0.88–0.92); E/I **1034/256 = 4.04**; Dale's law holds on all 16,384 synapses |
 | 5 | Buffer isolation & Brain 1:1 | `res_gate [5]`, `snn_gate [4]`, `BufferLayoutTest` | Stage 2 writes only 38352..38400; all 12 int32 equal the runtime accessors; Stage 1 block 38304..38352 unchanged field by field; Stage 0 telemetry at 38272 untouched; seqlock even after the write |
 
-`./tools/run_cpp_tests.sh -v` at handoff: **`snn_gate` + `hdc_gate` + `res_gate`,
-all PASS, exit 0** — 210 `[PASS]` lines, 0 `[FAIL]` (Stage 0/1 numbers unchanged
-from §5 below; the reservoir adds 10,000 steps × 3 runs of its own).
+`./tools/run_cpp_tests.sh -v` at handoff: **`snn_gate` + `hdc_gate` + `res_gate` +
+`autorun_gate`, all PASS, exit 0** — 231 `[PASS]` lines, 0 `[FAIL]` (Stage 0/1
+numbers unchanged from §5 below; the reservoir adds 10,000 steps × 3 runs of its
+own, `autorun_gate` adds §5a).
 
 ### One-touch Auto Run (UI)
 
-One button in **Lab** (top), **Bench** (top) and the **drawer** runs:
+One button in **Lab card ①** (the only place it lives since v0.4.2 — the old
+Bench copy and the drawer shortcut are gone) runs:
 
-1. teach ×3 (so WM → LTM consolidates) + recall before / after / after reload /
-   unrelated,
+1. reset to a clean engine (§5a), teach ×3 (so WM → LTM consolidates) + recall
+   before / after / after reload / unrelated,
 2. native QA gates, Stage 0 + Stage 1 + Stage 2 (`runGate()`),
 3. Stage 2 order separation readout,
 4. bench: 100 × `step(100)` for p50/p95, heap, thermal start/end + throttling,
@@ -668,6 +671,63 @@ one-tap **Copy** button. The log header carries `appId versionName (code
 versionCode)`, device/sdk, start time, duration, **seed**, saved-state bytes, and
 then every step's numbers. `AutoRunTest` covers the formatting, the verdict
 rules and the 57-field `GateResult` mapping.
+
+### 5a. Auto Run recall accounting — what the first on-device run got wrong
+
+JBH's phone reported `recall before 10/10, after 0/10, reload 0/10` (FAIL) on an
+engine that was healthy (Stage 2 10/10, bench p95 959 µs, 17 MB). Two separate
+mistakes, both in the **counting**, not in the core:
+
+1. **"before" counted the misses.** The first build counted a hit when
+   `lastRecallSerial < 0` (correctly found nothing), so a clean engine printed
+   `10/10` and then failed the `recallBefore <= 1` verdict. It now counts what
+   the C++ gate counts — a hit is a **false** recall (`serial >= 0`) — so the
+   number is `0/10` and the direction is printed next to it in `auto_run.log`.
+2. **"after" compared against one arbitrary serial.** The fixture is taught three
+   times because the *3rd* presentation is what promotes the HDC working-memory
+   slot into LTM (`kHdcConsolidateHits = 3`). The SNN side keeps **one memory per
+   presentation** — serials 1, 2, 3 in slots 0, 1, 2 — and a cue can match any of
+   them: `Engine::recall` breaks a tie on the lowest slot index. The phone
+   therefore answered every cue with serial 1 while Auto Run compared it with the
+   3rd teach's serial 3 → `0/10`; the host answers serial 3 for 7 of 10 cues →
+   `7/10`, still a FAIL. A hit is now "the core matched a memory **this fixture**
+   created" (`AutoRunRecall.teachFixture` returns the taught set, and
+   `taughtRecalls` counts membership), which is the honest question.
+
+Both rules live in one testable place: `AutoRunRecall` in `core/AutoRun.kt`,
+driven through the `RecallProbe` interface so the JVM test can reproduce the
+device tie with a fake (`AutoRunTest.deviceTieOnTheFirstTaughtSerialIsTenOfTenNotZero`),
+and through the real engine in `native-tests/autorun_gate_test.cpp`:
+
+| gate | clean engine | dirty engine (taught before, 500 steps) |
+| --- | --- | --- |
+| false recalls before teaching | 0/10 | 0/10 **after the Auto Run reset** (7/10 without it — the reset is what makes "before" mean anything) |
+| three teaches | serials 1, 2, 3 · HDC WM 0 / LTM 1 | same |
+| recall after teaching (any taught memory) | 10/10 | 10/10 |
+| recall after save → reset → load | 10/10 | — |
+| unrelated cue recalls a taught memory | 0/10 | — |
+| STDP OFF | teach refuses → 0/10 | — |
+
+### 5b. Two destinations, four Lab cards (v0.4.2)
+
+JBH's decision: **only `Chat` and `Lab`**. `Screen` has exactly two values, the
+bottom bar has exactly two entries, and the drawer is conversation history only
+(no Brain / Bench / Auto Run items, no separate developer menu).
+
+`Lab` is one scroll of four numbered cards (`ui/LabScreen.kt`):
+
+| # | Card | Contents |
+| --- | --- | --- |
+| 01 | Auto Run & background learning | the one-touch button, live thermal/battery badge, per-step progress, `RESULT:`, Copy + log path, the background-learning toggle |
+| 02 | Brain state | live WM/LTM, memories, reservoir (neurons · synapses · arena, rate, rho, E/I, order class · score, steps · µs), `logicalStep`, the kernel this build runs (`NEON body` / `scalar shim`); **"show raw registers"** expands the HDC raw block, the telemetry strip, the oscilloscope, the neuron-tap heatmap, the spike stream, the dW table, the 64×64 weight grid and Run / Pause / +1 dt / Reset |
+| 03 | Bench & gates | latency (p50/p95), heap, thermal/battery/throttled, state hash ×3, integrity counters, overflow test, Save log, then the full Kaya gate suite (Stage 0 / Stage 1 / Stage 2 rows, PASS/FAIL) plus the 1-memory manual tests and the saved-state size |
+| 04 | Two-phone sync | `SYNSYNC1` export / import with the conflict preview |
+
+No control appears twice: the Auto Run panel exists only in 01, reservoir
+telemetry only in 02, and the old Bench tab's Auto Run copy and reservoir rows
+are gone. `en` / `ko` / `ja` strings were rewritten together (15 new keys, 8
+unused navigation/bench keys removed) and all three files carry the same 200
+keys.
 
 ### Background auto-learning + thermal/battery guard
 

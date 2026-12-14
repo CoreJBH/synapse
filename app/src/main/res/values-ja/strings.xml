@@ -51,10 +51,6 @@
     <string name="brain_step">+1 dt</string>
     <string name="brain_reset">リセット（シード）</string>
 
-    <string name="drawer_chat">Chat</string>
-    <string name="drawer_brain">Brain</string>
-    <string name="drawer_lab">Lab</string>
-    <string name="drawer_bench">Bench</string>
     <string name="drawer_history">会話履歴</string>
     <string name="drawer_empty_history">まだ会話がありません。</string>
     <string name="drawer_footer">オフライン · int8 HDC · int16 LIF/STDP</string>
@@ -94,14 +90,11 @@
     <string name="lab_hdc_dot">NEON / スカラー int32 内積</string>
     <string name="lab_hdc_arena">固定アリーナ: スロット = カウンタ</string>
     <string name="lab_hdc_corrupt">破損状態を拒否</string>
-    <string name="lab_hdc_ram">HDC RAM</string>
     <string name="lab_state">状態</string>
     <string name="lab_state_file">保存状態ファイル</string>
     <string name="lab_memories">記憶スロット</string>
     <string name="lab_gate_done">ゲート実行完了</string>
 
-    <string name="bench_title">Bench</string>
-    <string name="bench_subtitle">シミュレーション値ではなく、この端末で測った値です。</string>
     <string name="bench_run">レイテンシ測定</string>
     <string name="bench_save">ログ保存</string>
     <string name="bench_latency">レイテンシ（実時間）</string>
@@ -116,8 +109,6 @@
     <string name="bench_device">実機測定は未実施</string>
     <string name="bench_device_note">ターンあたり p95 ≤ 500 ms、ピーク RAM ≤ 256 MB、10分クラッシュ・発熱・バッテリー: 未測定です。</string>
     <string name="bench_log_saved">ログ保存: %1$s</string>
-    <string name="drawer_auto_run">自動実行</string>
-    <string name="auto_run_title">ワンタッチ自動実行</string>
     <string name="auto_run_subtitle">学習 → 想起 → ゲート → ベンチ → ログを一度に。</string>
     <string name="auto_run_start">自動実行を開始</string>
     <string name="auto_run_running">実行中…</string>
@@ -125,7 +116,6 @@
     <string name="auto_run_copied">コピーしました</string>
     <string name="auto_run_saved">ログ保存: %1$s</string>
     <string name="auto_run_idle">まだ実行していません。</string>
-    <string name="auto_run_finished">自動実行が完了しました</string>
     <string name="bg_title">バックグラウンド自動学習</string>
     <string name="bg_toggle_on">オン</string>
     <string name="bg_toggle_off">オフ</string>
@@ -137,7 +127,6 @@
     <string name="bg_pause">一時停止</string>
     <string name="bg_resume">再開</string>
     <string name="bg_paused_by_user">ユーザーが一時停止</string>
-    <string name="bg_log_path">ログ %1$s</string>
     <string name="brain_res_title">LSM リザバー · Stage 2（生値）</string>
     <string name="brain_res_neurons">ニューロン</string>
     <string name="brain_res_active">直前ステップ発火</string>
@@ -201,4 +190,21 @@
     <string name="sync_apply_failed">読み込み失敗 (%1$s)。%2$s</string>
     <string name="sync_rolled_back">以前の状態に戻しました。</string>
     <string name="sync_rollback_failed">ロールバックが完了していません — 保存された状態を確認してください。</string>
+
+    <!-- Two-destination navigation and the four Lab cards -->
+    <string name="tab_chat">Chat</string>
+    <string name="tab_lab">Lab</string>
+    <string name="lab_card_auto_run">ワンタッチ自動実行・バックグラウンド学習</string>
+    <string name="lab_card_brain">ブレイン状態</string>
+    <string name="lab_card_brain_sub">階層・リザバー・このビルドのカーネル。生レジスタは展開して確認します。</string>
+    <string name="lab_card_bench">ベンチ＆ゲート</string>
+    <string name="lab_card_bench_sub">この端末で実測した値。C++ ゲートもこのブロックで実行します。</string>
+    <string name="auto_run_env">熱 %1$s · バッテリー %2$s · %3$d%%</string>
+    <string name="lab_kernel">リザバーカーネル</string>
+    <string name="lab_kernel_neon">NEON 本体</string>
+    <string name="lab_kernel_scalar">スカラーシム</string>
+    <string name="lab_logical_step">論理ステップ</string>
+    <string name="lab_brain_expand">生レジスタを展開</string>
+    <string name="lab_brain_collapse">生レジスタを閉じる</string>
+    <string name="brain_registers">生レジスタ</string>
 </resources>
