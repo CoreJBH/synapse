@@ -17,7 +17,7 @@ No release was published and `CoreJBH.github.io` was not touched.
 | Standalone Kaya QA gate tests | `native-tests/snn_qa_gate_test.cpp`, `native-tests/hdc_memory_gate_test.cpp`, `native-tests/reservoir_gate_test.cpp`, `tools/run_cpp_tests.sh` | **all three pass, exit 0** |
 | One-touch Auto Run (teach → recall → gates → bench → log) | `core/AutoRun.kt`, `ui/AutoRunPanel.kt`, Lab + Bench + drawer | done |
 | Background auto-learning + thermal/battery guard | `bg/BgLearningService.kt`, `core/ThermalGuard.kt`, `SynapseApplication.kt` | done, guard unit-tested |
-| Single core worker (all native calls serialized) | `core/CoreWorker.kt` | done |
+| Single core worker (all native calls serialized) |  `core/AutoRun.kt` (`CoreWorker`) | done |
 | App | `app/src/main/java/com/corejbh/synapse/**` | Chat / Brain / Lab / Bench |
 | Strings | `res/values`, `res/values-ko`, `res/values-ja` | en / ko / ja, system locale |
 | Icon | `res/drawable/ic_launcher_foreground.xml` + background, `mipmap-anydpi-v26/` | black + `#00E5FF` chip + neuron tail |
