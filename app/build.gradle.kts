@@ -21,8 +21,8 @@ android {
         applicationId = "com.corejbh.synapse"
         minSdk = 26
         targetSdk = 36
-        versionCode = 4
-        versionName = "0.4.0-sync"
+        versionCode = 5
+        versionName = "0.4.1-sync"
 
         externalNativeBuild {
             cmake {
@@ -39,9 +39,24 @@ android {
         }
     }
 
+    // One fixed debug key for every build, local or CI.
+    // app/debug.keystore is a throwaway non-production key committed on purpose, so
+    // a new APK always installs over an older one (no INSTALL_FAILED_UPDATE_INCOMPATIBLE)
+    // instead of each machine/runner inventing its own ephemeral ~/.android/debug.keystore.
+    // SHA-256: 5C:37:85:17:C8:FC:BE:32:88:09:E0:66:F0:EC:75:DF:EA:A7:CF:68:33:72:EC:29:9C:5B:15:C2:3C:E8:44:9C
+    signingConfigs {
+        getByName("debug") {
+            storeFile = file("debug.keystore")
+            storePassword = "android"
+            keyAlias = "androiddebugkey"
+            keyPassword = "android"
+        }
+    }
+
     buildTypes {
-        debug {
+        getByName("debug") {
             isMinifyEnabled = false
+            signingConfig = signingConfigs.getByName("debug")
         }
     }
 

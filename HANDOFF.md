@@ -29,6 +29,33 @@ The core is **offline and LLM-free by construction**: the app holds no network
 permission, the badge is `SNN/HDC v0.2 · LifeHD 2-tier · No LLM`, and every
 score shown is a number the C++ core computed on the device.
 
+### Debug signing — one fixed key (v0.4.1-sync and later)
+
+`app/debug.keystore` is committed on purpose. It is a throwaway **debug-only**
+key, not a production key: `assembleRelease` still throws, and nothing signed
+with it may be published.
+
+| Field | Value |
+| --- | --- |
+| File | `app/debug.keystore` (PKCS12, 2048-bit RSA, valid 10,000 days) |
+| Alias / store + key password | `androiddebugkey` / `android` |
+| Subject | `CN=Synapse Debug, O=CoreJBH, C=KR` |
+| **SHA-256 cert fingerprint** | `5C:37:85:17:C8:FC:BE:32:88:09:E0:66:F0:EC:75:DF:EA:A7:CF:68:33:72:EC:29:9C:5B:15:C2:3C:E8:44:9C` |
+| SHA-1 cert fingerprint | `72:D9:70:D4:38:14:AF:07:65:AB:BA:91:57:D3:DA:F0:28:C3:4C:D9` |
+
+`app/build.gradle.kts` binds `signingConfigs.getByName("debug")` to that file, so a
+CI runner and a local machine produce the **same** debug signature — a new APK
+installs over an older one (`adb install -r`) instead of failing with
+`INSTALL_FAILED_UPDATE_INCOMPATIBLE`. No repository secret is needed.
+
+Print the signature of any APK (`keytool -printcert -jarfile` reports "Not a
+signed jar file" because minSdk 26 means v2-only signing):
+
+    apksigner verify --print-certs app/build/outputs/apk/debug/app-debug.apk
+
+If the key must be rotated, every installed debug build has to be uninstalled
+once first — the signature change is exactly the failure this file prevents.
+
 ---
 
 ## 2. Snapshot buffer — exact binary layout
