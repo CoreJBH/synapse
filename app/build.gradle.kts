@@ -21,8 +21,8 @@ android {
         applicationId = "com.corejbh.synapse"
         minSdk = 26
         targetSdk = 36
-        versionCode = 7
-        versionName = "0.4.3-sync"
+        versionCode = 8
+        versionName = "0.4.5"
 
         externalNativeBuild {
             cmake {

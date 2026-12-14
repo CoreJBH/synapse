@@ -18,7 +18,7 @@ No release was published and `CoreJBH.github.io` was not touched.
 | One-touch Auto Run (teach → recall → gates → bench → log) | `core/AutoRun.kt`, `ui/AutoRunPanel.kt`, **Lab card ①** | done, recall accounting gate-tested |
 | **Two-phone state sync** (`SYNSYNC1` envelope, preview, atomic apply + rollback, SAF export/import) | `core/StateSync.kt`, `core/AndroidSync.kt`, `ui/SyncSection.kt` | done, 18 JVM tests (§2d) |
 | **Approved splash** (12+ system splash + Compose wordmark frame) | `res/drawable-nodpi/synapse_splash.png`, `drawable/splash_window.xml`, `values-v31/themes.xml`, `ui/Splash.kt` | done (§2e) |
-| Background auto-learning + thermal/battery guard | `bg/BgLearningService.kt`, `core/ThermalGuard.kt`, `SynapseApplication.kt` | done, guard unit-tested |
+| Background auto-learning + thermal/battery guard | `bg/BgLearningService.kt`, `bg/BgLearningSwitch.kt`, `core/BgLearningController.kt`, `core/ThermalGuard.kt`, `SynapseApplication.kt` | done, guard + pause contract unit-tested |
 | Single core worker (all native calls serialized) |  `core/AutoRun.kt` (`CoreWorker`) | done |
 | App | `app/src/main/java/com/corejbh/synapse/**` | **Chat / Lab only** (v0.4.2: Lab holds 4 cards — Auto Run · Brain state · Bench & gates · Sync) |
 | Strings | `res/values`, `res/values-ko`, `res/values-ja` | en / ko / ja, system locale |
@@ -743,9 +743,21 @@ so it can never step the core beside Chat, Brain, Lab or Auto Run.
 | PAUSE | thermal SEVERE+ **or** ≥ 41 °C **or** battery < 20 % | checkpoint (`save()`, atomic temp+fsync+rename) and poll every 5 s |
 
 The notification is one line — **Idle / Learning / Cooldown** with the reason —
-and carries a **Pause/Resume** action. Resuming is automatic as soon as the
-phone cools down or the battery recovers; `GuardStateMachine` records
-`pauseReason`, `pausedAtMs`, `resumedAtMs` and the transition count.
+and carries one **Pause** action. The two pauses are deliberately different, and
+`core/BgLearningController.kt` owns that decision (`BgLearningControllerTest`):
+
+| Pause | Who | Card | Loop | Return |
+| --- | --- | --- | --- | --- |
+| **user** | card Pause button, or the Lab toggle off | **removed** — `stopForeground(STOP_FOREGROUND_REMOVE)` + `NotificationManager.cancel()` | cancelled, `stopSelf()` after an atomic checkpoint | only a fresh switch-on (`ACTION_START`) |
+| **guard** | thermal SEVERE+ / ≥ 41 °C / battery < 20 % | stays, says Cooldown + reason | polls every 5 s | automatic once the phone cools down or charges |
+
+The user's switch is persisted (`bg/BgLearningSwitch.kt`, key
+`bg_learning_enabled` in the app's `synapse` prefs), so the Lab toggle and the
+card's Pause button are the same switch, the card still reads off after a
+restart, and a sticky service restart can tell "the user paused me" (stay dead,
+no card) from "the system killed me while the switch was on" (start again).
+`GuardStateMachine` records `pauseReason`, `pausedAtMs`, `resumedAtMs` and the
+transition count; a user pause also writes one `event=pause reason=user` line.
 
 `filesDir/bg_learn.log` gets one greppable record per cycle and per transition:
 

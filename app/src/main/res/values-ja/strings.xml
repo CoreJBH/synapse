@@ -124,9 +124,8 @@
     <string name="bg_channel_desc">温度・バッテリーガードが許す間、静かに学習します。</string>
     <string name="bg_notification_title">Synapse · %1$s</string>
     <string name="bg_starting">開始中</string>
+    <string name="bg_start_failed">バックグラウンド学習を開始できませんでした</string>
     <string name="bg_pause">一時停止</string>
-    <string name="bg_resume">再開</string>
-    <string name="bg_paused_by_user">ユーザーが一時停止</string>
     <string name="brain_res_title">LSM リザバー · Stage 2（生値）</string>
     <string name="brain_res_neurons">ニューロン</string>
     <string name="brain_res_active">直前ステップ発火</string>

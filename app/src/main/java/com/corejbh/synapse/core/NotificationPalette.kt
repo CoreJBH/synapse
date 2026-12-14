@@ -19,7 +19,7 @@ object NotificationPalette {
     /** Learning (and the throttled duty cycle): deep cyan-teal, hue 193°. */
     const val COLOR_ACTIVE = 0xFF0E7490.toInt()
 
-    /** Idle start, cooldown, thermal guard pause, paused by the user: dark cyan-slate. */
+    /** Idle start, cooldown, thermal guard pause: dark cyan-slate. */
     const val COLOR_IDLE = 0xFF083344.toInt()
 
     /** The three words the service puts in the card title. */
@@ -29,9 +29,9 @@ object NotificationPalette {
 
     /**
      * The card colour for the state word that goes in the title. Only an actual
-     * learning cycle lights the card up; anything else (idle, cooling down,
-     * paused by the guard or by the user) stays dark, so the shade reads
-     * "working" or "resting" without opening the app.
+     * learning cycle lights the card up; anything else (idle, cooling down from
+     * the guard) stays dark, so the shade reads "working" or "resting" without
+     * opening the app. A pause by the user has no colour at all: the card is gone.
      */
     fun colorFor(state: String): Int = when (state) {
         STATE_LEARNING -> COLOR_ACTIVE

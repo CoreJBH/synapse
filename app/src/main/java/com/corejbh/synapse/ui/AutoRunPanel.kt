@@ -5,6 +5,7 @@ import android.app.Activity
 import android.content.Context
 import android.content.pm.PackageManager
 import android.os.Build
+import android.widget.Toast
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -21,6 +22,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -38,6 +41,7 @@ import androidx.core.content.ContextCompat
 import androidx.core.content.ContextCompat.startForegroundService
 import com.corejbh.synapse.R
 import com.corejbh.synapse.bg.BgLearningService
+import com.corejbh.synapse.bg.BgLearningSwitch
 import com.corejbh.synapse.core.AutoRunReport
 import com.corejbh.synapse.core.AutoRunStep
 
@@ -49,7 +53,6 @@ class AutoRunUi {
     var logPath by mutableStateOf("")
     var copied by mutableStateOf(false)
     var report by mutableStateOf<AutoRunReport?>(null)
-    var bgLearningOn by mutableStateOf(false)
 }
 
 @Composable
@@ -176,11 +179,15 @@ fun AutoRunPanel(ui: AutoRunUi, onRun: () -> Unit, environment: String) {
     }
 
     Spacer(Modifier.height(10.dp))
-    BackgroundLearningRow(ui = ui, context = context)
+    BackgroundLearningRow(context = context)
 }
 
 @Composable
-private fun BackgroundLearningRow(ui: AutoRunUi, context: Context) {
+private fun BackgroundLearningRow(context: Context) {
+    // One switch, shared with the service: the card's Pause button writes it too,
+    // and Lab re-reads it whenever the card comes up.
+    val on by BgLearningSwitch.enabled.collectAsState()
+    LaunchedEffect(context) { BgLearningSwitch.refresh(context) }
     Row(Modifier.fillMaxWidth().padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
         Column(Modifier.weight(1f)) {
             Text(
@@ -192,7 +199,7 @@ private fun BackgroundLearningRow(ui: AutoRunUi, context: Context) {
             Text(
                 stringResource(
                     R.string.bg_status,
-                    if (ui.bgLearningOn) stringResource(R.string.bg_toggle_on) else stringResource(R.string.bg_toggle_off),
+                    if (on) stringResource(R.string.bg_toggle_on) else stringResource(R.string.bg_toggle_off),
                     "NORMAL 100/200 ms · THROTTLE 20/800 ms · PAUSE ≤ 41 °C",
                 ),
                 color = SynapseMuted,
@@ -200,16 +207,19 @@ private fun BackgroundLearningRow(ui: AutoRunUi, context: Context) {
             )
         }
         Switch(
-            checked = ui.bgLearningOn,
-            onCheckedChange = { on ->
-                ui.bgLearningOn = on
-                setBackgroundLearning(context, on)
-            },
+            checked = on,
+            onCheckedChange = { next -> setBackgroundLearning(context, next) },
         )
     }
 }
 
-/** Start/stop the foreground service, asking for the notification permission first. */
+/**
+ * Flip the one background-learning switch and start / stop the service with it.
+ *
+ * Off is a real stop: the service removes its card, checkpoints and shuts down,
+ * and the switch is persisted so neither a guard auto-resume nor a sticky
+ * restart brings it back. On starts the foreground service again.
+ */
 fun setBackgroundLearning(context: Context, on: Boolean) {
     if (on && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
         val granted = ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) ==
@@ -220,14 +230,18 @@ fun setBackgroundLearning(context: Context, on: Boolean) {
             }
         }
     }
-    val intent = if (on) {
-        BgLearningService.intent(context, BgLearningService.ACTION_START)
-    } else {
-        BgLearningService.intent(context, BgLearningService.ACTION_STOP)
+    if (!on) {
+        BgLearningSwitch.setEnabled(context, false)
+        runCatching { context.startService(BgLearningService.intent(context, BgLearningService.ACTION_STOP)) }
+        return
     }
-    if (on) {
-        startForegroundService(context, intent)
-    } else {
-        context.startService(intent)
+    BgLearningSwitch.setEnabled(context, true)
+    val started = runCatching {
+        startForegroundService(context, BgLearningService.intent(context, BgLearningService.ACTION_START))
+    }.isSuccess
+    if (!started) {
+        // Nothing is learning, so the card must not claim it is on.
+        BgLearningSwitch.setEnabled(context, false)
+        Toast.makeText(context, context.getString(R.string.bg_start_failed), Toast.LENGTH_SHORT).show()
     }
 }

@@ -124,9 +124,8 @@
     <string name="bg_channel_desc">Learns quietly while the thermal and battery guard allows it.</string>
     <string name="bg_notification_title">Synapse · %1$s</string>
     <string name="bg_starting">starting</string>
+    <string name="bg_start_failed">Background learning could not start</string>
     <string name="bg_pause">Pause</string>
-    <string name="bg_resume">Resume</string>
-    <string name="bg_paused_by_user">paused by you</string>
     <string name="brain_res_title">LSM reservoir · Stage 2 (raw values)</string>
     <string name="brain_res_neurons">neurons</string>
     <string name="brain_res_active">active last step</string>

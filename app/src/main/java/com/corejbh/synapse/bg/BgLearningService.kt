@@ -15,7 +15,11 @@ import com.corejbh.synapse.BuildConfig
 import com.corejbh.synapse.MainActivity
 import com.corejbh.synapse.R
 import com.corejbh.synapse.SynapseApplication
+import com.corejbh.synapse.core.BgCard
+import com.corejbh.synapse.core.BgCommand
 import com.corejbh.synapse.core.BgCycle
+import com.corejbh.synapse.core.BgLearningController
+import com.corejbh.synapse.core.BgStep
 import com.corejbh.synapse.core.CoreWorker
 import com.corejbh.synapse.core.GuardDecision
 import com.corejbh.synapse.core.GuardMode
@@ -45,52 +49,74 @@ import java.io.File
  *   PAUSE     checkpoint (atomic save), notification "Cooldown", poll every 5 s
  *             and resume by itself as soon as the phone cools down or charges
  *
- * The one-line notification shows Idle / Learning / Cooldown and carries a
- * Pause/Resume action. Each cycle and each transition is appended to
- * `filesDir/bg_learn.log` with app version, seed, thermal status, battery
- * temperature, pause reason and the teach/recall result.
+ * The one-line notification shows Idle / Learning / Cooldown. Who is allowed to
+ * say what in that card is [BgLearningController]'s decision, and the two
+ * pauses are deliberately different:
+ *
+ *  - **the user's pause** (the card's Pause button, or the Lab toggle off) turns
+ *    the whole thing off: `stopForeground(STOP_FOREGROUND_REMOVE)` +
+ *    `NotificationManager.cancel()` + `stopSelf()` in the same step, with the
+ *    switch persisted off, so no guard auto-resume and no sticky restart can
+ *    bring the card back. Only the user turning it on again starts it.
+ *  - **the guard's pause** (thermal / battery) keeps the card in "Cooldown" and
+ *    resumes on its own, because the user's switch is still on.
+ *
+ * Each cycle and each transition is appended to `filesDir/bg_learn.log` with app
+ * version, seed, thermal status, battery temperature, pause reason and the
+ * teach/recall result.
  */
 class BgLearningService : Service() {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+
+    /**
+     * Checkpoint + log line on the way out, on its own scope: the card has to go
+     * away in the command itself (main thread), while the atomic save is still
+     * allowed to finish before `stopSelf()`.
+     */
+    private val exitScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
     private var job: Job? = null
+    /** True between `startForeground()` and the card being removed. */
+    private var foreground = false
     private val machine = GuardStateMachine()
+    private lateinit var controller: BgLearningController
     private var cycleIndex = 0
-    private var userPaused = false
-    private var lastMode: GuardMode? = null
     private var lastCycle: BgCycle? = null
 
     override fun onCreate() {
         super.onCreate()
         createChannel()
+        // The persisted switch is the only memory that survives process death,
+        // and it is what tells a sticky restart apart from a user pause.
+        controller = BgLearningController(BgLearningSwitch.isEnabled(this))
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        when (intent?.action) {
-            ACTION_STOP -> {
-                stopLoop()
-                stopSelf()
-                return START_NOT_STICKY
-            }
-            ACTION_PAUSE -> {
-                userPaused = true
-                publish(NotificationPalette.STATE_COOLDOWN, getString(R.string.bg_paused_by_user))
-            }
-            ACTION_RESUME -> {
-                userPaused = false
-            }
-            else -> {
-                startInForeground()
-                startLoop()
-            }
+        val command = when (intent?.action) {
+            ACTION_START -> BgCommand.START
+            ACTION_PAUSE -> BgCommand.PAUSE
+            ACTION_STOP -> BgCommand.STOP
+            // Null (the system restarting a sticky service) or an action this
+            // build no longer knows: only keep going if the switch is still on.
+            else -> BgCommand.SYSTEM_RESTART
         }
+        val step = controller.apply(command)
+        if (step.stopService) {
+            stopForUser(step)
+            return START_NOT_STICKY
+        }
+        BgLearningSwitch.setEnabled(this, controller.userEnabled)
+        startInForeground()
+        startLoop()
         return START_STICKY
     }
 
     override fun onDestroy() {
         stopLoop()
+        foreground = false
         scope.cancel()
         super.onDestroy()
     }
@@ -103,32 +129,31 @@ class BgLearningService : Service() {
                 val app = SynapseApplication.of(this@BgLearningService)
                 val sample = SynapseApplication.sampleThermal(this@BgLearningService)
                 val decision = machine.update(sample)
-                val transition = decision.mode != lastMode
-                lastMode = decision.mode
+                val step = controller.onGuard(decision.mode)
 
-                if (userPaused) {
-                    publish(NotificationPalette.STATE_COOLDOWN, getString(R.string.bg_paused_by_user))
-                    if (transition) appendLog(app.worker, sample, decision, "pause", "user")
-                    delay(PAUSE_POLL_MS)
-                    continue
-                }
-
-                when (decision.mode) {
-                    GuardMode.PAUSE -> {
+                when (step.card) {
+                    BgCard.NONE -> {
+                        // The switch went off underneath the loop: no card may
+                        // outlive this cycle, and the loop ends here.
+                        stopForUser(step)
+                        return@launch
+                    }
+                    BgCard.IDLE -> Unit
+                    BgCard.COOLDOWN -> {
                         publish(NotificationPalette.STATE_COOLDOWN, decision.reason)
                         // Atomic checkpoint before the loop goes quiet.
                         app.worker.withCore { core -> core.save() }
-                        if (transition || cycleIndex % 30 == 0) {
+                        if (step.logEvent.isNotEmpty() || cycleIndex % 30 == 0) {
                             appendLog(app.worker, sample, decision, "pause", decision.reason)
                         }
                         delay(PAUSE_POLL_MS)
                     }
-                    else -> {
+                    BgCard.LEARNING -> {
                         publish(
                             NotificationPalette.STATE_LEARNING,
                             "run ${decision.runMs} ms · rest ${decision.restMs} ms",
                         )
-                        if (transition && machine.resumedAtMs > 0) {
+                        if (step.logEvent == "resume" && machine.resumedAtMs > 0) {
                             appendLog(app.worker, sample, decision, "resume", "", machine.resumedAtMs)
                         }
                         runCycle(app.worker, decision)
@@ -142,6 +167,44 @@ class BgLearningService : Service() {
     private fun stopLoop() {
         job?.cancel()
         job = null
+    }
+
+    /**
+     * The user turned background learning off — the card's Pause button or the
+     * Lab toggle. The card goes away in this same step, the switch is persisted
+     * off, and the loop is cancelled, so nothing can publish a "Cooldown" card
+     * afterwards. `BgLearningControllerTest` pins this contract.
+     */
+    private fun stopForUser(step: BgStep) {
+        // A STOP can also arrive at a service that is not running (the toggle was
+        // turned off after the process died): nothing had started, so nothing is
+        // checkpointed and no log line is invented.
+        val wasRunning = foreground
+        hideCard()
+        stopLoop()
+        foreground = false
+        BgLearningSwitch.setEnabled(this, false)
+        if (!wasRunning) {
+            stopSelf()
+            return
+        }
+        val app = SynapseApplication.of(this)
+        val sample = SynapseApplication.sampleThermal(this)
+        // Logged as a pause of the loop with the reason "user", so
+        // `bg_learn.log` reads the same way whichever surface paused it.
+        val paused = GuardDecision(GuardMode.PAUSE, 0, 0, REASON_USER)
+        val event = step.logEvent.ifEmpty { "pause" }
+        exitScope.launch {
+            runCatching { app.worker.withCore { core -> core.save() } }
+            runCatching { appendLog(app.worker, sample, paused, event, REASON_USER) }
+            stopSelf()
+        }
+    }
+
+    /** `STOP_FOREGROUND_REMOVE` + an explicit cancel: the card must not linger. */
+    private fun hideCard() {
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        getSystemService(NotificationManager::class.java).cancel(NOTIFICATION_ID)
     }
 
     private suspend fun runCycle(worker: CoreWorker, decision: GuardDecision) {
@@ -195,10 +258,11 @@ class BgLearningService : Service() {
             this, 0, Intent(this, MainActivity::class.java),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
-        val toggle = if (userPaused) ACTION_RESUME else ACTION_PAUSE
-        val toggleLabel = if (userPaused) getString(R.string.bg_resume) else getString(R.string.bg_pause)
-        val toggleIntent = PendingIntent.getService(
-            this, 1, Intent(this, BgLearningService::class.java).setAction(toggle),
+        // One action, always Pause: pausing takes the card away, so a Resume
+        // button could never be seen on it. Turning learning back on lives in
+        // the Lab toggle (and in the app), which is what the brief asked for.
+        val pauseIntent = PendingIntent.getService(
+            this, 1, Intent(this, BgLearningService::class.java).setAction(ACTION_PAUSE),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
         return NotificationCompat.Builder(this, CHANNEL_ID)
@@ -218,7 +282,7 @@ class BgLearningService : Service() {
             .setPriority(NotificationCompat.PRIORITY_LOW)
             .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
             .setContentIntent(open)
-            .addAction(0, toggleLabel, toggleIntent)
+            .addAction(0, getString(R.string.bg_pause), pauseIntent)
             .build()
     }
 
@@ -234,6 +298,7 @@ class BgLearningService : Service() {
         } else {
             startForeground(NOTIFICATION_ID, n)
         }
+        foreground = true
     }
 
     // ---------------------------------------------------------------- log
@@ -286,9 +351,11 @@ class BgLearningService : Service() {
         const val PAUSE_POLL_MS = 5_000L
         const val TEACH_EVERY = 5
 
+        /** The one reason word a user pause writes into `bg_learn.log`. */
+        const val REASON_USER = "user"
+
         const val ACTION_START = "com.corejbh.synapse.bg.START"
         const val ACTION_PAUSE = "com.corejbh.synapse.bg.PAUSE"
-        const val ACTION_RESUME = "com.corejbh.synapse.bg.RESUME"
         const val ACTION_STOP = "com.corejbh.synapse.bg.STOP"
 
         /** The small corpus the background loop rehearses, one fact per cycle. */
