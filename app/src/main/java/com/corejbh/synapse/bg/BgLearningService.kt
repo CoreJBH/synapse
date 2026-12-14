@@ -79,6 +79,14 @@ class BgLearningService : Service() {
     private var job: Job? = null
     /** True between `startForeground()` and the card being removed. */
     private var foreground = false
+
+    /**
+     * Set before the card is taken away, so the loop on its own thread cannot
+     * paint one back over the cancel. Volatile: read from `Dispatchers.Default`,
+     * written from the main thread.
+     */
+    @Volatile
+    private var stopping = false
     private val machine = GuardStateMachine()
     private lateinit var controller: BgLearningController
     private var cycleIndex = 0
@@ -109,6 +117,7 @@ class BgLearningService : Service() {
             return START_NOT_STICKY
         }
         BgLearningSwitch.setEnabled(this, controller.userEnabled)
+        stopping = false
         startInForeground()
         startLoop()
         return START_STICKY
@@ -125,7 +134,7 @@ class BgLearningService : Service() {
     private fun startLoop() {
         if (job?.isActive == true) return
         job = scope.launch {
-            while (isActive) {
+            while (isActive && !stopping) {
                 val app = SynapseApplication.of(this@BgLearningService)
                 val sample = SynapseApplication.sampleThermal(this@BgLearningService)
                 val decision = machine.update(sample)
@@ -180,8 +189,13 @@ class BgLearningService : Service() {
         // turned off after the process died): nothing had started, so nothing is
         // checkpointed and no log line is invented.
         val wasRunning = foreground
-        hideCard()
+        val running = job
+        // Order matters: the flag first (the loop refuses to publish from now
+        // on), then the card, then the loop, so no Cooldown card can repaint
+        // over the removal.
+        stopping = true
         stopLoop()
+        hideCard()
         foreground = false
         BgLearningSwitch.setEnabled(this, false)
         if (!wasRunning) {
@@ -195,6 +209,10 @@ class BgLearningService : Service() {
         val paused = GuardDecision(GuardMode.PAUSE, 0, 0, REASON_USER)
         val event = step.logEvent.ifEmpty { "pause" }
         exitScope.launch {
+            // Wait for the loop's last iteration to end, then sweep the shade
+            // once more in case a `notify()` was already in flight.
+            runCatching { running?.join() }
+            hideCard()
             runCatching { app.worker.withCore { core -> core.save() } }
             runCatching { appendLog(app.worker, sample, paused, event, REASON_USER) }
             stopSelf()
