@@ -1,7 +1,7 @@
 // Synapse — Auto Run Stage 1 recall gate (standalone, no Android).
 //
-//   zig c++ -std=c++17 -O2 -o autorun_gate native-tests/autorun_gate_test.cpp \
-//       app/src/main/cpp/snn_core.cpp app/src/main/cpp/hdc_memory.cpp \
+//   zig c++ -std=c++17 -O2 -o autorun_gate native-tests/autorun_gate_test.cpp
+//       app/src/main/cpp/snn_core.cpp app/src/main/cpp/hdc_memory.cpp
 //       app/src/main/cpp/reservoir.cpp
 //   ./autorun_gate
 //
