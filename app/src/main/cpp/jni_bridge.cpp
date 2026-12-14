@@ -158,7 +158,7 @@ Java_com_corejbh_synapse_core_SynapseNative_nativeStateHash(JNIEnv*, jobject) {
 
 JNIEXPORT jstring JNICALL
 Java_com_corejbh_synapse_core_SynapseNative_nativeVersion(JNIEnv* env, jobject) {
-  return env->NewStringUTF("SNN/HDC Core v0.2 (LifeHD 2-tier) · No LLM");
+  return env->NewStringUTF("SNN/HDC/LSM Core v0.3 (LifeHD 2-tier + reservoir) · No LLM");
 }
 
 // Label of the slot the last HDC query/remember matched (WM or LTM).
@@ -202,11 +202,17 @@ Java_com_corejbh_synapse_core_SynapseNative_nativeDeserialize(JNIEnv* env, jobje
 //  hdcPass, hdcReproIdentical, hdcWmUsed, hdcLtmUsed, hdcPromotions,
 //  hdcEvictions, hdcNoveltyOk, hdcConsolidateOk, hdcEvictOk, hdcPersistOk,
 //  hdcAblationOk, hdcIntegrationOk, hdcBoundaryOk, hdcDotParityOk, hdcArenaOk,
-//  hdcCorruptOk]
+//  hdcCorruptOk,
+//  --- Stage 2: LSM reservoir
+//  resPass, resReproIdentical, resParityOk, resVectorPathNeon, resSteps,
+//  resMeanRatePpm, resMinRatePpm, resMaxRatePpm, resSilentWindows, resDropped,
+//  resSaturations, resOrderSeparated, resOrderPairs, resRhoPpm, resRhoVerifyPpm,
+//  resEiRatioQ8, resDaleOk, resBufferIsolationOk, resStage1Intact, resTelemetryOk,
+//  resArenaBytes]
 JNIEXPORT jintArray JNICALL
 Java_com_corejbh_synapse_core_SynapseNative_nativeRunGate(JNIEnv* env, jobject) {
   synapse::GateReport g = synapse::runQaGate(synapse::kSeedDefault);
-  jint v[36] = {g.pass,
+  jint v[57] = {g.pass,
                 g.reproRuns,
                 g.reproIdentical,
                 g.reproSaturations,
@@ -241,8 +247,29 @@ Java_com_corejbh_synapse_core_SynapseNative_nativeRunGate(JNIEnv* env, jobject) 
                 g.hdcBoundaryOk,
                 g.hdcDotParityOk,
                 g.hdcArenaOk,
-                g.hdcCorruptOk};
-  return makeIntArray(env, v, 36);
+                g.hdcCorruptOk,
+                g.resPass,
+                g.resReproIdentical,
+                g.resParityOk,
+                g.resVectorPathNeon,
+                g.resSteps,
+                g.resMeanRatePpm,
+                g.resMinRatePpm,
+                g.resMaxRatePpm,
+                g.resSilentWindows,
+                g.resDropped,
+                g.resSaturations,
+                g.resOrderSeparated,
+                g.resOrderPairs,
+                g.resRhoPpm,
+                g.resRhoVerifyPpm,
+                g.resEiRatioQ8,
+                g.resDaleOk,
+                g.resBufferIsolationOk,
+                g.resStage1Intact,
+                g.resTelemetryOk,
+                g.resArenaBytes};
+  return makeIntArray(env, v, 57);
 }
 
 // Neuron Tap Inspector: the strongest incoming synapses of one neuron.

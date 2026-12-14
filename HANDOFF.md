@@ -1,4 +1,4 @@
-# HANDOFF — Synapse MVP + Stage 1 (C++17 SNN · LifeHD 2-tier HDC · Raw Brain · Chat)
+# HANDOFF — Synapse MVP + Stage 1 + Stage 2 (C++17 SNN · LifeHD 2-tier HDC · LSM reservoir · Raw Brain · Chat · Auto Run · Background learning)
 
 For Kaya and Iris. Everything below is in `CoreJBH/synapse@main`.
 No release was published and `CoreJBH.github.io` was not touched.
@@ -11,9 +11,13 @@ No release was published and `CoreJBH.github.io` was not touched.
 | --- | --- | --- |
 | SNN/HDC core (portable C++17, no JNI, no heap after init) | `app/src/main/cpp/snn_core.h`, `snn_core.cpp` | done, gate-tested |
 | **Stage 1 LifeHD 2-tier HDC memory** (WM 64 + LTM 256, int8, fixed arena) | `app/src/main/cpp/hdc_memory.h`, `hdc_memory.cpp` | done, gate-tested |
+| **Stage 2 LSM reservoir** (1024 LIF, 819 E / 205 I, CSR k = 16, order readout) | `app/src/main/cpp/reservoir.h`, `reservoir.cpp` | done, gate-tested |
 | JNI surface | `app/src/main/cpp/jni_bridge.cpp` | done |
 | NDK build | `app/src/main/cpp/CMakeLists.txt` | done (arm64-v8a, armeabi-v7a, x86, x86_64) |
-| Standalone Kaya QA gate tests | `native-tests/snn_qa_gate_test.cpp`, `native-tests/hdc_memory_gate_test.cpp`, `tools/run_cpp_tests.sh` | **both pass, exit 0** |
+| Standalone Kaya QA gate tests | `native-tests/snn_qa_gate_test.cpp`, `native-tests/hdc_memory_gate_test.cpp`, `native-tests/reservoir_gate_test.cpp`, `tools/run_cpp_tests.sh` | **all three pass, exit 0** |
+| One-touch Auto Run (teach → recall → gates → bench → log) | `core/AutoRun.kt`, `ui/AutoRunPanel.kt`, Lab + Bench + drawer | done |
+| Background auto-learning + thermal/battery guard | `bg/BgLearningService.kt`, `core/ThermalGuard.kt`, `SynapseApplication.kt` | done, guard unit-tested |
+| Single core worker (all native calls serialized) | `core/CoreWorker.kt` | done |
 | App | `app/src/main/java/com/corejbh/synapse/**` | Chat / Brain / Lab / Bench |
 | Strings | `res/values`, `res/values-ko`, `res/values-ja` | en / ko / ja, system locale |
 | Icon | `res/drawable/ic_launcher_foreground.xml` + background, `mipmap-anydpi-v26/` | black + `#00E5FF` chip + neuron tail |
@@ -71,7 +75,7 @@ Write discipline: `versionCounter` is **odd while writing, even when consistent*
 | 37248 | 1024 | int32 × 256 | spike count per neuron since reset |
 | 38272 | 32 | int32 × 8 | telemetry: `[gapSteps, ringWraps, saturations, weightClamps, stepsRequested, learnOps, recallOps, driveClamps]` |
 | 38304 | 48 | int32 × 12 | **Stage 1 HDC telemetry** (see the table below) |
-| 38352 | 48 | — | reserved padding to 38400 |
+| 38352 | 48 | int32 × 12 | **Stage 2 reservoir telemetry** (see §2c) — the last 48 bytes |
 
 ### HDC 2-tier telemetry block (`layout::kHdcTelemetry`, int32)
 
@@ -172,15 +176,150 @@ Engine gate asserts this; Lab shows it as "learning-OFF freezes tiers".
 ### What Chat/Brain show
 - Chat reply adds `HDC <WM|LTM> · sim 0.439 · <label>` from the same teach/recall
   call, plus `WM n/64 · LTM m/256` in the status line.
+- Brain also prints the raw Stage 2 block (38352..38400): neurons, synapses,
+  active spikes, mean rate ppm, rho ppm, E/I Q8, readout score/class, arena
+  bytes, steps, saturations and the measured step cost in µs — the same 12
+  int32 the engine wrote, asserted 1:1 by `res_gate [5]`.
 - Brain prints the raw HDC telemetry block (WM/LTM occupancy, novelty, max sim
   ppm, promotions, evictions, dim, RAM) straight from the ByteBuffer, field for
   field the same values the engine holds (asserted by `snn_gate [5]`).
 - Lab runs the HDC gate suite on-device and prints novelty, consolidation,
   eviction, persistence, ablation, integration, boundary, dot parity, arena and
-  corrupted-state rows.
+  corrupted-state rows, plus the Stage 2 rows (determinism, kernel parity, rate,
+  order separation, rho, E/I + Dale, buffer isolation, 1:1 telemetry, arena).
+- Lab and Bench both open with the one-touch **Auto Run** panel: button, live
+  per-step progress, the finished log and a Copy button, and the background
+  learning toggle with its guard text.
 - Bench records thermal status and battery temperature before/after the latency
   run and flags throttling next to p50/p95/RAM; the same lines go to
   `filesDir/bench.log`.
+
+---
+
+## 2c. Stage 2 — LSM reservoir (`reservoir.h/.cpp`)
+
+A liquid state machine beside the SNN: a fixed random recurrent pool that turns
+the Stage 1 hypervector into a rich spatio-temporal state, plus a small readout
+that is the only trained part. The pool never learns; Stage 3 (R-STDP) will.
+
+| Property | Value |
+| --- | --- |
+| Neurons | **1024** LIF: 819 excitatory (indices 0..818), 205 inhibitory (819..1023) |
+| Recurrent wiring | sparse CSR, fan-out **k = 16** → **16,384** synapses, exactly 13,104 E and 3,280 I |
+| Weight format | `int16_t` Q8.8 (256 == 1.0); sign from the *source* (Dale's law) |
+| E/I balance | `|w_I| = 4 · |w_E|`; measured ratio **1034/256 = 4.04** |
+| ρ (operator gain) | scaled to **900,436 ppm** (0.9004); re-measured from a second start vector: **900,421 ppm** |
+| Arena | `sizeof(Reservoir)` = **159,856 B** (static_assert < 256 KB and < 64 MB) |
+| Firing rate | **21,255 ppm = 2.13 %** over 10,000 steps (windows 20,082..24,152 ppm) |
+| Order readout | 2 classes, 2,048-dim two-half projection of r_i(t) — **10/10** pairs |
+| Heap | **0** allocations across the whole gate suite (global `operator new` counter) |
+
+### Fixed point (no float anywhere in the state)
+
+    weight        int16 Q8.8, 256 = 1.0, sign from the source neuron
+    V_mem, theta  int32 Q8.8 membrane units, rest 0, reset 0, threshold 1024
+    I_syn         int32, decay 150/256 per step, ceiling 2^18
+    r_i(t)        int32 filtered spike trace, decay 252/256 (tau ~ 62 steps)
+    feature       r_i - slow baseline (slow shift 7, tau ~ 128), clamped +-8192
+    decay         arithmetic right shift (>> 8) everywhere
+
+`ash(x, k)` is written out explicitly (`x >= 0 ? x >> k : -(((-x) + 2^k - 1) >> k)`)
+so the scalar reference is *floor*, exactly what `vshrq_n_s32` does. That is the
+whole scalar/NEON parity argument for the rounding.
+
+### Step order (per timestep)
+
+1. `I_syn = ash8(I_syn · 0.586)` — vector kernel
+2. background noise, 1024 uniform values in ±40 — scalar RNG (shared by both paths)
+3. `V -= ash8(V · 0.156); V += I_syn + drive + noise` — vector kernel, then a
+   shared scalar epilogue (saturation guard, refractory shunt, adaptive theta,
+   spike decision)
+4. event-driven delivery: only firing neurons walk their 16 CSR synapses
+   (≈ 160–3,200 MAC/step at 1–20 %), fixed 512-spike event budget
+5. `r_i(t)` leaky integration + slow baseline + feature — vector kernel
+6. two-half readout accumulation
+
+The two vector kernels compile to `arm_neon.h` on the phone (`vld1q_s32`,
+`vaddq_s32`, `vshrq_n_s32`, `vminq_s32`) and to GCC/Clang vector extensions on a
+host without NEON, with identical lane semantics. Everything data-dependent
+(spike order, CSR walk, RNG, thresholds) stays scalar in both, so the parity gate
+compares exactly the arithmetic that differs. `res_gate` prints which body ran.
+
+### Spectral radius: what the number means
+
+`rhoQ16()` is integer power iteration on **WᵀW** (`int64` Q16.16, L2-normalised
+vectors, 20 iterations), i.e. **σ_max(W)**, the recurrent operator gain. It is
+what the pool is scaled to, and it is reproducible to ±1 ppm across start
+vectors and seeds (900,4xx).
+
+It is **not** the same as |λ|max, and the difference is deliberate: a balanced
+E/I pool with all-positive excitatory rows and all-negative inhibitory rows is
+strongly non-normal, so its largest eigenvalue sits far below its operator norm.
+Measured offline with numpy on the shipped seed-42 matrix:
+
+    sigma_max = 0.9006      (what the app reports, and re-measures every run)
+    |lambda|max = 0.2321    (ratio 0.2577)
+    mean row sum = -0.0037  (E/I balance; the Perron mode is ~0)
+
+So the pool is firmly subcritical, which is what gate 2 ("no divergence") and
+the echo-state requirement want. The first design used plain power iteration on
+W; it oscillates between 0.78 and 1.17 instead of converging, because the
+dominant eigenvalue is a complex-conjugate pair — that is why WᵀW is used.
+
+### Order-sensitive readout (why BoW cannot do it)
+
+The readout is a **two-half temporal projection** of the filtered trace:
+
+    feature = [ mean(r_i(t) - rslow_i over the first half) ,
+                mean(r_i(t) - rslow_i over the second half) ]        (2048 dims)
+
+A bag-of-words or n-gram hypervector of "A B" and "B A" is literally the same
+vector — HDC bundling is commutative — so Stage 1 cannot separate them by
+construction. The two halves can, because the first half answers "what came
+first" and the second half "what came second", each through the reservoir's
+filtered spikes rather than through the raw tokens.
+
+Training protocol (also the gate's): 2 durations per order (12 and 16 steps per
+token), test on a third (14), so the readout cannot simply memorise one
+trajectory. Result: **10/10 pairs** separated across seeds 42, 1, 7, 1234, 2026.
+
+### Buffer telemetry — `38352..38400` (int32 × 12, `layout::kReservoirTelemetry`)
+
+| Offset | Field | Meaning |
+| --- | --- | --- |
+| 38352 | `resNeurons` | 1024 |
+| 38356 | `resSynapses` | 16384 |
+| 38360 | `resActiveCount` | spikes delivered in the last step |
+| 38364 | `resMeanRatePpm` | cumulative mean rate, 10,000–200,000 = 1–20 % |
+| 38368 | `resRhoPpm` | 880,000–920,000 |
+| 38372 | `resEiRatioQ8` | 1024 == `|w_I| = 4·|w_E|` |
+| 38376 | `resReadoutScorePpm` | last order-readout cosine |
+| 38380 | `resLastOrderClass` | 0 = A→B, 1 = B→A, −1 = none |
+| 38384 | `resArenaBytes` | `sizeof(Reservoir)` |
+| 38388 | `resTotalSteps` | reservoir steps since init |
+| 38392 | `resSaturations` | membrane / synaptic clamps |
+| 38396 | `resStepUs` | last reservoir step, wall-clock µs (measured in `Engine::stepReservoir`, never in the state hash) |
+
+Stage 1's block `38304..38352` is written by the HDC block and by nothing else;
+the gate asserts that field by field after a Stage 2 write.
+
+### Persistence
+
+`SYN1` is now **version 3**: the SNN counters, then the LifeHD `H2T1` block, then
+a `R2LS` block (16-byte prefix + the raw arena), all covered by the FNV-1a
+checksum written into the old reserved header word. A seed-42 state blob is
+**616,812 B** (`kSerializedCap` raised to 1,048,576 B). Version 1 and 2 blobs are
+rejected cleanly and the app starts fresh. The reservoir block is validated
+(magic, size, seed range, rho range, `rowPtr` monotonic with fan-out 16, every
+`colIdx` in range) **before** a byte of the live arena is touched.
+
+### Engine wiring
+
+`Engine::init` builds the pool; `Engine::present`/`setStimulus` feed it the same
+encoded hypervector the SNN is being driven with; `Engine::step` advances it once
+per timestep; `Engine::stateHash` folds its hash in, so HDC/SNN/reservoir
+nondeterminism fails the same gate. The reservoir never writes back into Stage 0
+or Stage 1 state, which is why every Stage 0/1 gate still passes unchanged.
 
 ---
 
@@ -204,7 +343,7 @@ One global engine for the process; `SynapseCore` wraps it.
 | `nativeSerialize(): ByteArray?` / `nativeDeserialize(bytes)` | weights + memories + RNG state + **HDC 2-tier store**, magic `SYN1` v2 with checksum |
 | `nativeStateHash(): Long` | FNV-1a over `V_mem`, `theta`, `w`, `act`, counters, memory prototypes, **HDC state** |
 | `nativeHdcMatchLabel(): String` | label of the WM/LTM slot the last remember/query matched |
-| `nativeRunGate(): IntArray` | the whole QA suite (**32 ints**, see `GateResult.from`) |
+| `nativeRunGate(): IntArray` | the whole QA suite (**57 ints**: Stage 0/1 = 36, Stage 2 = 21; see `GateResult.from`) |
 | `nativeDebugOverflow(events)` | test-only; pushes past the 1024-event queue |
 
 ### Determinism rules (do not break these)
@@ -258,18 +397,22 @@ kept zero-mean) so the assembly stays input-selective instead of drifting to
 Standalone (what CI runs first):
 
 ```bash
-./tools/run_cpp_tests.sh          # builds + runs snn_gate and hdc_gate; exit 0 = all gates pass
-./tools/run_cpp_tests.sh -v       # prints every cue / unrelated score and every HDC cosine
+./tools/run_cpp_tests.sh          # builds + runs snn_gate, hdc_gate and res_gate; exit 0 = all gates pass
+./tools/run_cpp_tests.sh -v       # prints every cue / unrelated score, every HDC cosine, every order pair
 ```
 
 Equivalent by hand:
 
 ```bash
 g++ -std=c++17 -O2 -I app/src/main/cpp -o snn_gate \
-    native-tests/snn_qa_gate_test.cpp app/src/main/cpp/snn_core.cpp app/src/main/cpp/hdc_memory.cpp
+    native-tests/snn_qa_gate_test.cpp app/src/main/cpp/snn_core.cpp \
+    app/src/main/cpp/hdc_memory.cpp app/src/main/cpp/reservoir.cpp
 g++ -std=c++17 -O2 -I app/src/main/cpp -o hdc_gate \
     native-tests/hdc_memory_gate_test.cpp app/src/main/cpp/hdc_memory.cpp
-./snn_gate && ./hdc_gate
+g++ -std=c++17 -O2 -I app/src/main/cpp -o res_gate \
+    native-tests/reservoir_gate_test.cpp app/src/main/cpp/reservoir.cpp \
+    app/src/main/cpp/snn_core.cpp app/src/main/cpp/hdc_memory.cpp
+./snn_gate && ./hdc_gate && ./res_gate
 ```
 
 Android:
@@ -330,12 +473,87 @@ The Lab screen runs `runQaGate()` on the device and shows every row above
 (boundary, dot parity, arena, corrupted-state rows included), so the same
 experiment is visible on the phone.
 
+### Kaya's five Stage-2 gates — where each one is proven
+
+| # | Kaya gate | Test | Measured (seed 42) |
+| --- | --- | --- | --- |
+| 1 | Determinism + NEON/scalar bit parity | `res_gate [1]`, `runReservoirGate` | 3 runs × 10,000 steps → identical state hash `729c0f88b5da9456`; V_mem, r_i(t), slow trace and readout dot **bit-identical scalar vs vector** on 514 array comparisons (8 tokens × 64 steps × 2 arrays + 2 dots) |
+| 2 | Firing rate & stability, 0 heap | `res_gate [2]`, `operator new` counter | mean **21,255 ppm (2.13 %)**, window min 20,082 / max 24,152 ppm, silent windows 0, drops 0, saturations 0, **0 heap allocations** for the whole suite |
+| 3 | Order-sensitive separation | `res_gate [3]` | **10/10** pairs (`alpha/beta`, `gamma/delta`, `red/blue`, `north/south`, `summer/winter`, `river/mountain`, `dog/cat`, `light/dark`, `콩이/밥`, `빨강/파랑`); 10/10 also on seeds 1, 7, 1234, 2026 |
+| 4 | Spectral radius & E/I | `res_gate [4]` | rho **900,436 ppm**, verify start **900,421 ppm** (both inside 0.88–0.92); E/I **1034/256 = 4.04**; Dale's law holds on all 16,384 synapses |
+| 5 | Buffer isolation & Brain 1:1 | `res_gate [5]`, `snn_gate [4]`, `BufferLayoutTest` | Stage 2 writes only 38352..38400; all 12 int32 equal the runtime accessors; Stage 1 block 38304..38352 unchanged field by field; Stage 0 telemetry at 38272 untouched; seqlock even after the write |
+
+`./tools/run_cpp_tests.sh -v` at handoff: **`snn_gate` + `hdc_gate` + `res_gate`,
+all PASS, exit 0** (Stage 0/1 numbers unchanged from §5 below; the reservoir adds
+10,000 steps × 3 runs of its own).
+
+### One-touch Auto Run (UI)
+
+One button in **Lab** (top), **Bench** (top) and the **drawer** runs:
+
+1. teach ×3 (so WM → LTM consolidates) + recall before / after / after reload /
+   unrelated,
+2. native QA gates, Stage 0 + Stage 1 + Stage 2 (`runGate()`),
+3. Stage 2 order separation readout,
+4. bench: 100 × `step(100)` for p50/p95, heap, thermal start/end + throttling,
+5. restore — the run first serializes the user's engine state and puts it back
+   afterwards, so Auto Run never eats a learned memory.
+
+Everything executes on the **single core worker** (`Dispatchers` off the UI
+thread), the panel shows live per-step progress, and the finished run writes
+`filesDir/auto_run.log` (same text as `bench.log`'s bench section) plus a
+one-tap **Copy** button. The log header carries `appId versionName (code
+versionCode)`, device/sdk, start time, duration, **seed**, saved-state bytes, and
+then every step's numbers. `AutoRunTest` covers the formatting, the verdict
+rules and the 57-field `GateResult` mapping.
+
+### Background auto-learning + thermal/battery guard
+
+`BgLearningService` is a `foregroundServiceType="dataSync"` foreground service,
+started from the same Auto Run panel (toggle) in Lab and Bench. It shares the
+**one** native engine through `SynapseApplication` and the **one** `CoreWorker`,
+so it can never step the core beside Chat, Brain, Lab or Auto Run.
+
+| Band | Condition | Duty cycle |
+| --- | --- | --- |
+| NORMAL | thermal NONE/LIGHT and ≤ 37 °C | 100 ms run / 200 ms rest |
+| THROTTLE | thermal MODERATE or 38–41 °C | 20 ms run / 800 ms rest |
+| PAUSE | thermal SEVERE+ **or** ≥ 41 °C **or** battery < 20 % | checkpoint (`save()`, atomic temp+fsync+rename) and poll every 5 s |
+
+The notification is one line — **Idle / Learning / Cooldown** with the reason —
+and carries a **Pause/Resume** action. Resuming is automatic as soon as the
+phone cools down or the battery recovers; `GuardStateMachine` records
+`pauseReason`, `pausedAtMs`, `resumedAtMs` and the transition count.
+
+`filesDir/bg_learn.log` gets one greppable record per cycle and per transition:
+
+```
+2025-12-17T19:33:20Z app=0.3.0-stage2(3) seed=42 mode=THROTTLE thermal=MODERATE
+  battTempC=38.4 level=64 run=20 rest=800 cycle=7 teach=#3 recall=2/3
+...
+2025-12-17T19:34:20Z app=0.3.0-stage2(3) seed=42 mode=NORMAL thermal=NONE
+  battTempC=33.0 level=60 run=100 rest=200 cycle=9 event=resume resumedAt=2025-12-17T19:34:20Z
+```
+
+`ThermalGuardTest` walks the whole state machine (NORMAL → THROTTLE → PAUSE →
+RESUME, sticky pause, battery-only pause/resume) and `AutoRunTest` checks the log
+line fields; both run in `testDebugUnitTest` with no phone attached.
+
 ---
 
 ## 6. Verified vs still owed
 
 **Verified here**
 - All five Kaya gates above, on host g++ (CI) and via the Lab screen path.
+- All five Stage 2 gates (§2c table): 3×10,000-step determinism, scalar/vector
+  bit parity, 2.13 % firing rate with zero drops/saturations, 10/10 order pairs,
+  rho 0.9004/0.9004, E/I 4.04, 38352..38400 isolation, 0 heap allocations.
+- `SYN1` v3 round-trip (616,812 B) including the reservoir arena; truncated,
+  wrong-magic and checksum-flipped blobs rejected.
+- JVM: `BufferLayoutTest` (Stage 2 block adjacency), `ChatStoreTest` (57-int
+  `GateResult`), `AutoRunTest` (log format, verdict rules, bg log fields),
+  `ThermalGuardTest` (NORMAL→THROTTLE→PAUSE→RESUME, sticky pause, battery pause).
+- Debug APK builds for all four ABIs locally.
 - Stage 1 HDC gates (determinism, novelty, consolidation, WM/LTM LRU, persistence,
   read-only query, zero heap, learning-OFF ablation, Engine integration).
 - Deterministic seed ⇒ identical state hash; different seed ⇒ different hash.
@@ -350,6 +568,12 @@ experiment is visible on the phone.
   (artifact `synapse-debug-apk`).
 
 **Not yet measured — nobody should claim these**
+- Reservoir step cost on a real phone (host g++ measured 7 µs per reservoir step;
+  the phone reports its own `resStepUs` in Brain/Bench and in `auto_run.log`).
+- Whether the background loop actually survives a multi-hour Doze window, and
+  how much battery the NORMAL duty cycle costs per hour.
+- Auto Run duration on a phone (host: a few seconds; the phone writes its own
+  `duration` line).
 - Turn latency on a real phone: **p95 ≤ 500 ms** per chat turn, now including the
   HDC scan (≤ 320 × 1024 int8 MACs).
 - Peak RAM **≤ 256 MB** (core buffers are now ~389 KB HDC + ~70 KB SNN + 38 KB
@@ -366,9 +590,11 @@ experiment is visible on the phone.
 
 ## 7. Known limits (by design, say them out loud)
 
-- One 96-neuron assembly layer, 8 SNN memory slots, 1024-dim int8 HDC: a
-  **memory demonstrator**, not a general assistant. No LLM, no tools, no world
-  knowledge.
+- One 96-neuron assembly layer, 8 SNN memory slots, 1024-dim int8 HDC and a
+  1024-neuron fixed reservoir: a **memory demonstrator**, not a general
+  assistant. No LLM, no tools, no world knowledge.
+- The reservoir's "rho" is the operator gain σ_max (0.900), not |λ|max (0.232).
+  Both are stated in §2c; the pool is subcritical on purpose.
 - The HDC tier understands character/token n-grams, not meaning: two different
   facts that share most characters ("강아지 이름은 콩이" vs "고양이 이름은 나비")
   score ~0.28 and may land in one cluster. The threshold is measured on the
@@ -384,9 +610,11 @@ experiment is visible on the phone.
 
 ## 8. Next natural steps
 
-1. Real-device bench log → fill the p95 / RAM / 10-minute gaps above.
-2. Stage 2: reservoir layer feeding the existing L1 assembly (frozen random
-   recurrent pool), keeping the same snapshot/telemetry discipline.
+1. Real-device bench log → fill the p95 / RAM / 10-minute / background-battery
+   gaps above.
+2. Stage 2 follow-ups that Stage 3 will want: feed the reservoir's readout
+   *class* back into Chat ("this turn looks like A→B"), and expose the reservoir
+   feature vector as the Stage 3 eligibility substrate.
 3. Stage 3: R-STDP with two-timescale `E_fast`/`E_slow` eligibility and the AGMP
    astrocyte gate, plus idle Wake-Sleep replay from the LTM tier.
 4. Multiple assemblies per memory (more than 8 SNN slots) before any "memory"

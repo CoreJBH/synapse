@@ -21,8 +21,8 @@ android {
         applicationId = "com.corejbh.synapse"
         minSdk = 26
         targetSdk = 36
-        versionCode = 1
-        versionName = "0.1.0-mvp"
+        versionCode = 3
+        versionName = "0.3.0-stage2"
 
         externalNativeBuild {
             cmake {
@@ -56,6 +56,8 @@ android {
 
     buildFeatures {
         compose = true
+        // BuildConfig.VERSION_NAME / VERSION_CODE are written into every log.
+        buildConfig = true
     }
 
     testOptions {

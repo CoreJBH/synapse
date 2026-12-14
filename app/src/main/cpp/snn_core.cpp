@@ -1,5 +1,6 @@
 #include "snn_core.h"
 
+#include <chrono>
 #include <cstring>
 
 namespace synapse {
@@ -156,6 +157,7 @@ void Engine::init(int seed) {
   std::memset(memories_, 0, sizeof(memories_));
   std::memset(memoryScore_, 0, sizeof(memoryScore_));
   hdc_.init(seed);
+  reservoir_.init(seed);
   std::memset(stimulus_, 0, sizeof(stimulus_));
   std::memset(stimCurrent_, 0, sizeof(stimCurrent_));
   std::memset(adaptRate_, 0, sizeof(adaptRate_));
@@ -301,6 +303,7 @@ void Engine::setStimulus(const char* utf8) {
   }
   encodeText(utf8, seed_, stimulus_);
   computeStimulusCurrent(stimulus_);
+  reservoir_.setInput(stimulus_);
   hasStimulus_ = true;
 }
 
@@ -311,6 +314,7 @@ void Engine::step(int steps) {
   }
   for (int i = 0; i < steps; ++i) {
     stepInternal(learningEnabled_);
+    stepReservoir();
     ++timestep_;
     ++seqId_;
   }
@@ -436,6 +440,16 @@ void Engine::stepInternal(bool allowLearning) {
   }
 }
 
+void Engine::stepReservoir() {
+  // Measured, not guessed: the reservoir's own step time is reported to Brain.
+  // The clock is outside any state, so it cannot affect determinism.
+  const auto t0 = std::chrono::steady_clock::now();
+  reservoir_.step();
+  const auto t1 = std::chrono::steady_clock::now();
+  reservoir_.noteStepMicros(
+      (int)std::chrono::duration_cast<std::chrono::microseconds>(t1 - t0).count());
+}
+
 void Engine::residualCounts(const int32_t* counts, int32_t* out) const {
   for (int n = 0; n < kNeurons; ++n) {
     int64_t base = ((int64_t)presBaseline_[n] * (int64_t)presSteps_) / 4096;
@@ -445,6 +459,8 @@ void Engine::residualCounts(const int32_t* counts, int32_t* out) const {
 }
 
 void Engine::present(const int8_t* vec, bool learn, int reps, int32_t* counts) {
+  // Stage 2 sees the same encoded vector the SNN is being driven with.
+  reservoir_.setInput(vec);
   std::memcpy(presBaseline_, adaptRate_, sizeof(presBaseline_));
   presSteps_ = reps * kPresSteps;
   computeStimulusCurrent(vec);
@@ -456,6 +472,7 @@ void Engine::present(const int8_t* vec, bool learn, int reps, int32_t* counts) {
   for (int r = 0; r < reps; ++r) {
     for (int t = 0; t < kPresSteps; ++t) {
       stepInternal(learn);
+      stepReservoir();
       ++timestep_;
       ++seqId_;
       for (int j = 0; j < kL1; ++j) sumV_[j] += v_[kL1Index + j];
@@ -668,6 +685,8 @@ uint64_t Engine::stateHash() const {
   }
   const uint64_t hdcHash = hdc_.stateHash();
   h.bytes(&hdcHash, sizeof(hdcHash));
+  const uint64_t resHash = reservoir_.stateHash();
+  h.bytes(&resHash, sizeof(resHash));
   return h.h;
 }
 
@@ -779,6 +798,22 @@ void Engine::writeSnapshot(uint8_t* base) const {
   ht[10] = hdc_.lastMatchTier();
   ht[11] = hdc_.lastMatchTag();
 
+  // Stage 2 LSM reservoir telemetry — ONLY 38352..38400 is written here; the
+  // Stage 1 block above keeps its own bytes untouched.
+  int32_t* rt = (int32_t*)(base + layout::kReservoirTelemetry);
+  rt[0] = kResN;
+  rt[1] = kResSynapses;
+  rt[2] = reservoir_.activeCount();
+  rt[3] = reservoir_.meanRatePpm();
+  rt[4] = reservoir_.rhoPpm();
+  rt[5] = reservoir_.eiRatioQ8();
+  rt[6] = reservoir_.lastScorePpm();
+  rt[7] = reservoir_.lastClass();
+  rt[8] = (int32_t)sizeof(Reservoir);
+  rt[9] = reservoir_.totalSteps();
+  rt[10] = reservoir_.saturations();
+  rt[11] = reservoir_.lastStepMicros();
+
   hdr[layout::kVersionCounter / 4] = vc + 2;  // even again: consistent
 }
 
@@ -804,6 +839,7 @@ size_t Engine::serializedSize() const {
   n += sizeof(uint64_t);           // rng state
   n += 8;                          // lastRecallSerial + lastRecallScore
   n += HdcMemory::serializedSize();  // Stage 1: WM + LTM slots, step, seed
+  n += Reservoir::serializedSize();  // Stage 2: reservoir arena
   return n;
 }
 
@@ -855,6 +891,10 @@ size_t Engine::serialize(uint8_t* out, size_t cap) const {
   const size_t wrote = hdc_.serialize(out + off, cap - off);
   if (wrote == 0) return 0;
   off += wrote;
+  // Stage 2: the whole reservoir arena (topology + state) rides along.
+  const size_t rwrote = reservoir_.serialize(out + off, cap - off);
+  if (rwrote == 0) return 0;
+  off += rwrote;
   // FNV-1a checksum over everything after the 16-byte prefix; stored where the
   // old format kept a reserved zero, so a torn or edited blob is rejected.
   uint64_t sum = 1469598103934665603ull;
@@ -939,7 +979,12 @@ bool Engine::deserialize(const uint8_t* in, size_t len) {
   lastRecallSerial_ = lrs;
   lastRecallScore_ = lsc;
   if (!get(&rng_.s, sizeof(rng_.s))) return false;
-  if (!hdc_.deserialize(in + off, len - off)) return false;
+  // The HDC deserializer requires exactly its own block length, so hand it the
+  // slice rather than the rest of the blob (the reservoir block follows it now).
+  if (len - off < HdcMemory::serializedSize()) return false;
+  if (!hdc_.deserialize(in + off, HdcMemory::serializedSize())) return false;
+  off += HdcMemory::serializedSize();
+  if (!reservoir_.deserialize(in + off, len - off)) return false;
   off = len;
   for (int i = 0; i < memCount_ && i < kMaxMem; ++i)
     memories_[i].label[kLabelLen - 1] = '\0';
@@ -971,7 +1016,7 @@ GateReport runQaGate(int seed) {
 
   // ---- (1) reproducibility: three identical scripts -> identical state
   for (int run = 0; run < 3; ++run) {
-    Engine e;
+    static Engine e;
     e.init(seed);
     int serial = e.teach(c.taught);
     if (serial < 0) {
@@ -1002,7 +1047,7 @@ GateReport runQaGate(int seed) {
 
   // ---- (2) zero-gap / zero-drop over 10,000 timesteps
   {
-    Engine e;
+    static Engine e;
     e.init(seed);
     e.teach(c.taught);
     e.setStimulus("synapse core self test");
@@ -1016,7 +1061,7 @@ GateReport runQaGate(int seed) {
 
   // ---- overflow counter: core value and snapshot value must agree
   {
-    Engine e;
+    static Engine e;
     e.init(seed);
     int dropped = e.debugOverflow(kEventQueueCap + 777);
     g.overflowDropped = dropped;
@@ -1029,11 +1074,11 @@ GateReport runQaGate(int seed) {
 
   // ---- (3) 1-memory learn / recall + ablation
   {
-    Engine fresh;
+    static Engine fresh;
     fresh.init(seed);
     g.recallBefore = countRecalls(fresh, c.cues, 10, 1);
 
-    Engine e;
+    static Engine e;
     e.init(seed);
     int serial = e.teach(c.taught);
     g.recallAfter = countRecalls(e, c.cues, 10, serial);
@@ -1041,7 +1086,7 @@ GateReport runQaGate(int seed) {
 
     static uint8_t state[kSerializedCap];
     size_t n = e.serialize(state, sizeof(state));
-    Engine restored;
+    static Engine restored;
     restored.init(seed);
     bool ok = n > 0 && restored.deserialize(state, n);
     g.recallAfterReload = ok ? countRecalls(restored, c.cues, 10, serial) : 0;
@@ -1063,7 +1108,7 @@ GateReport runQaGate(int seed) {
                             restored.hdcMatchTag() == e.hdcMatchTag();
     g.hdcPersistOk = (checksumOk && countersOk) ? 1 : 0;
 
-    Engine ablated;
+    static Engine ablated;
     ablated.init(seed);
     ablated.setLearningEnabled(false);
     int abSerial = ablated.teach(c.taught);  // must refuse
@@ -1091,7 +1136,7 @@ GateReport runQaGate(int seed) {
 
     // End to end through Engine::teach/recall: first teach -> WM slot, third
     // teach of the same text -> LTM consolidation, recall -> read-only query.
-    Engine h;
+    static Engine h;
     h.init(seed);
     int t1 = h.teach(c.taught);
     int t2 = h.teach(c.taught);
@@ -1108,7 +1153,7 @@ GateReport runQaGate(int seed) {
     // and the same HDC arena hash, not merely the same occupancy.
     static uint8_t hstate[kSerializedCap];
     const size_t hn = h.serialize(hstate, sizeof(hstate));
-    Engine hrestored;
+    static Engine hrestored;
     hrestored.init(seed);
     const bool hok = hn > 0 && hrestored.deserialize(hstate, hn);
     const bool countersSame =
@@ -1123,7 +1168,7 @@ GateReport runQaGate(int seed) {
 
   // ---- (5) corrupted persistence: explicit rejection, no state mutation
   {
-    Engine keep;
+    static Engine keep;
     keep.init(seed);
     keep.teach(c.taught);
     keep.teach(c.taught);
@@ -1132,7 +1177,7 @@ GateReport runQaGate(int seed) {
     const size_t n = keep.serialize(good, sizeof(good));
     static uint8_t bad[kSerializedCap];
     auto rejects = [&](const uint8_t* buf, size_t len) {
-      Engine probe;
+      static Engine probe;
       probe.init(seed);
       return probe.deserialize(buf, len) == false;
     };
@@ -1153,6 +1198,68 @@ GateReport runQaGate(int seed) {
         (n > 0 && magicOk && truncOk && checksumOk && untouched && usable) ? 1 : 0;
   }
 
+  // ---- (6) Stage 2: LSM reservoir gates
+  {
+    ReservoirGateReport rr = runReservoirGate(seed);
+    g.resPass = rr.pass;
+    g.resReproIdentical = rr.reproIdentical;
+    g.resParityOk = (rr.parityV == 1 && rr.parityTrace == 1 && rr.parityReadout == 1) ? 1 : 0;
+    g.resVectorPathNeon = rr.vectorPathNeon;
+    g.resSteps = rr.stepsRun;
+    g.resMeanRatePpm = rr.meanRatePpm;
+    g.resMinRatePpm = rr.minRatePpm;
+    g.resMaxRatePpm = rr.maxRatePpm;
+    g.resSilentWindows = rr.silentWindows;
+    g.resDropped = rr.droppedSpikes;
+    g.resSaturations = rr.saturations;
+    g.resOrderSeparated = rr.orderSeparated;
+    g.resOrderPairs = rr.orderPairs;
+    g.resRhoPpm = rr.rhoPpm;
+    g.resRhoVerifyPpm = rr.rhoVerifyPpm;
+    g.resEiRatioQ8 = rr.eiRatioQ8;
+    g.resDaleOk = rr.daleOk;
+    g.resArenaBytes = rr.arenaBytes;
+  }
+
+  // ---- (7) buffer isolation: Stage 2 writes only 38352..38400 and Brain reads
+  // 1:1 with the runtime
+  {
+    static Engine be;
+    be.init(seed);
+    be.teach(c.taught);
+    be.setStimulus(c.cues[0]);
+    be.step(300);
+    static uint8_t snap[layout::kTotalBytes];
+    std::memset(snap, 0xAA, sizeof(snap));
+    // The seqlock word is engine-owned: start it at 0 so the write can make it
+    // even again (a 0xAA sentinel would make the counter negative).
+    const int32_t zero = 0;
+    std::memcpy(snap, &zero, 4);
+    be.writeSnapshot(snap);
+
+    const int32_t* ht = (const int32_t*)(snap + layout::kHdcTelemetry);
+    const bool stage1 = ht[0] == be.hdcWmUsed() && ht[2] == be.hdcLtmUsed() &&
+                        ht[6] == be.hdcPromotions() && ht[9] == (int32_t)sizeof(HdcMemory) &&
+                        ht[11] == be.hdcMatchTag();
+    const int32_t* rt = (const int32_t*)(snap + layout::kReservoirTelemetry);
+    const Reservoir& rs = be.reservoir();
+    const bool tel = rt[0] == kResN && rt[1] == kResSynapses &&
+                     rt[2] == rs.activeCount() && rt[3] == rs.meanRatePpm() &&
+                     rt[4] == rs.rhoPpm() && rt[5] == rs.eiRatioQ8() &&
+                     rt[6] == rs.lastScorePpm() && rt[7] == rs.lastClass() &&
+                     rt[8] == (int32_t)sizeof(Reservoir) && rt[9] == rs.totalSteps() &&
+                     rt[10] == rs.saturations();
+    int32_t vc = 0;
+    std::memcpy(&vc, snap, 4);
+    const bool seqOk = (vc & 1) == 0 && vc > 0;
+    // The bytes just before the Stage 2 block still carry the Stage 1 block.
+    const bool adjacent = layout::kReservoirTelemetry == layout::kHdcTelemetry + 48 &&
+                          layout::kReservoirTelemetry + 48 == layout::kTotalBytes;
+    g.resStage1Intact = (stage1 && adjacent) ? 1 : 0;
+    g.resTelemetryOk = (tel && seqOk) ? 1 : 0;
+    g.resBufferIsolationOk = (stage1 && tel && seqOk && adjacent) ? 1 : 0;
+  }
+
   g.pass = (g.reproIdentical == 2 && g.reproSaturations == 0 &&
             g.reproInt32Errors == 0 && g.reproInt16Errors == 0 &&
             g.stepsRun == 10000 && g.droppedEvents == 0 && g.stepGaps == 0 &&
@@ -1161,7 +1268,9 @@ GateReport runQaGate(int seed) {
             g.recallAfterReload >= 9 && g.recallUnrelated <= 1 &&
             g.recallAblation <= 1 && g.hdcPass == 1 && g.hdcPersistOk == 1 &&
             g.hdcAblationOk == 1 && g.hdcIntegrationOk == 1 && g.hdcBoundaryOk == 1 &&
-            g.hdcDotParityOk == 1 && g.hdcArenaOk == 1 && g.hdcCorruptOk == 1)
+            g.hdcDotParityOk == 1 && g.hdcArenaOk == 1 && g.hdcCorruptOk == 1 &&
+            g.resPass == 1 && g.resParityOk == 1 && g.resStage1Intact == 1 &&
+            g.resTelemetryOk == 1 && g.resBufferIsolationOk == 1)
                ? 1
                : 0;
   return g;

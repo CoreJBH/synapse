@@ -45,21 +45,24 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.corejbh.synapse.R
 import com.corejbh.synapse.core.BufferLayout
+import com.corejbh.synapse.core.CoreWorker
 import com.corejbh.synapse.core.DwDelta
 import com.corejbh.synapse.core.SpikeEvent
 import com.corejbh.synapse.core.SynapseCore
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.isActive
 import kotlin.math.abs
 
 @Composable
-fun BrainScreen(core: SynapseCore, onOpenDrawer: () -> Unit) {
+fun BrainScreen(core: SynapseCore, worker: CoreWorker, onOpenDrawer: () -> Unit) {
     var running by remember { mutableStateOf(core.running()) }
     var timestep by remember { mutableStateOf(core.timestep()) }
     var selected by remember { mutableStateOf(BufferLayout.L0) }
     var events by remember { mutableStateOf<List<SpikeEvent>>(emptyList()) }
     var deltas by remember { mutableStateOf<List<DwDelta>>(emptyList()) }
     var grid by remember { mutableStateOf(ShortArray(0)) }
+    var incoming by remember { mutableStateOf(emptyList<Pair<Int, Int>>()) }
     val trace = remember { mutableStateListOf<Int>() }
     val scope = rememberCoroutineScope()
 
@@ -74,7 +77,9 @@ fun BrainScreen(core: SynapseCore, onOpenDrawer: () -> Unit) {
 
     LaunchedEffect(running) {
         while (running && isActive) {
-            core.step(4)
+            // The single core worker: the background learner can never step the
+            // engine at the same moment as this loop.
+            worker.withCore { it.step(4) }
             refresh()
             delay(60)
         }
@@ -83,6 +88,12 @@ fun BrainScreen(core: SynapseCore, onOpenDrawer: () -> Unit) {
     LaunchedEffect(selected) {
         trace.clear()
         repeat(60) { trace.add(core.vmem(selected)) }
+    }
+
+    // The Neuron Tap readout is a native call, so it goes through the worker
+    // too; it only refreshes when the selected neuron or the timestep moves.
+    LaunchedEffect(selected, timestep) {
+        incoming = worker.withCore { it.topIncoming(selected) }
     }
 
     Column(
@@ -97,7 +108,8 @@ fun BrainScreen(core: SynapseCore, onOpenDrawer: () -> Unit) {
             chipActive = running,
             onChip = {
                 running = !running
-                core.setRunning(running)
+                val on = running
+                scope.launch { worker.withCore { it.setRunning(on) } }
             },
             onNew = null,
             onMenu = { refresh() },
@@ -177,7 +189,8 @@ fun BrainScreen(core: SynapseCore, onOpenDrawer: () -> Unit) {
                 modifier = Modifier.fillMaxWidth().height(120.dp),
                 onSelect = {
                     selected = it
-                    core.setStimulus("neuron $it")
+                    val n = it
+                    scope.launch { worker.withCore { it.setStimulus("neuron $n") } }
                 },
             )
             Text(
@@ -187,7 +200,6 @@ fun BrainScreen(core: SynapseCore, onOpenDrawer: () -> Unit) {
                 fontFamily = FontFamily.Monospace,
             )
             Spacer(Modifier.height(4.dp))
-            val incoming = remember(selected, timestep) { core.topIncoming(selected) }
             incoming.take(4).forEach { (pre, w) ->
                 KeyValueRow("L0.$pre -> N$selected", if (w < 0) "-$w" else "+$w")
             }
@@ -234,20 +246,27 @@ fun BrainScreen(core: SynapseCore, onOpenDrawer: () -> Unit) {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 ControlButton(stringResource(R.string.brain_run)) {
                     running = true
-                    core.setRunning(true)
+                    scope.launch { worker.withCore { it.setRunning(true) } }
                 }
                 ControlButton(stringResource(R.string.brain_pause)) {
                     running = false
-                    core.setRunning(false)
+                    scope.launch { worker.withCore { it.setRunning(false) } }
                 }
                 ControlButton(stringResource(R.string.brain_step)) {
-                    core.step(1)
-                    refresh()
+                    running = false
+                    scope.launch { worker.withCore { it.setRunning(false) } }
+                    scope.launch {
+                        worker.withCore { it.step(1) }
+                        refresh()
+                    }
                 }
                 ControlButton(stringResource(R.string.brain_reset)) {
-                    core.reset(core.seed())
-                    trace.clear()
-                    refresh()
+                    running = false
+                    scope.launch {
+                        worker.withCore { it.reset(it.seed()) }
+                        trace.clear()
+                        refresh()
+                    }
                 }
             }
             Spacer(Modifier.height(24.dp))

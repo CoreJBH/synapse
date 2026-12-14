@@ -32,10 +32,10 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
@@ -43,23 +43,39 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.corejbh.synapse.R
 import com.corejbh.synapse.core.BufferLayout
+import com.corejbh.synapse.core.CoreWorker
 import com.corejbh.synapse.core.FileStateStore
 import com.corejbh.synapse.core.GateResult
 import com.corejbh.synapse.core.SynapseCore
+import kotlinx.coroutines.launch
 import java.io.File
 
 @Composable
-fun LabScreen(core: SynapseCore, onOpenDrawer: () -> Unit) {
+fun LabScreen(
+    core: SynapseCore,
+    worker: CoreWorker,
+    autoRun: AutoRunUi,
+    onAutoRun: () -> Unit,
+    onOpenDrawer: () -> Unit,
+) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     var gate by remember { mutableStateOf<GateResult?>(null) }
     var learning by remember { mutableStateOf(core.learningEnabled()) }
     var note by remember { mutableStateOf("") }
+    var busy by remember { mutableStateOf(false) }
     val store = remember { FileStateStore(context) }
 
     fun runGate() {
-        gate = core.runGate()
-        core.setLearningEnabled(learning)
-        note = context.getString(R.string.lab_gate_done)
+        if (busy) return
+        busy = true
+        scope.launch {
+            val g = worker.withCore { it.runGate() }
+            worker.withCore { it.setLearningEnabled(learning) }
+            gate = g
+            note = context.getString(R.string.lab_gate_done)
+            busy = false
+        }
     }
 
     Column(
@@ -75,7 +91,7 @@ fun LabScreen(core: SynapseCore, onOpenDrawer: () -> Unit) {
             chipActive = learning,
             onChip = {
                 learning = !learning
-                core.setLearningEnabled(learning)
+                scope.launch { worker.withCore { it.setLearningEnabled(learning) } }
             },
             onNew = null,
             onMenu = { runGate() },
@@ -90,45 +106,64 @@ fun LabScreen(core: SynapseCore, onOpenDrawer: () -> Unit) {
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = 14.dp),
         ) {
-            Text(
-                stringResource(R.string.lab_title),
-                color = SynapseCyan,
-                fontSize = 15.sp,
-                fontFamily = FontFamily.Monospace,
-                modifier = Modifier.padding(top = 6.dp),
-            )
+            SectionLabel(stringResource(R.string.auto_run_title).uppercase())
+            AutoRunPanel(ui = autoRun, onRun = onAutoRun)
+
+            SectionLabel(stringResource(R.string.lab_title))
             Text(
                 stringResource(R.string.lab_subtitle),
                 color = SynapseMuted,
                 fontSize = 11.sp,
-                modifier = Modifier.padding(top = 4.dp, bottom = 8.dp),
+                modifier = Modifier.padding(bottom = 8.dp),
             )
 
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 LabButton(stringResource(R.string.lab_run_gate)) { runGate() }
                 LabButton(stringResource(R.string.lab_restart)) {
-                    core.save()
-                    core.reloadFromDisk()
-                    note = context.getString(R.string.lab_reloaded, store.read()?.size ?: 0)
-                    gate = null
+                    if (!busy) {
+                        busy = true
+                        scope.launch {
+                            worker.withCore { it.save() }
+                            worker.withCore { it.reloadFromDisk() }
+                            note = context.getString(R.string.lab_reloaded, store.read()?.size ?: 0)
+                            gate = null
+                            busy = false
+                        }
+                    }
                 }
             }
             Spacer(Modifier.height(8.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 LabButton(stringResource(R.string.lab_teach)) {
-                    val serial = core.teach(context.getString(R.string.lab_fixture))
-                    core.save()
-                    var hits = 0
-                    for (i in 0 until 10) {
-                        core.recall(fixtureCues(i))
-                        if (core.lastSerial() > 0 && core.lastSerial() == serial) hits++
+                    if (!busy) {
+                        busy = true
+                        scope.launch {
+                            val fixture = context.getString(R.string.lab_fixture)
+                            val result = worker.withCore { c ->
+                                val serial = c.teach(fixture)
+                                c.save()
+                                var hits = 0
+                                for (i in 0 until 10) {
+                                    c.recall(fixtureCues(i))
+                                    if (c.lastSerial() > 0 && c.lastSerial() == serial) hits++
+                                }
+                                serial to hits
+                            }
+                            note = context.getString(R.string.lab_teach_result, result.first, result.second)
+                            busy = false
+                        }
                     }
-                    note = context.getString(R.string.lab_teach_result, serial, hits)
                 }
                 LabButton(stringResource(R.string.lab_reset)) {
-                    core.reset()
-                    gate = null
-                    note = context.getString(R.string.lab_reset_done)
+                    if (!busy) {
+                        busy = true
+                        scope.launch {
+                            worker.withCore { it.reset() }
+                            gate = null
+                            note = context.getString(R.string.lab_reset_done)
+                            busy = false
+                        }
+                    }
                 }
             }
 
@@ -218,6 +253,54 @@ fun LabScreen(core: SynapseCore, onOpenDrawer: () -> Unit) {
                     g.hdcCorruptOk,
                 )
 
+                SectionLabel(stringResource(R.string.lab_stage2_gates))
+                GateRow(
+                    stringResource(R.string.lab_res_determinism),
+                    "repro ${g.resReproIdentical + 1}/3 · ${g.resSteps} steps",
+                    g.resReproIdentical == 2 && g.resSteps == 10000,
+                )
+                GateRow(
+                    stringResource(R.string.lab_res_parity),
+                    if (g.resParityOk) (if (g.resVectorPathNeon) "NEON = scalar" else "vector = scalar") else "kernel mismatch",
+                    g.resParityOk,
+                )
+                GateRow(
+                    stringResource(R.string.lab_res_rate),
+                    "${g.resMeanRatePpm} ppm · ${g.resMinRatePpm}..${g.resMaxRatePpm}",
+                    g.resMeanRatePpm in 10_000..200_000 && g.resSilentWindows == 0 &&
+                        g.resDropped == 0 && g.resSaturations == 0,
+                )
+                GateRow(
+                    stringResource(R.string.lab_res_order),
+                    "${g.resOrderSeparated}/${g.resOrderPairs} pairs",
+                    g.resOrderSeparated >= 9,
+                )
+                GateRow(
+                    stringResource(R.string.lab_res_rho),
+                    "${g.resRhoPpm} / ${g.resRhoVerifyPpm} ppm",
+                    g.resRhoPpm in 880_000..920_000 && g.resRhoVerifyPpm in 880_000..920_000,
+                )
+                GateRow(
+                    stringResource(R.string.lab_res_ei),
+                    "${g.resEiRatioQ8}/256 · ${if (g.resDaleOk) "Dale ok" else "Dale broken"}",
+                    g.resEiRatioQ8 in 972..1075 && g.resDaleOk,
+                )
+                GateRow(
+                    stringResource(R.string.lab_res_isolation),
+                    if (g.resBufferIsolationOk) "only 38352..38400" else "buffer overlap",
+                    g.resBufferIsolationOk && g.resStage1Intact,
+                )
+                GateRow(
+                    stringResource(R.string.lab_res_telemetry),
+                    if (g.resTelemetryOk) "12/12 fields" else "mismatch",
+                    g.resTelemetryOk,
+                )
+                GateRow(
+                    stringResource(R.string.lab_res_arena),
+                    "${g.resArenaBytes} B",
+                    g.resArenaBytes in 1..(256 * 1024),
+                )
+
                 Spacer(Modifier.height(10.dp))
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     GlyphIcon(if (g.pass) Glyph.Check else Glyph.Cross, tint = if (g.pass) SynapseGood else SynapseBad)
@@ -255,13 +338,12 @@ fun LabScreen(core: SynapseCore, onOpenDrawer: () -> Unit) {
             KeyValueRow("WM", "${core.hdcWmUsed()} / ${core.hdcWmCap()}")
             KeyValueRow("LTM", "${core.hdcLtmUsed()} / ${core.hdcLtmCap()}")
             KeyValueRow(stringResource(R.string.lab_hdc_ram), "${core.hdcRamBytes()} B")
+            KeyValueRow(stringResource(R.string.brain_res_arena), "${core.resArenaBytes()} B")
             KeyValueRow("seed", "${core.seed()}")
             Spacer(Modifier.height(24.dp))
         }
     }
 }
-
-private const val FIXTURE_CUE_PREFIX = "cue:"
 
 private fun fixtureCues(index: Int): String = com.corejbh.synapse.core.Fixtures.cues[index]
 
@@ -291,8 +373,15 @@ private fun GateRow(label: String, value: String, ok: Boolean) {
 }
 
 @Composable
-fun BenchScreen(core: SynapseCore, onOpenDrawer: () -> Unit) {
+fun BenchScreen(
+    core: SynapseCore,
+    worker: CoreWorker,
+    autoRun: AutoRunUi,
+    onAutoRun: () -> Unit,
+    onOpenDrawer: () -> Unit,
+) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     var p50 by remember { mutableStateOf(0L) }
     var p95 by remember { mutableStateOf(0L) }
     var heapMb by remember { mutableStateOf(0L) }
@@ -324,42 +413,48 @@ fun BenchScreen(core: SynapseCore, onOpenDrawer: () -> Unit) {
         if (c.isNaN()) "—" else String.format(java.util.Locale.US, "%.1f °C", c)
 
     fun measure() {
+        if (running) return
         running = true
         thermalStart = thermalLevel()
         batteryStart = batteryTempC()
-        core.setStimulus("benchmark input vector")
-        val samples = LongArray(100)
-        for (i in 0 until 100) {
-            val t0 = System.nanoTime()
-            core.step(100)
-            samples[i] = System.nanoTime() - t0
+        scope.launch {
+            val fixture = context.getString(R.string.lab_fixture)
+            val result = worker.withCore { c ->
+                c.setStimulus("benchmark input vector")
+                val samples = LongArray(100)
+                for (i in 0 until 100) {
+                    val t0 = System.nanoTime()
+                    c.step(100)
+                    samples[i] = System.nanoTime() - t0
+                }
+                samples.sort()
+                val h = StringBuilder()
+                for (i in 0 until 3) {
+                    c.reset()
+                    c.teach(fixture)
+                    c.step(500)
+                    h.append(java.lang.Long.toHexString(c.stateHash())).append(if (i < 2) " · " else "")
+                }
+                Triple(samples[49] / 1000, samples[94] / 1000, h.toString())
+            }
+            p50 = result.first
+            p95 = result.second
+            hashes = result.third
+            thermalEnd = thermalLevel()
+            batteryEnd = batteryTempC()
+            throttled = (thermalEnd >= 0 && thermalEnd != thermalStart &&
+                thermalEnd >= PowerManager.THERMAL_STATUS_MODERATE) ||
+                (!batteryEnd.isNaN() && !batteryStart.isNaN() && batteryEnd - batteryStart >= 2f)
+            val runtime = Runtime.getRuntime()
+            heapMb = (runtime.totalMemory() - runtime.freeMemory()) / (1024 * 1024)
+            running = false
         }
-        samples.sort()
-        p50 = samples[49] / 1000
-        p95 = samples[94] / 1000
-        thermalEnd = thermalLevel()
-        batteryEnd = batteryTempC()
-        throttled = (thermalEnd >= 0 && thermalEnd != thermalStart &&
-            thermalEnd >= PowerManager.THERMAL_STATUS_MODERATE) ||
-            (!batteryEnd.isNaN() && !batteryStart.isNaN() && batteryEnd - batteryStart >= 2f)
-        val runtime = Runtime.getRuntime()
-        heapMb = (runtime.totalMemory() - runtime.freeMemory()) / (1024 * 1024)
-
-        val h = StringBuilder()
-        for (i in 0 until 3) {
-            core.reset()
-            core.teach(context.getString(R.string.lab_fixture))
-            core.step(500)
-            h.append(java.lang.Long.toHexString(core.stateHash())).append(if (i < 2) " · " else "")
-        }
-        hashes = h.toString()
-        running = false
     }
 
     fun saveLog() {
         val file = File(context.filesDir, "bench.log")
         val text = buildString {
-            appendLine("Synapse SNN/HDC v0.2 LifeHD 2-tier bench")
+            appendLine("Synapse SNN/HDC/LSM v0.3 bench")
             appendLine("device=${android.os.Build.MANUFACTURER} ${android.os.Build.MODEL} sdk=${android.os.Build.VERSION.SDK_INT}")
             appendLine("step100 p50=${p50}us p95=${p95}us")
             appendLine("heapUsed=${heapMb}MB")
@@ -373,6 +468,12 @@ fun BenchScreen(core: SynapseCore, onOpenDrawer: () -> Unit) {
                     "ltm=${core.hdcLtmUsed()}/${core.hdcLtmCap()} " +
                     "prom=${core.hdcPromotions()} evict=${core.hdcEvictions()} " +
                     "ram=${core.hdcRamBytes()}B"
+            )
+            appendLine(
+                "reservoir neurons=${core.resNeurons()} synapses=${core.resSynapses()} " +
+                    "rate=${core.resMeanRatePpm()}ppm rho=${core.resRhoPpm()}ppm " +
+                    "ei=${core.resEiRatioQ8()} arena=${core.resArenaBytes()}B " +
+                    "steps=${core.resTotalSteps()} stepUs=${core.resStepUs()}"
             )
         }
         file.writeText(text)
@@ -402,18 +503,15 @@ fun BenchScreen(core: SynapseCore, onOpenDrawer: () -> Unit) {
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = 14.dp),
         ) {
-            Text(
-                stringResource(R.string.bench_title),
-                color = SynapseCyan,
-                fontSize = 15.sp,
-                fontFamily = FontFamily.Monospace,
-                modifier = Modifier.padding(top = 6.dp),
-            )
+            SectionLabel(stringResource(R.string.auto_run_title).uppercase())
+            AutoRunPanel(ui = autoRun, onRun = onAutoRun)
+
+            SectionLabel(stringResource(R.string.bench_title))
             Text(
                 stringResource(R.string.bench_subtitle),
                 color = SynapseMuted,
                 fontSize = 11.sp,
-                modifier = Modifier.padding(top = 4.dp, bottom = 10.dp),
+                modifier = Modifier.padding(bottom = 10.dp),
             )
 
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -422,7 +520,7 @@ fun BenchScreen(core: SynapseCore, onOpenDrawer: () -> Unit) {
             }
 
             SectionLabel(stringResource(R.string.bench_latency))
-            KeyValueRow("step(100) × 100", if (p50 == 0L) "—" else "p50 ${p50} µs · p95 ${p95} µs")
+            KeyValueRow("step(100) × 100", if (p50 == 0L) "—" else "p50 $p50 µs · p95 $p95 µs")
             KeyValueRow(stringResource(R.string.bench_ram), "$heapMb MB")
             KeyValueRow("bufferBytes", "${core.bufferBytes()} B")
             KeyValueRow(
@@ -447,6 +545,12 @@ fun BenchScreen(core: SynapseCore, onOpenDrawer: () -> Unit) {
                 fontFamily = FontFamily.Monospace,
             )
 
+            SectionLabel(stringResource(R.string.brain_res_title))
+            KeyValueRow(stringResource(R.string.brain_res_rate), "${core.resMeanRatePpm()} ppm")
+            KeyValueRow(stringResource(R.string.brain_res_rho), "${core.resRhoPpm()} ppm")
+            KeyValueRow(stringResource(R.string.brain_res_ei), "${core.resEiRatioQ8()}/256")
+            KeyValueRow(stringResource(R.string.brain_res_step_us), "${core.resStepUs()} µs")
+
             SectionLabel(stringResource(R.string.bench_zero))
             KeyValueRow("timestep", groupDigits(core.timestep()))
             KeyValueRow("droppedEvents", "${core.droppedEvents()}", core.droppedEvents() > 0)
@@ -456,9 +560,11 @@ fun BenchScreen(core: SynapseCore, onOpenDrawer: () -> Unit) {
 
             SectionLabel(stringResource(R.string.bench_overflow))
             LabButton(stringResource(R.string.bench_overflow_run)) {
-                val coreDropped = core.overflowTest(1024 + 777)
-                val bufferDropped = core.droppedEvents()
-                note = "core=$coreDropped buffer=$bufferDropped"
+                scope.launch {
+                    val coreDropped = worker.withCore { c -> c.overflowTest(1024 + 777) }
+                    val bufferDropped = core.droppedEvents()
+                    note = "core=$coreDropped buffer=$bufferDropped"
+                }
             }
             if (note.isNotEmpty()) {
                 Text(
@@ -480,6 +586,3 @@ fun BenchScreen(core: SynapseCore, onOpenDrawer: () -> Unit) {
         }
     }
 }
-
-@Suppress("unused")
-private val unusedColor = Color.Transparent

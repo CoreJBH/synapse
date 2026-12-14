@@ -10,8 +10,6 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.Surface
 import androidx.compose.ui.Modifier
 import com.corejbh.synapse.core.ChatStore
-import com.corejbh.synapse.core.FileStateStore
-import com.corejbh.synapse.core.PrefsKV
 import com.corejbh.synapse.core.SynapseCore
 import com.corejbh.synapse.ui.SynapseApp
 import com.corejbh.synapse.ui.SynapseBlack
@@ -32,8 +30,12 @@ class MainActivity : ComponentActivity() {
             navigationBarStyle = SystemBarStyle.dark(Color.BLACK),
         )
         super.onCreate(savedInstanceState)
-        core = SynapseCore(FileStateStore(this))
-        chat = ChatStore(PrefsKV(this))
+        // One engine for the process: the activity and the background learning
+        // service share it through the Application, and every native call goes
+        // through the single CoreWorker inside it.
+        val app = application as SynapseApplication
+        core = app.core
+        chat = app.chat
         setContent {
             SynapseTheme {
                 Surface(modifier = Modifier.fillMaxSize(), color = SynapseBlack) {

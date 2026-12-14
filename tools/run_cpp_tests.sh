@@ -4,11 +4,15 @@
 #   ./tools/run_cpp_tests.sh          # build + run every gate
 #   ./tools/run_cpp_tests.sh -v       # also print each cue's raw score
 #
-# Two binaries:
+# Three binaries:
 #   snn_gate  — Stage 0 SNN/HDC + Kaya 5 gates, now including the Engine-level
-#               Stage 1 integration/ablation/persistence gates.
+#               Stage 1 integration/ablation/persistence gates and the Stage 2
+#               buffer-isolation gate.
 #   hdc_gate  — Stage 1 LifeHD 2-tier HDC memory: novelty, consolidation, LRU
 #               eviction (WM and LTM), persistence, determinism, zero heap.
+#   res_gate  — Stage 2 LSM reservoir (Kaya's five Stage 2 gates): determinism,
+#               scalar/vector parity, firing rate, order separation, rho/E-I,
+#               38352..38400 buffer isolation, zero heap.
 #
 # Uses g++ (Ubuntu / CI), then clang++, then a zig cc/c++ shim if neither is
 # installed. Exit code 0 means all gates in both binaries passed.
@@ -37,7 +41,8 @@ $CXX -std=c++17 -O2 -Wall -Wextra -I "$ROOT/app/src/main/cpp" \
   -o "$OUT/snn_gate" \
   "$ROOT/native-tests/snn_qa_gate_test.cpp" \
   "$ROOT/app/src/main/cpp/snn_core.cpp" \
-  "$ROOT/app/src/main/cpp/hdc_memory.cpp"
+  "$ROOT/app/src/main/cpp/hdc_memory.cpp" \
+  "$ROOT/app/src/main/cpp/reservoir.cpp"
 
 # shellcheck disable=SC2086
 $CXX -std=c++17 -O2 -Wall -Wextra -I "$ROOT/app/src/main/cpp" \
@@ -45,5 +50,14 @@ $CXX -std=c++17 -O2 -Wall -Wextra -I "$ROOT/app/src/main/cpp" \
   "$ROOT/native-tests/hdc_memory_gate_test.cpp" \
   "$ROOT/app/src/main/cpp/hdc_memory.cpp"
 
+# shellcheck disable=SC2086
+$CXX -std=c++17 -O2 -Wall -Wextra -I "$ROOT/app/src/main/cpp" \
+  -o "$OUT/res_gate" \
+  "$ROOT/native-tests/reservoir_gate_test.cpp" \
+  "$ROOT/app/src/main/cpp/reservoir.cpp" \
+  "$ROOT/app/src/main/cpp/snn_core.cpp" \
+  "$ROOT/app/src/main/cpp/hdc_memory.cpp"
+
 "$OUT/snn_gate" "$@"
 "$OUT/hdc_gate" "$@"
+"$OUT/res_gate" "$@"

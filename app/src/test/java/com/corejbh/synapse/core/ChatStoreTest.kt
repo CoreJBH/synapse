@@ -72,9 +72,18 @@ class ChatStoreTest {
 
     @Test
     fun gateResultParsesNativeIntArray() {
+        // 36 Stage 0/1 ints, then the 21 Stage 2 (reservoir) ints the bridge
+        // appends. Keeping the whole array here is the point: a shifted index
+        // would fail this test instead of the phone.
         val raw = intArrayOf(
             1, 3, 2, 0, 0, 0, 10000, 0, 0, 4242, 777, 777, 0, 10, 10, 0, 0, 100, 90, 1,
             1, 2, 0, 1, 1, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+            /* resPass */ 1, /* repro */ 2, /* parity */ 1, /* neon */ 1,
+            /* steps */ 10000, /* rate */ 21255, /* min */ 20082, /* max */ 24152,
+            /* silent */ 0, /* dropped */ 0, /* sat */ 0, /* orderSep */ 10,
+            /* orderPairs */ 10, /* rho */ 900436, /* rhoVerify */ 900421,
+            /* ei */ 1034, /* dale */ 1, /* isolation */ 1, /* stage1 */ 1,
+            /* telemetry */ 1, /* arena */ 159856,
         )
         val g = GateResult.from(raw)
         assertTrue(g.pass)
@@ -92,5 +101,10 @@ class ChatStoreTest {
         assertTrue(g.hdcNoveltyOk && g.hdcConsolidateOk && g.hdcEvictOk)
         assertTrue(g.hdcPersistOk && g.hdcAblationOk && g.hdcIntegrationOk)
         assertTrue(g.hdcBoundaryOk && g.hdcDotParityOk && g.hdcArenaOk && g.hdcCorruptOk)
+        assertTrue(g.resPass)
+        assertEquals(10, g.resOrderSeparated)
+        assertEquals(900436, g.resRhoPpm)
+        assertEquals(159856, g.resArenaBytes)
+        assertTrue(g.resBufferIsolationOk && g.resTelemetryOk)
     }
 }

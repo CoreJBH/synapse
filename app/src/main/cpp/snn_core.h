@@ -25,6 +25,7 @@
 #include <cstddef>
 
 #include "hdc_memory.h"
+#include "reservoir.h"
 
 namespace synapse {
 
@@ -42,10 +43,11 @@ constexpr int kAssemblyK  = 20;    // neurons that make up a memory assembly
 constexpr int kGridN      = 64;    // weight grid is kGridN x kGridN
 constexpr int kPresSteps  = 24;    // timesteps used to present one vector
 constexpr int kLabelLen   = 160;   // bytes kept per memory label (UTF-8)
-constexpr int kVersion    = 2;     // 2 = SNN state + LifeHD 2-tier HDC state
+constexpr int kVersion    = 3;     // 3 = SNN + LifeHD 2-tier HDC + Stage 2 reservoir
 constexpr int kSeedDefault = 42;
-// Upper bound of a serialized state blob (SNN ~70 KB + HDC 2-tier ~389 KB).
-constexpr size_t kSerializedCap = 524288;
+// Upper bound of a serialized state blob (SNN ~70 KB + HDC 2-tier ~389 KB +
+// Stage 2 reservoir ~160 KB + block prefixes).
+constexpr size_t kSerializedCap = 1048576;
 
 // ------------------------------------------------------------ buffer sections
 // Snapshot buffer: one ByteBuffer.allocateDirect(38400) owned by Kotlin.
@@ -107,6 +109,21 @@ constexpr int kHdcTelDim          = 38336;
 constexpr int kHdcTelRamBytes     = 38340;
 constexpr int kHdcTelLastTier     = 38344;  // 0 none, 1 WM, 2 LTM
 constexpr int kHdcTelLastTag      = 38348;
+// Stage 2 LSM reservoir telemetry, int32 x 12, the last 48 bytes of the buffer.
+// Stage 1's block (38304..38352) is never touched by Stage 2.
+constexpr int kReservoirTelemetry = 38352;
+constexpr int kResTelNeurons      = 38352;
+constexpr int kResTelSynapses     = 38356;
+constexpr int kResTelActive       = 38360;  // spikes in the last step
+constexpr int kResTelMeanRatePpm  = 38364;  // 10,000 .. 200,000 = 1 .. 20 %
+constexpr int kResTelRhoPpm       = 38368;  // 880,000 .. 920,000
+constexpr int kResTelEiRatioQ8    = 38372;  // 1024 == w_I = -4 * w_E
+constexpr int kResTelReadoutPpm   = 38376;  // last order-readout score
+constexpr int kResTelOrderClass   = 38380;  // 0/1, -1 = none
+constexpr int kResTelArenaBytes   = 38384;  // sizeof(Reservoir)
+constexpr int kResTelTotalSteps   = 38388;
+constexpr int kResTelSaturations  = 38392;
+constexpr int kResTelStepUs       = 38396;  // last reservoir step, microseconds
 
 constexpr int kTotalBytes         = 38400;  // == kBufferBytes field
 }  // namespace layout
@@ -195,6 +212,28 @@ struct GateReport {
   int      hdcDotParityOk;     // NEON dot == scalar reference dot
   int      hdcArenaOk;         // occupied slots == used counters after churn
   int      hdcCorruptOk;       // bad magic / truncated / bad checksum rejected cleanly
+  // ---- Stage 2: LSM reservoir (mirrored in GateResult)
+  int      resPass;
+  int      resReproIdentical;  // 3-run state hash agreement (2 required)
+  int      resParityOk;        // scalar vs vector kernels, bit-identical
+  int      resVectorPathNeon;  // 1 = arm_neon.h body ran
+  int      resSteps;           // 10000 required
+  int      resMeanRatePpm;
+  int      resMinRatePpm;
+  int      resMaxRatePpm;
+  int      resSilentWindows;
+  int      resDropped;
+  int      resSaturations;
+  int      resOrderSeparated;  // >= 9 of 10 pairs
+  int      resOrderPairs;
+  int      resRhoPpm;
+  int      resRhoVerifyPpm;
+  int      resEiRatioQ8;
+  int      resDaleOk;
+  int      resBufferIsolationOk;
+  int      resStage1Intact;
+  int      resTelemetryOk;
+  int      resArenaBytes;
 };
 
 // --------------------------------------------------------------- QA fixture
@@ -264,6 +303,11 @@ class Engine {
   static int hdcRamBytes() { return (int)sizeof(HdcMemory); }
   const HdcMemory& hdcMemory() const { return hdc_; }
 
+  // --------------------------------------------- Stage 2: LSM reservoir
+  const Reservoir& reservoir() const { return reservoir_; }
+  Reservoir& reservoir() { return reservoir_; }
+  static int reservoirArenaBytes() { return (int)sizeof(Reservoir); }
+
   int timestep() const { return timestep_; }
   int sequenceId() const { return seqId_; }
   int droppedEvents() const { return dropped_; }
@@ -295,6 +339,7 @@ class Engine {
 
  private:
   void stepInternal(bool allowLearning);
+  void stepReservoir();
   void present(const int8_t* vec, bool learn, int reps, int32_t* counts);
   void applyStdp(int pre, int post, bool ltp);
   void homeostaticRenormalize();
@@ -341,6 +386,10 @@ class Engine {
 
   // Stage 1: LifeHD-style Working + Long-Term HDC store (~389 KB, fixed).
   HdcMemory hdc_;
+
+  // Stage 2: LSM reservoir (~160 KB, fixed). Steps alongside the SNN and reads
+  // the same encoded hypervector; it never feeds back into Stage 0/1 state.
+  Reservoir reservoir_;
 
   int8_t   stimulus_[kHdcDim];
   bool     hasStimulus_;

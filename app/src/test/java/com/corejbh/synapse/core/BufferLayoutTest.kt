@@ -75,6 +75,35 @@ class BufferLayoutTest {
     }
 
     @Test
+    fun stage2ReservoirBlockIsAdjacentAndInsideTheBuffer() {
+        assertEquals(38352, BufferLayout.RESERVOIR_TELEMETRY)
+        assertEquals(48, BufferLayout.RESERVOIR_TELEMETRY_BYTES)
+        // Stage 1 ends exactly where Stage 2 begins: no overlap, nothing lost.
+        assertEquals(BufferLayout.HDC_TELEMETRY + BufferLayout.HDC_TELEMETRY_BYTES,
+            BufferLayout.RESERVOIR_TELEMETRY)
+        assertEquals(BufferLayout.TOTAL,
+            BufferLayout.RESERVOIR_TELEMETRY + BufferLayout.RESERVOIR_TELEMETRY_BYTES)
+        // The 12 int32 fields are contiguous from 38352 to 38396.
+        val fields = listOf(
+            BufferLayout.RES_TEL_NEURONS, BufferLayout.RES_TEL_SYNAPSES,
+            BufferLayout.RES_TEL_ACTIVE, BufferLayout.RES_TEL_MEAN_RATE_PPM,
+            BufferLayout.RES_TEL_RHO_PPM, BufferLayout.RES_TEL_EI_RATIO_Q8,
+            BufferLayout.RES_TEL_READOUT_PPM, BufferLayout.RES_TEL_ORDER_CLASS,
+            BufferLayout.RES_TEL_ARENA_BYTES, BufferLayout.RES_TEL_TOTAL_STEPS,
+            BufferLayout.RES_TEL_SATURATIONS, BufferLayout.RES_TEL_STEP_US,
+        )
+        assertEquals(12, fields.size)
+        fields.forEachIndexed { i, off ->
+            assertEquals("field $i", 38352 + i * 4, off)
+            assertEquals("field $i aligned", 0, off % 4)
+        }
+        assertEquals(1024, BufferLayout.RES_NEURONS)
+        assertEquals(1024, BufferLayout.RES_EXCITATORY + BufferLayout.RES_INHIBITORY)
+        assertEquals(819, BufferLayout.RES_EXCITATORY)
+        assertEquals(16384, BufferLayout.RES_SYNAPSES)
+    }
+
+    @Test
     fun documentedOffsetsAreStable() {
         assertEquals(64, BufferLayout.VMEM)
         assertEquals(1088, BufferLayout.THETA)

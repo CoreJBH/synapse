@@ -54,6 +54,28 @@ data class GateResult(
     val hdcDotParityOk: Boolean,
     val hdcArenaOk: Boolean,
     val hdcCorruptOk: Boolean,
+    // ---- Stage 2: LSM reservoir
+    val resPass: Boolean,
+    val resReproIdentical: Int,
+    val resParityOk: Boolean,
+    val resVectorPathNeon: Boolean,
+    val resSteps: Int,
+    val resMeanRatePpm: Int,
+    val resMinRatePpm: Int,
+    val resMaxRatePpm: Int,
+    val resSilentWindows: Int,
+    val resDropped: Int,
+    val resSaturations: Int,
+    val resOrderSeparated: Int,
+    val resOrderPairs: Int,
+    val resRhoPpm: Int,
+    val resRhoVerifyPpm: Int,
+    val resEiRatioQ8: Int,
+    val resDaleOk: Boolean,
+    val resBufferIsolationOk: Boolean,
+    val resStage1Intact: Boolean,
+    val resTelemetryOk: Boolean,
+    val resArenaBytes: Int,
 ) {
     companion object {
         fun from(a: IntArray): GateResult = GateResult(
@@ -93,6 +115,27 @@ data class GateResult(
             hdcDotParityOk = a[33] == 1,
             hdcArenaOk = a[34] == 1,
             hdcCorruptOk = a[35] == 1,
+            resPass = a[36] == 1,
+            resReproIdentical = a[37],
+            resParityOk = a[38] == 1,
+            resVectorPathNeon = a[39] == 1,
+            resSteps = a[40],
+            resMeanRatePpm = a[41],
+            resMinRatePpm = a[42],
+            resMaxRatePpm = a[43],
+            resSilentWindows = a[44],
+            resDropped = a[45],
+            resSaturations = a[46],
+            resOrderSeparated = a[47],
+            resOrderPairs = a[48],
+            resRhoPpm = a[49],
+            resRhoVerifyPpm = a[50],
+            resEiRatioQ8 = a[51],
+            resDaleOk = a[52] == 1,
+            resBufferIsolationOk = a[53] == 1,
+            resStage1Intact = a[54] == 1,
+            resTelemetryOk = a[55] == 1,
+            resArenaBytes = a[56],
         )
     }
 }
@@ -163,6 +206,21 @@ class SynapseCore(private val store: StateStore? = null) {
     fun hdcLastTier(): Int = consistent { buffer.getInt(BufferLayout.HDC_TEL_LAST_TIER) }
     fun hdcLastTag(): Int = consistent { buffer.getInt(BufferLayout.HDC_TEL_LAST_TAG) }
     fun hdcMatchLabel(): String = SynapseNative.nativeHdcMatchLabel()
+
+    // ------------------------------------------ Stage 2: LSM reservoir (38352+)
+    fun resNeurons(): Int = consistent { buffer.getInt(BufferLayout.RES_TEL_NEURONS) }
+    fun resSynapses(): Int = consistent { buffer.getInt(BufferLayout.RES_TEL_SYNAPSES) }
+    fun resActiveCount(): Int = consistent { buffer.getInt(BufferLayout.RES_TEL_ACTIVE) }
+    fun resMeanRatePpm(): Int = consistent { buffer.getInt(BufferLayout.RES_TEL_MEAN_RATE_PPM) }
+    fun resRhoPpm(): Int = consistent { buffer.getInt(BufferLayout.RES_TEL_RHO_PPM) }
+    fun resEiRatioQ8(): Int = consistent { buffer.getInt(BufferLayout.RES_TEL_EI_RATIO_Q8) }
+    fun resReadoutScorePpm(): Int = consistent { buffer.getInt(BufferLayout.RES_TEL_READOUT_PPM) }
+    /** 0 = A→B, 1 = B→A, -1 = no sequence classified yet. */
+    fun resLastOrderClass(): Int = consistent { buffer.getInt(BufferLayout.RES_TEL_ORDER_CLASS) }
+    fun resArenaBytes(): Int = consistent { buffer.getInt(BufferLayout.RES_TEL_ARENA_BYTES) }
+    fun resTotalSteps(): Int = consistent { buffer.getInt(BufferLayout.RES_TEL_TOTAL_STEPS) }
+    fun resSaturations(): Int = consistent { buffer.getInt(BufferLayout.RES_TEL_SATURATIONS) }
+    fun resStepUs(): Int = consistent { buffer.getInt(BufferLayout.RES_TEL_STEP_US) }
 
     fun spikedThisStep(neuron: Int): Boolean = consistent {
         val word = buffer.getInt(BufferLayout.SPIKE_MASK + (neuron / 32) * 4)
@@ -241,11 +299,20 @@ class SynapseCore(private val store: StateStore? = null) {
     fun droppedEventsNow(): Int = SynapseNative.nativeDroppedEvents()
     fun overflowTest(events: Int): Int = SynapseNative.nativeDebugOverflow(events)
     fun runGate(): GateResult = GateResult.from(SynapseNative.nativeRunGate())
+
+    /** Raw engine blob, used by Auto Run to leave the user's state untouched. */
+    fun snapshotState(): ByteArray? = SynapseNative.nativeSerialize()
+    fun restoreState(bytes: ByteArray): Boolean = SynapseNative.nativeDeserialize(bytes)
     fun version(): String = SynapseNative.nativeVersion()
 
     fun reset(seed: Int = SEED) {
-        SynapseNative.nativeReset(seed)
+        resetTransient(seed)
         save()
+    }
+
+    /** Reset without touching the saved file — Auto Run restores the state after. */
+    fun resetTransient(seed: Int = SEED) {
+        SynapseNative.nativeReset(seed)
     }
 
     fun topIncoming(neuronId: Int): List<Pair<Int, Int>> {
@@ -274,6 +341,6 @@ class SynapseCore(private val store: StateStore? = null) {
 
     companion object {
         const val SEED = 42
-        const val NO_LLM_BADGE = "SNN/HDC v0.2 · LifeHD 2-tier · No LLM"
+        const val NO_LLM_BADGE = "SNN/HDC/LSM v0.3 · LifeHD + reservoir · No LLM"
     }
 }

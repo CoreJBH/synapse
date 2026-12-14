@@ -65,6 +65,23 @@ object BufferLayout {
     const val HDC_TEL_LAST_TAG = 38348
     const val HDC_TELEMETRY_BYTES = 48
 
+    // Stage 2: LSM reservoir telemetry, int32 x 12 — the last 48 bytes of the
+    // buffer. Stage 1's block (38304..38352) is never written by Stage 2.
+    const val RESERVOIR_TELEMETRY = 38352
+    const val RES_TEL_NEURONS = 38352      // 1024
+    const val RES_TEL_SYNAPSES = 38356     // 16384
+    const val RES_TEL_ACTIVE = 38360       // spikes in the last step
+    const val RES_TEL_MEAN_RATE_PPM = 38364 // 10,000..200,000 = 1..20 %
+    const val RES_TEL_RHO_PPM = 38368      // 880,000..920,000
+    const val RES_TEL_EI_RATIO_Q8 = 38372  // 1024 == w_I = -4 * w_E
+    const val RES_TEL_READOUT_PPM = 38376  // last order-readout score
+    const val RES_TEL_ORDER_CLASS = 38380  // 0/1, -1 = none
+    const val RES_TEL_ARENA_BYTES = 38384  // sizeof(Reservoir)
+    const val RES_TEL_TOTAL_STEPS = 38388
+    const val RES_TEL_SATURATIONS = 38392
+    const val RES_TEL_STEP_US = 38396      // last reservoir step, microseconds
+    const val RESERVOIR_TELEMETRY_BYTES = 48
+
     // dimensions
     const val NEURONS = 256
     const val L0 = 160
@@ -77,4 +94,10 @@ object BufferLayout {
     const val HDC_WM_SLOTS = 64
     const val HDC_LTM_SLOTS = 256
     const val HDC_CONSOLIDATE_HITS = 3
+    const val RES_NEURONS = 1024
+    const val RES_EXCITATORY = 819
+    const val RES_INHIBITORY = 205
+    const val RES_FANOUT = 16
+    const val RES_SYNAPSES = 16384
+    const val RES_ORDER_CLASSES = 2
 }

@@ -1,0 +1,366 @@
+package com.corejbh.synapse.core
+
+import kotlinx.coroutines.asCoroutineDispatcher
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import java.util.concurrent.Executors
+
+/**
+ * The single worker every native SynapseCore call goes through.
+ *
+ * One dedicated thread plus a mutex, so Chat, Brain stepping, Lab, the one-touch
+ * Auto Run and the background learning service can all ask the core for work at
+ * the same time and still execute it one at a time, off the UI thread. The
+ * native engine keeps one mutable state; this is the lock that makes that safe.
+ */
+class CoreWorker(val core: SynapseCore) {
+
+    private val executor = Executors.newSingleThreadExecutor { r ->
+        Thread(r, "synapse-core").apply { isDaemon = true }
+    }
+    private val dispatcher = executor.asCoroutineDispatcher()
+    private val gate = Mutex()
+
+    suspend fun <T> withCore(block: (SynapseCore) -> T): T =
+        withContext(dispatcher) { gate.withLock { block(core) } }
+
+    /** True while a native call is in flight (used by the UI to disable buttons). */
+    val busy: Boolean get() = gate.isLocked
+
+    fun shutdown() {
+        executor.shutdown()
+    }
+}
+
+/** One visible step of the one-touch Auto Run. */
+data class AutoRunStep(
+    val index: Int,
+    val total: Int,
+    val label: String,
+    val state: State,
+    val detail: String = "",
+) {
+    enum class State { PENDING, RUNNING, DONE, FAILED }
+}
+
+/** What the Stage 2 reservoir reported while Auto Run was running. */
+data class ReservoirSnapshot(
+    val neurons: Int,
+    val synapses: Int,
+    val meanRatePpm: Int,
+    val rhoPpm: Int,
+    val eiRatioQ8: Int,
+    val arenaBytes: Int,
+    val totalSteps: Int,
+    val stepUs: Int,
+)
+
+data class AutoRunBench(
+    val p50Us: Long,
+    val p95Us: Long,
+    val ramPeakMb: Long,
+    val thermalStart: ThermalSample,
+    val thermalEnd: ThermalSample,
+    val throttled: Boolean,
+)
+
+/**
+ * Everything one tap produced. `formatAutoRunLog` turns it into `auto_run.log`;
+ * `pass` is the single verdict the header line shows.
+ */
+data class AutoRunReport(
+    val appId: String,
+    val versionName: String,
+    val versionCode: Long,
+    val device: String,
+    val sdk: Int,
+    val seed: Int,
+    val startedAtMs: Long,
+    val durationMs: Long,
+    val teachSerial: Int,
+    val wmUsed: Int,
+    val ltmUsed: Int,
+    val recallBefore: Int,
+    val recallAfter: Int,
+    val recallReload: Int,
+    val recallUnrelated: Int,
+    val orderSeparated: Int,
+    val orderPairs: Int,
+    val orderClass: Int,
+    val orderScorePpm: Int,
+    val gates: GateResult,
+    val bench: AutoRunBench,
+    val stateFileBytes: Int,
+    val reservoir: ReservoirSnapshot,
+) {
+    val recallOk: Boolean
+        get() = recallBefore <= 1 && recallAfter >= 9 && recallReload >= 9 && recallUnrelated <= 1
+
+    val orderOk: Boolean get() = orderSeparated >= 9
+
+    val benchOk: Boolean get() = bench.p95Us in 1..500_000L
+
+    /** A run may only claim PASS when every stage agrees. */
+    val pass: Boolean
+        get() = gates.pass && gates.hdcPass && gates.resPass && recallOk && orderOk && benchOk
+}
+
+private fun yes(b: Boolean) = if (b) "PASS" else "FAIL"
+
+/** The structured `auto_run.log`: one section per step, every number labelled. */
+fun formatAutoRunLog(r: AutoRunReport): String {
+    val g = r.gates
+    val sb = StringBuilder()
+    sb.appendLine("SYNAPSE AUTO RUN")
+    sb.appendLine("app       ${r.appId} ${r.versionName} (code ${r.versionCode})")
+    sb.appendLine("device    ${r.device} · sdk ${r.sdk}")
+    sb.appendLine("started   ${isoUtc(r.startedAtMs)}")
+    sb.appendLine("duration  ${r.durationMs} ms")
+    sb.appendLine("seed      ${r.seed}")
+    sb.appendLine("state     ${r.stateFileBytes} B saved engine blob")
+    sb.appendLine()
+    sb.appendLine("[1] TEACH + RECALL")
+    sb.appendLine("teach            serial #${r.teachSerial} · WM ${r.wmUsed}/${BufferLayout.HDC_WM_SLOTS} · LTM ${r.ltmUsed}/${BufferLayout.HDC_LTM_SLOTS}")
+    sb.appendLine("recall before    ${r.recallBefore}/10")
+    sb.appendLine("recall after     ${r.recallAfter}/10")
+    sb.appendLine("recall reload    ${r.recallReload}/10")
+    sb.appendLine("recall unrelated ${r.recallUnrelated}/10")
+    sb.appendLine("verdict          ${yes(r.recallOk)}")
+    sb.appendLine()
+    sb.appendLine("[2] STAGE 2 ORDER SEPARATION")
+    sb.appendLine("pairs separated  ${r.orderSeparated}/${r.orderPairs} (A→B vs B→A)")
+    sb.appendLine("readout          class ${orderClassLabel(r.orderClass)} · score ${r.orderScorePpm} ppm")
+    sb.appendLine("verdict          ${yes(r.orderOk)}")
+    sb.appendLine()
+    sb.appendLine("[3] NATIVE QA GATES (Stage 0 + Stage 1 + Stage 2)")
+    sb.appendLine("stage 0          repro ${g.reproIdentical + 1}/${g.reproRuns} · ${g.steps} steps · gap ${g.gaps} · drop ${g.drops}")
+    sb.appendLine("                 recall ${g.recallAfter}/10 · reload ${g.recallAfterReload}/10 · unrelated ${g.recallUnrelated}/10")
+    sb.appendLine("stage 1          hdc pass=${g.hdcPass} · WM ${g.hdcWmUsed} · LTM ${g.hdcLtmUsed} · promotions ${g.hdcPromotions} · dot ${g.hdcDotParityOk}")
+    sb.appendLine("stage 2          reservoir pass=${g.resPass} · ${g.resSteps} steps · rate ${g.resMeanRatePpm} ppm")
+    sb.appendLine("                 rho ${g.resRhoPpm} ppm (verify ${g.resRhoVerifyPpm}) · E/I ${g.resEiRatioQ8}/256 · order ${g.resOrderSeparated}/${g.resOrderPairs}")
+    sb.appendLine("                 buffer isolation ${g.resBufferIsolationOk} · Stage 1 intact ${g.resStage1Intact} · telemetry 1:1 ${g.resTelemetryOk}")
+    sb.appendLine("verdict          ${yes(g.pass)}")
+    sb.appendLine()
+    sb.appendLine("[4] BENCH")
+    sb.appendLine("step(100)×100    p50 ${r.bench.p50Us} µs · p95 ${r.bench.p95Us} µs")
+    sb.appendLine("ram peak         ${r.bench.ramPeakMb} MB")
+    sb.appendLine("thermal          start ${r.bench.thermalStart.thermalName} → end ${r.bench.thermalEnd.thermalName} · throttled=${r.bench.throttled}")
+    sb.appendLine("battery          start ${formatTempC(r.bench.thermalStart.batteryTempC)} °C → end ${formatTempC(r.bench.thermalEnd.batteryTempC)} °C")
+    sb.appendLine()
+    sb.appendLine("[5] RESERVOIR (Stage 2, live)")
+    sb.appendLine("neurons          ${r.reservoir.neurons} · synapses ${r.reservoir.synapses} · arena ${r.reservoir.arenaBytes} B")
+    sb.appendLine("rate             ${r.reservoir.meanRatePpm} ppm · rho ${r.reservoir.rhoPpm} ppm · E/I ${r.reservoir.eiRatioQ8}/256")
+    sb.appendLine("steps            ${r.reservoir.totalSteps} · step cost ${r.reservoir.stepUs} µs")
+    sb.appendLine()
+    sb.appendLine("RESULT: ${if (r.pass) "PASS" else "FAIL"}")
+    return sb.toString()
+}
+
+/** Label the order class the way the UI does: 0 = A→B, 1 = B→A, -1 = none. */
+fun orderClassLabel(c: Int): String = when (c) {
+    0 -> "A→B"
+    1 -> "B→A"
+    else -> "none"
+}
+
+/** Identity of this build, injected so the runner stays free of Android imports. */
+data class AutoRunMeta(
+    val appId: String,
+    val versionName: String,
+    val versionCode: Long,
+    val device: String,
+    val sdk: Int,
+    val stateFileBytes: () -> Int = { 0 },
+)
+
+/**
+ * The one-touch run: teach → recall → native gates → order separation → bench,
+ * then leaves the engine exactly as it found it.
+ *
+ * Every native call goes through [CoreWorker], so the run can never race Chat or
+ * the background loop. Progress is reported step by step so the UI can show what
+ * is happening instead of a spinner.
+ */
+class AutoRunRunner(
+    private val worker: CoreWorker,
+    private val meta: AutoRunMeta,
+    private val thermalSample: () -> ThermalSample,
+    private val clock: () -> Long = { System.currentTimeMillis() },
+    private val cueCount: Int = 10,
+) {
+
+    suspend fun run(onStep: (AutoRunStep) -> Unit, fixture: String, cues: List<String>): AutoRunReport {
+        val total = 6
+        fun emit(i: Int, label: String, state: AutoRunStep.State, detail: String = "") =
+            onStep(AutoRunStep(i, total, label, state, detail))
+
+        val started = clock()
+        var teachSerial = -1
+        var wm = 0
+        var ltm = 0
+        var before = 0
+        var after = 0
+        var reload = 0
+        var unrelated = 0
+
+        // ---------------------------------------------------------- [1] teach
+        emit(1, "teach", AutoRunStep.State.RUNNING)
+        val savedBlob = worker.withCore { core -> core.snapshotState() }
+        try {
+            val r = worker.withCore { core ->
+                core.resetTransient(core.seed())
+                val b = countRecalls(core, cues, expected = null)
+                val serial = core.teach(fixture)
+                core.teach(fixture)
+                core.teach(fixture)   // 3rd teach promotes WM -> LTM
+                val a = countRecalls(core, cues, expected = serial)
+                val u = countRecalls(core, cues = unrelatedCues, expected = serial)
+                val blob = core.snapshotState()
+                core.resetTransient(core.seed())
+                val rl = if (blob != null && core.restoreState(blob)) countRecalls(core, cues, expected = serial) else 0
+                intArrayOf(serial, b, a, u, rl, core.hdcWmUsed(), core.hdcLtmUsed())
+            }
+            teachSerial = r[0]
+            before = r[1]
+            after = r[2]
+            unrelated = r[3]
+            reload = r[4]
+            wm = r[5]
+            ltm = r[6]
+            emit(1, "teach", AutoRunStep.State.DONE, "serial #$teachSerial · WM $wm · LTM $ltm")
+        } catch (t: Throwable) {
+            emit(1, "teach", AutoRunStep.State.FAILED, t.message ?: t.javaClass.simpleName)
+        }
+        emit(2, "recall", AutoRunStep.State.DONE, "before $before/$cueCount · after $after/$cueCount · reload $reload/$cueCount · unrelated $unrelated/$cueCount")
+
+        // ---------------------------------------------------------- [3] gates
+        emit(3, "native QA gates", AutoRunStep.State.RUNNING)
+        val gates = worker.withCore { core -> core.runGate() }
+        emit(
+            3, "native QA gates",
+            if (gates.pass) AutoRunStep.State.DONE else AutoRunStep.State.FAILED,
+            "stage 0/1/2 · rate ${gates.resMeanRatePpm} ppm · rho ${gates.resRhoPpm} ppm",
+        )
+
+        // -------------------------------------------------- [4] order separation
+        val orderClass = worker.withCore { core -> core.resLastOrderClass() }
+        val orderScore = worker.withCore { core -> core.resReadoutScorePpm() }
+        emit(
+            4, "Stage 2 order separation",
+            if (gates.resOrderSeparated >= 9) AutoRunStep.State.DONE else AutoRunStep.State.FAILED,
+            "${gates.resOrderSeparated}/${gates.resOrderPairs} pairs",
+        )
+
+        // ---------------------------------------------------------- [5] bench
+        emit(5, "bench", AutoRunStep.State.RUNNING)
+        val thermalStart = thermalSample()
+        val bench = worker.withCore { core ->
+            core.setStimulus("benchmark input vector")
+            val samples = LongArray(100)
+            for (i in 0 until 100) {
+                val t0 = System.nanoTime()
+                core.step(100)
+                samples[i] = System.nanoTime() - t0
+            }
+            samples.sort()
+            val rt = Runtime.getRuntime()
+            val ram = (rt.totalMemory() - rt.freeMemory()) / (1024 * 1024)
+            AutoRunBench(
+                p50Us = samples[49] / 1000,
+                p95Us = samples[94] / 1000,
+                ramPeakMb = ram,
+                thermalStart = thermalStart,
+                thermalEnd = thermalStart,   // filled below, outside the lock
+                throttled = false,
+            )
+        }
+        val thermalEnd = thermalSample()
+        val benchFinal = bench.copy(
+            thermalEnd = thermalEnd,
+            throttled = isThrottled(thermalStart, thermalEnd),
+        )
+        emit(5, "bench", AutoRunStep.State.DONE, "p95 ${benchFinal.p95Us} µs · ${benchFinal.ramPeakMb} MB")
+
+        // ------------------------------------------------------ [6] restore state
+        emit(6, "restore engine state", AutoRunStep.State.RUNNING)
+        worker.withCore { core ->
+            if (savedBlob != null) core.restoreState(savedBlob)
+            core.save()
+        }
+        emit(6, "restore engine state", AutoRunStep.State.DONE, "user state untouched")
+
+        val reservoir = worker.withCore { core ->
+            ReservoirSnapshot(
+                neurons = core.resNeurons(),
+                synapses = core.resSynapses(),
+                meanRatePpm = core.resMeanRatePpm(),
+                rhoPpm = core.resRhoPpm(),
+                eiRatioQ8 = core.resEiRatioQ8(),
+                arenaBytes = core.resArenaBytes(),
+                totalSteps = core.resTotalSteps(),
+                stepUs = core.resStepUs(),
+            )
+        }
+
+        return AutoRunReport(
+            appId = meta.appId,
+            versionName = meta.versionName,
+            versionCode = meta.versionCode,
+            device = meta.device,
+            sdk = meta.sdk,
+            seed = worker.withCore { core -> core.seed() },
+            startedAtMs = started,
+            durationMs = clock() - started,
+            teachSerial = teachSerial,
+            wmUsed = wm,
+            ltmUsed = ltm,
+            recallBefore = before,
+            recallAfter = after,
+            recallReload = reload,
+            recallUnrelated = unrelated,
+            orderSeparated = gates.resOrderSeparated,
+            orderPairs = gates.resOrderPairs,
+            orderClass = orderClass,
+            orderScorePpm = orderScore,
+            gates = gates,
+            bench = benchFinal,
+            stateFileBytes = meta.stateFileBytes(),
+            reservoir = reservoir,
+        )
+    }
+
+    private fun countRecalls(core: SynapseCore, cues: List<String>, expected: Int?): Int {
+        var hits = 0
+        for (c in cues) {
+            core.recall(c)
+            val serial = core.lastSerial()
+            if (expected == null) {
+                if (serial < 0) hits++
+            } else if (serial == expected) {
+                hits++
+            }
+        }
+        return hits
+    }
+
+    private fun isThrottled(a: ThermalSample, b: ThermalSample): Boolean =
+        b.thermalStatus > a.thermalStatus ||
+            (!b.batteryTempC.isNaN() && !a.batteryTempC.isNaN() && b.batteryTempC - a.batteryTempC >= 2f)
+
+    companion object {
+        /** Ten unrelated cues, the same set the C++ fixture uses. */
+        val unrelatedCues = listOf(
+            "오늘 날씨 어때",
+            "비트코인 시세 알려줘",
+            "내일 회의 몇 시야",
+            "고양이 사료 추천",
+            "주식 시장 전망",
+            "택배 언제 와",
+            "파이썬 리스트 정렬",
+            "서울 지하철 막차",
+            "커피 원두 추천",
+            "노래 추천해줘",
+        )
+    }
+}

@@ -26,6 +26,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -38,11 +39,14 @@ import androidx.compose.ui.unit.sp
 import com.corejbh.synapse.R
 import com.corejbh.synapse.core.ChatMessage
 import com.corejbh.synapse.core.ChatStore
+import com.corejbh.synapse.core.CoreWorker
 import com.corejbh.synapse.core.SynapseCore
+import kotlinx.coroutines.launch
 
 @Composable
 fun ChatScreen(
     core: SynapseCore,
+    worker: CoreWorker,
     chat: ChatStore,
     conversationId: String,
     modeSnn: Boolean,
@@ -58,16 +62,15 @@ fun ChatScreen(
         mutableStateOf(chat.conversation(conversationId)?.messages ?: emptyList())
     }
     val listState = rememberLazyListState()
+    val scope = rememberCoroutineScope()
+    var sending by remember { mutableStateOf(false) }
 
-    fun send() {
-        val text = input.trim()
-        if (text.isEmpty()) return
-        val now = System.currentTimeMillis()
-        chat.append(conversationId, ChatMessage(now, "user", text, timeMs = now))
+    // Kept as a local function of the composable so the strings and the mode
+    // stay exactly where the screen already reads them.
+    fun replyFor(core: SynapseCore, text: String, now: Long): ChatMessage {
         core.setStimulus(text)
         core.step(24)
-
-        val reply: ChatMessage = when {
+        return when {
             !modeSnn -> ChatMessage(
                 now + 1, "core", context.getString(R.string.chat_echo, text)
             )
@@ -123,9 +126,25 @@ fun ChatScreen(
                 ChatMessage(now + 1, "core", builder.toString(), score, matched)
             }
         }
-        chat.append(conversationId, reply)
-        messages = chat.conversation(conversationId)?.messages ?: messages
+    }
+
+    fun send() {
+        if (sending) return
+        val text = input.trim()
+        if (text.isEmpty()) return
+        val now = System.currentTimeMillis()
+        chat.append(conversationId, ChatMessage(now, "user", text, timeMs = now))
         input = ""
+        sending = true
+        scope.launch {
+            // One worker for the whole turn: the native engine is stepped and
+            // taught here, never on the UI thread and never beside the
+            // background learner.
+            val reply: ChatMessage = worker.withCore { core -> replyFor(core, text, now) }
+            chat.append(conversationId, reply)
+            messages = chat.conversation(conversationId)?.messages ?: messages
+            sending = false
+        }
     }
 
     LaunchedEffect(messages.size) {
