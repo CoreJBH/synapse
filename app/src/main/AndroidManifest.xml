@@ -5,7 +5,11 @@
          for no network permission at all. The only permissions are the ones a
          foreground service needs to keep learning while the app is not open. -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
-    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
+    <!-- specialUse, not dataSync: Android 15+ caps dataSync foreground services at
+         a hard 6 hours per 24 h, which killed background learning while the phone
+         sat in a pocket all day. This service never transfers data over a network
+         (Synapse holds no INTERNET permission); it runs local SNN/HDC learning. -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
 
     <application
@@ -29,12 +33,19 @@
             </intent-filter>
         </activity>
 
-        <!-- Background auto-learning. dataSync on purpose: it is local compute
-             writing a checkpoint to filesDir, never a network transfer. -->
+        <!-- Background auto-learning. specialUse on purpose: it is local SNN/HDC
+             compute writing a checkpoint to filesDir, never a network transfer,
+             and dataSync is hard-capped at 6 h/day on Android 15+. stopWithTask
+             keeps the service (and its card) alive when the task is swiped away. -->
         <service
             android:name=".bg.BgLearningService"
             android:exported="false"
-            android:foregroundServiceType="dataSync" />
+            android:foregroundServiceType="specialUse"
+            android:stopWithTask="false">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="On-device SNN/HDC continuous background learning with thermal and battery guard" />
+        </service>
     </application>
 
 </manifest>

@@ -9,7 +9,9 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.os.Build
+import android.os.Handler
 import android.os.IBinder
+import android.os.Looper
 import androidx.core.app.NotificationCompat
 import com.corejbh.synapse.BuildConfig
 import com.corejbh.synapse.MainActivity
@@ -19,6 +21,8 @@ import com.corejbh.synapse.core.BgCard
 import com.corejbh.synapse.core.BgCommand
 import com.corejbh.synapse.core.BgCycle
 import com.corejbh.synapse.core.BgLearningController
+import com.corejbh.synapse.core.BgSession
+import com.corejbh.synapse.core.BgSessionGate
 import com.corejbh.synapse.core.BgStep
 import com.corejbh.synapse.core.CoreWorker
 import com.corejbh.synapse.core.GuardDecision
@@ -44,7 +48,7 @@ import java.io.File
  * through the process-wide [CoreWorker], so it can never overlap Chat, Lab or a
  * one-touch Auto Run. The guard decides between:
  *
- *   NORMAL    100 ms run / 200 ms rest
+ *   NORMAL    100 ms run / 1000 ms rest
  *   THROTTLE   20 ms run / 800 ms rest
  *   PAUSE     checkpoint (atomic save), notification "Cooldown", poll every 5 s
  *             and resume by itself as soon as the phone cools down or charges
@@ -60,6 +64,12 @@ import java.io.File
  *    bring the card back. Only the user turning it on again starts it.
  *  - **the guard's pause** (thermal / battery) keeps the card in "Cooldown" and
  *    resumes on its own, because the user's switch is still on.
+ *
+ * Race guard: an OFF whose checkpoint is slow must never stop the ON that came
+ * after it. Every `onStartCommand` opens a session token in [BgSessionGate], and
+ * the exit path only hides the card and calls `stopSelf(startId)` while its own
+ * token is still the newest one. The service type is `specialUse`, not
+ * `dataSync` (which Android 15+ hard-caps at 6 h per 24 h).
  *
  * Each cycle and each transition is appended to `filesDir/bg_learn.log` with app
  * version, seed, thermal status, battery temperature, pause reason and the
@@ -92,6 +102,16 @@ class BgLearningService : Service() {
     private var cycleIndex = 0
     private var lastCycle: BgCycle? = null
 
+    /** OFF -> ON race guard: only the newest start session may stop the service. */
+    private val gate = BgSessionGate()
+
+    /** The newest `onStartCommand` session (generation + startId), swapped as one reference. */
+    @Volatile
+    private var session: BgSession? = null
+
+    /** Main-thread serialization for the final card sweep + `stopSelf(startId)`. */
+    private val mainHandler = Handler(Looper.getMainLooper())
+
     override fun onCreate() {
         super.onCreate()
         createChannel()
@@ -103,6 +123,10 @@ class BgLearningService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        // Every command opens a new session token. A slow OFF checkpoint from
+        // an earlier session then cannot stop (or un-card) an ON that came after it.
+        val opened = gate.begin(startId)
+        session = opened
         val command = when (intent?.action) {
             ACTION_START -> BgCommand.START
             ACTION_PAUSE -> BgCommand.PAUSE
@@ -113,7 +137,7 @@ class BgLearningService : Service() {
         }
         val step = controller.apply(command)
         if (step.stopService) {
-            stopForUser(step)
+            stopForUser(step, opened)
             return START_NOT_STICKY
         }
         BgLearningSwitch.setEnabled(this, controller.userEnabled)
@@ -130,6 +154,39 @@ class BgLearningService : Service() {
         super.onDestroy()
     }
 
+    /**
+     * API 34+ defensive fallback. `specialUse` has no daily cap, so this should
+     * not fire; if the OS ever signals a timeout anyway, save the checkpoint
+     * atomically and stop cleanly instead of being killed mid-write.
+     */
+    override fun onTimeout(startId: Int, fgsType: Int) {
+        handleTimeout(startId)
+    }
+
+    /** API 35+ single-argument overload; same handler. */
+    override fun onTimeout(startId: Int) {
+        handleTimeout(startId)
+    }
+
+    private fun handleTimeout(startId: Int) {
+        val current = session
+        if (current == null || current.startId != startId) return // an old start command: newer session owns the service
+        stopping = true
+        stopLoop()
+        hideCard()
+        foreground = false
+        val app = SynapseApplication.of(this)
+        val sample = SynapseApplication.sampleThermal(this)
+        val paused = GuardDecision(GuardMode.PAUSE, 0, 0, REASON_TIMEOUT)
+        exitScope.launch {
+            runCatching { app.worker.withCore { core -> core.save() } }
+            runCatching { appendLog(app.worker, sample, paused, "pause", REASON_TIMEOUT) }
+            mainHandler.post {
+                if (gate.claimStop(current)) stopSelf(startId)
+            }
+        }
+    }
+
     // ------------------------------------------------------------- the loop
     private fun startLoop() {
         if (job?.isActive == true) return
@@ -144,7 +201,7 @@ class BgLearningService : Service() {
                     BgCard.NONE -> {
                         // The switch went off underneath the loop: no card may
                         // outlive this cycle, and the loop ends here.
-                        stopForUser(step)
+                        session?.let { stopForUser(step, it) }
                         return@launch
                     }
                     BgCard.IDLE -> Unit
@@ -184,7 +241,7 @@ class BgLearningService : Service() {
      * off, and the loop is cancelled, so nothing can publish a "Cooldown" card
      * afterwards. `BgLearningControllerTest` pins this contract.
      */
-    private fun stopForUser(step: BgStep) {
+    private fun stopForUser(step: BgStep, session: BgSession) {
         // A STOP can also arrive at a service that is not running (the toggle was
         // turned off after the process died): nothing had started, so nothing is
         // checkpointed and no log line is invented.
@@ -199,7 +256,7 @@ class BgLearningService : Service() {
         foreground = false
         BgLearningSwitch.setEnabled(this, false)
         if (!wasRunning) {
-            stopSelf()
+            if (gate.claimStop(session)) stopSelf(session.startId)
             return
         }
         val app = SynapseApplication.of(this)
@@ -209,13 +266,26 @@ class BgLearningService : Service() {
         val paused = GuardDecision(GuardMode.PAUSE, 0, 0, REASON_USER)
         val event = step.logEvent.ifEmpty { "pause" }
         exitScope.launch {
-            // Wait for the loop's last iteration to end, then sweep the shade
-            // once more in case a `notify()` was already in flight.
+            // Wait for the loop's last iteration to end.
             runCatching { running?.join() }
-            hideCard()
+            // If the user turned the switch back ON while this OFF was still
+            // checkpointing, a newer session token owns the card and the
+            // foreground slot: this stale exit must not sweep it or stop it.
+            if (!gate.isCurrent(session)) return@launch
             runCatching { app.worker.withCore { core -> core.save() } }
             runCatching { appendLog(app.worker, sample, paused, event, REASON_USER) }
-            stopSelf()
+            mainHandler.post {
+                // Serialized with onStartCommand on the main thread. The token
+                // check and `stopSelf(startId)` both refuse a stale session:
+                // stopSelf(startId) is additionally ignored by the OS once a
+                // newer start command has arrived.
+                if (gate.claimStop(session)) {
+                    // Sweep the shade once more in case a `notify()` was already
+                    // in flight when the card was first removed.
+                    hideCard()
+                    stopSelf(session.startId)
+                }
+            }
         }
     }
 
@@ -311,8 +381,14 @@ class BgLearningService : Service() {
 
     private fun startInForeground() {
         val n = buildNotification(NotificationPalette.STATE_IDLE, getString(R.string.bg_starting))
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            startForeground(NOTIFICATION_ID, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
+        // specialUse exists from API 34 (Android 14); below that the manifest
+        // type is not enforced and the two-argument call uses the defaults.
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            startForeground(
+                NOTIFICATION_ID,
+                n,
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE,
+            )
         } else {
             startForeground(NOTIFICATION_ID, n)
         }
@@ -371,6 +447,9 @@ class BgLearningService : Service() {
 
         /** The one reason word a user pause writes into `bg_learn.log`. */
         const val REASON_USER = "user"
+
+        /** Reason word for a defensive `onTimeout` clean stop (should not fire for specialUse). */
+        const val REASON_TIMEOUT = "timeout"
 
         const val ACTION_START = "com.corejbh.synapse.bg.START"
         const val ACTION_PAUSE = "com.corejbh.synapse.bg.PAUSE"

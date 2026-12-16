@@ -7,9 +7,14 @@ package com.corejbh.synapse.core
  * RESUME state machine are unit-tested on the JVM without an Android runtime or
  * the native library. The service only feeds samples in and obeys the answer.
  *
- *   NONE / LIGHT (<= 37 °C)                 normal    100 ms run / 200 ms rest
+ *   NONE / LIGHT (<= 37 °C)                 normal    100 ms run / 1000 ms rest
  *   MODERATE (38..40 °C)                    throttle   20 ms run / 800 ms rest
  *   SEVERE+ or >= 41 °C or battery < 20 %   pause      checkpoint, then resume
+ *
+ * NORMAL used to be 100 / 200 ms, which woke the CPU 3.3 times a second all day
+ * on a phone sitting in a pocket. 100 / 1000 ms keeps ~9 % duty (same 100 ms
+ * learning burst, then one second of sleep) so a workday no longer costs the
+ * battery while the thermal / battery thresholds above stay untouched.
  */
 enum class GuardMode { NORMAL, THROTTLE, PAUSE }
 
@@ -44,7 +49,7 @@ data class GuardDecision(
 
 object ThermalGuard {
     const val NORMAL_RUN_MS = 100L
-    const val NORMAL_REST_MS = 200L
+    const val NORMAL_REST_MS = 1000L
     const val THROTTLE_RUN_MS = 20L
     const val THROTTLE_REST_MS = 800L
     const val THROTTLE_TEMP_C = 38f
@@ -130,7 +135,7 @@ data class BgCycle(
  * One line of `bg_learn.log`. Structured, one record per line, greppable:
  *
  *   2026-12-14T18:30:01Z app=0.2.0-mvp(3) seed=42 mode=NORMAL thermal=NONE
- *   battTempC=31.4 level=88 run=100 rest=200 cycle=1 teach=#7 recall=10/10
+ *   battTempC=31.4 level=88 run=100 rest=1000 cycle=1 teach=#7 recall=10/10
  *
  * A transition also records `event=pause reason=…` or `event=resume`.
  */

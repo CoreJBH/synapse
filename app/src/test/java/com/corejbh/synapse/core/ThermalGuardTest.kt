@@ -19,8 +19,18 @@ class ThermalGuardTest {
         val d = ThermalGuard.decide(sample(0, 31.4f, 88))
         assertEquals(GuardMode.NORMAL, d.mode)
         assertEquals(100L, d.runMs)
-        assertEquals(200L, d.restMs)
+        // Battery-friendly cadence: 100 ms run / 1000 ms rest (was 100 / 200,
+        // which woke the CPU 3.3 times a second continuously).
+        assertEquals(1000L, d.restMs)
         assertEquals("NONE", sample(0, 31.4f, 88).thermalName)
+    }
+
+    @Test
+    fun normalDutyCycleStaysUnderTenPercent() {
+        val d = ThermalGuard.decide(sample(0, 31.4f, 88))
+        val duty = d.runMs.toDouble() / (d.runMs + d.restMs).toDouble()
+        assertTrue("NORMAL duty $duty must stay battery friendly (< 0.10)", duty < 0.10)
+        assertTrue("NORMAL must sleep at least a second between bursts", d.restMs >= 1000L)
     }
 
     @Test
