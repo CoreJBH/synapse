@@ -206,4 +206,20 @@
     <string name="lab_brain_expand">원시 레지스터 펼치기</string>
     <string name="lab_brain_collapse">원시 레지스터 접기</string>
     <string name="brain_registers">원시 레지스터</string>
+    <string name="teacher_title">교사 브리지 (Stage B)</string>
+    <string name="teacher_sub">신규·불확실한 턴만 판정합니다. 교사가 쓴 문장은 항상 힌트이고 사실이 아닙니다.</string>
+    <string name="teacher_on">교사 ON</string>
+    <string name="teacher_off">교사 OFF</string>
+    <string name="teacher_judge">대기열 판정</string>
+    <string name="teacher_rollback">마지막 배치 되돌리기</string>
+    <string name="teacher_queue">대기</string>
+    <string name="teacher_quarantine">격리</string>
+    <string name="teacher_applied">적용된 교정</string>
+    <string name="teacher_reinforced">보강(PASS)</string>
+    <string name="teacher_blocked">보호된 사용자 사실</string>
+    <string name="teacher_engine">엔진</string>
+    <string name="teacher_note_drain">판정 %1$d · 적용 %2$d · 격리 %3$d · 차단 %4$d</string>
+    <string name="teacher_note_off">교사가 꺼져 있습니다 — 대기열은 그대로 둡니다</string>
+    <string name="teacher_note_none">대기 중인 항목 없음</string>
+    <string name="teacher_note_rollback">되돌림 %1$d건 · 엔진 복원 %2$s</string>
 </resources>

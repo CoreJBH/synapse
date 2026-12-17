@@ -19,7 +19,18 @@ int32 dot kernel — `vdotq_s32` when the toolchain enables ARMv8.2 dot-product,
 `vmull_s8`/`vpadalq_s16` on plain NEON, the compiler-vectorised loop elsewhere —
 and all of them are gated to agree with the scalar reference bit for bit. While
 the phone is charging or dark and cool, background learning runs a 400/100 ms
-burst instead of 100/1000 ms; the thermal guard still decides first.
+burst instead of 100/1000 ms; the thermal guard still decides first — and an
+*unknown* thermal reading is not a cool one, so it never unlocks burst.
+
+**Stage B** adds an on-device teacher bridge. A local teacher (the deterministic
+rule-based fallback today; a quantised Qwen behind `llama.cpp` later) may judge a
+novel or uncertain turn, but only through a fixed five-field verdict
+(`PASS`/`CORRECT`/`UNCERTAIN`/`REJECT`, correction, reward, confidence,
+`originTag`) and a strict parser plus GBNF grammar. Synapse's prediction is frozen
+*before* the teacher is asked, `confidence < 0.65` goes to a quarantine buffer
+with zero promotions, a `USER_EXPLICIT` fact can never be overwritten, and teacher
+text is always stored as a `TEACHER_HINT` — never as a fact. One batch can be
+rolled back, store and engine state together.
 
 Two destinations, and only two:
 
@@ -31,7 +42,9 @@ Two destinations, and only two:
      gates → order separation → bench → log) with live progress, a Copy button and
      `filesDir/auto_run.log`; the background auto-learning toggle (foreground
      service with a thermal/battery guard: 100/1000 ms → burst 400/100 ms while
-     charging or dark → 20/800 ms → checkpoint & pause, `filesDir/bg_learn.log`).
+     charging or dark → 20/800 ms → checkpoint & pause, `filesDir/bg_learn.log`);
+     and the Stage B teacher bridge line (teacher ON/OFF, queue / quarantine /
+     applied / protected counters, Judge queue, Rollback last batch).
   2. **Brain state** — live WM/LTM, memories, reservoir (rate, rho, E/I, order,
      arena, `logicalStep`, the kernel this build runs); *show raw registers* adds
      the `V_mem`/`theta` scope, spike stream, `dW` table, weight grid, HDC raw

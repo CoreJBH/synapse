@@ -1,0 +1,648 @@
+package com.corejbh.synapse.core
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+/**
+ * Stage B — the teacher bridge, driven through exactly the object the phone runs.
+ *
+ * The five things this file exists to prove (Kaya's Stage B gates):
+ *
+ *   ① the `before` snapshot is frozen before the teacher is asked, and the
+ *      engine moving afterwards cannot rewrite it;
+ *   ② `confidence < 0.65` is quarantined — 0.649 quarantined, 0.650 promoted;
+ *   ③ a `USER_EXPLICIT` fact can never be overwritten by a teacher (and a
+ *      teacher cannot claim that authority for itself);
+ *   ④ `originTag` separation survives a restart, and teacher-off keeps recall
+ *      and rollback working;
+ *   ⑤ malformed JSON / GBNF-schema violations fall back to REJECT, never PASS.
+ */
+class TeacherBridgeTest {
+
+    // --------------------------------------------------------------- fakes
+
+    private class MapKV : KVStore {
+        val map = HashMap<String, String>()
+        override fun getString(key: String): String? = map[key]
+        override fun putString(key: String, value: String) { map[key] = value }
+    }
+
+    private class FakeCore : TeacherCoreApi {
+        var prediction = ""
+        var serial = -1
+        var scorePpm = 0
+        var tier = 0
+        var novel = false
+        var snapshotCount = 0
+        var refuseTeach = false
+        val taught = mutableListOf<String>()
+        var state = byteArrayOf(1)
+        var restores = 0
+        var flushes = 0
+
+        override fun captureSnapshot(prompt: String, topic: String): BeforeSnapshot {
+            snapshotCount++
+            return BeforeSnapshot(
+                prompt = prompt,
+                topic = topic,
+                prediction = prediction,
+                serial = serial,
+                scorePpm = scorePpm,
+                tier = tier,
+                novel = novel,
+                uncertain = serial <= 0 || scorePpm < 420_000,
+                capturedAtMs = 0L,
+            )
+        }
+
+        override fun applyCorrection(text: String): Int {
+            if (refuseTeach) return -1
+            taught += text
+            state = state + byteArrayOf(text.length.toByte())
+            return taught.size
+        }
+
+        override fun captureEngineState(): ByteArray? = state.copyOf()
+        override fun restoreEngineState(bytes: ByteArray): Boolean {
+            state = bytes.copyOf()
+            restores++
+            return true
+        }
+
+        override fun flush() { flushes++ }
+    }
+
+    private class ScriptedTeacher(private var raw: String) : TeacherEngine {
+        val seen = mutableListOf<TeacherCase>()
+        override val name: String = "scripted"
+        override fun judge(case: TeacherCase): String {
+            seen += case
+            return raw
+        }
+        fun answer(next: String) { raw = next }
+    }
+
+    private var tick = 0L
+
+    private fun bridge(
+        core: TeacherCoreApi,
+        engine: TeacherEngine,
+        kv: KVStore = MapKV(),
+    ): TeacherBridge = TeacherBridge(
+        store = TeacherMemoryStore(kv),
+        quarantine = QuarantineStore(kv),
+        engine = engine,
+        core = core,
+        clock = { 10_000L + (tick++) },
+    ).also { it.teacherEnabled = true }
+
+    private fun verdict(
+        kind: TeacherVerdictKind,
+        correction: String = "",
+        rewardPpm: Int = 200_000,
+        confidencePpm: Int = 900_000,
+        origin: OriginTag = OriginTag.TEACHER_HINT,
+    ): String = TeacherVerdictJson.encode(
+        TeacherVerdict(kind, correction, rewardPpm, confidencePpm, origin)
+    )
+
+    private fun teacherCase(topic: String): TeacherCase = TeacherCase(
+        id = 1L,
+        reason = OfferReason.AUTO,
+        before = BeforeSnapshot(
+            prompt = topic,
+            topic = topic,
+            prediction = "",
+            serial = -1,
+            scorePpm = 0,
+            tier = 0,
+            novel = true,
+            uncertain = true,
+            capturedAtMs = 0L,
+        ),
+        reference = "",
+        createdAtMs = 0L,
+    )
+
+    // --------------------------------------------------- ① before is frozen
+
+    @Test
+    fun beforeSnapshotIsFrozenBeforeTheTeacherSeesIt() {
+        val core = FakeCore().apply {
+            prediction = "내 강아지 이름은 콩이야"
+            serial = 1
+            scorePpm = 700_000
+        }
+        val engine = ScriptedTeacher(verdict(TeacherVerdictKind.CORRECT, "내 강아지 이름은 나비야"))
+        val b = bridge(core, engine)
+
+        val prompt = "강아지 이름"
+        val case = b.observe(prompt, userStated = false, reason = OfferReason.POST_TURN)
+        assertNotNull(case)
+
+        // The engine moves after the case was queued — the record must not move.
+        core.prediction = "내 강아지 이름은 나비야"
+        core.serial = 2
+        core.scorePpm = 900_000
+
+        val r = b.drain()
+
+        assertEquals("snapshot is captured once, at observe", 1, core.snapshotCount)
+        assertEquals("내 강아지 이름은 콩이야", engine.seen.single().before.prediction)
+        assertEquals(700_000, engine.seen.single().before.scorePpm)
+        assertEquals(1, r.applied)
+
+        val entry = b.journalFor(r.batchId).single()
+        assertEquals(OriginTag.SYNAPSE_MEMORY, entry.before?.originTag)
+        assertEquals("내 강아지 이름은 콩이야", entry.before?.text)
+        assertEquals(OriginTag.TEACHER_HINT, entry.after.originTag)
+        assertEquals("내 강아지 이름은 나비야", entry.after.text)
+    }
+
+    @Test
+    fun onlyNovelOrUncertainCasesAreOfferedAutomatically() {
+        val core = FakeCore()
+        val b = bridge(core, ScriptedTeacher(verdict(TeacherVerdictKind.PASS)))
+
+        core.serial = 3
+        core.scorePpm = 800_000
+        core.novel = false
+        assertNull("a confident prediction is not worth a teacher", b.observe("사실 A"))
+        assertEquals(0, b.status().pending)
+        assertEquals(1, b.status().skipped)
+
+        core.serial = -1
+        assertNotNull("nothing recalled is an uncertainty", b.observe("사실 A"))
+
+        core.serial = 4
+        core.scorePpm = 800_000
+        core.novel = true
+        assertNotNull("novel counts", b.observe("사실 C"))
+        assertEquals(2, b.status().pending)
+    }
+
+    @Test
+    fun postTurnAndIdleBatchesOfferEvenAConfidentCase() {
+        val core = FakeCore().apply {
+            serial = 7
+            scorePpm = 900_000
+            novel = false
+            prediction = "사실"
+        }
+        val b = bridge(core, ScriptedTeacher(verdict(TeacherVerdictKind.PASS)))
+
+        assertNotNull(b.observe("턴 A", userStated = false, reason = OfferReason.POST_TURN))
+        assertNotNull(b.observe("턴 B", userStated = false, reason = OfferReason.IDLE_CHARGING))
+        assertNull(b.observe("턴 C", userStated = false, reason = OfferReason.AUTO))
+        assertEquals(2, b.status().pending)
+    }
+
+    @Test
+    fun queueIsBoundedAndDeduplicatedByTopic() {
+        val q = TeacherQueue(capacity = 2)
+        assertTrue(q.offer(teacherCase("a")))
+        assertFalse("same topic waits once", q.offer(teacherCase("a")))
+        assertEquals(1, q.duplicates)
+        assertTrue(q.offer(teacherCase("b")))
+        assertFalse("capacity is a hard bound", q.offer(teacherCase("c")))
+        assertEquals(1, q.droppedFull)
+        assertEquals(listOf("a", "b"), q.peek().map { it.before.topic })
+        assertEquals(listOf("a", "b"), q.take(5).map { it.before.topic })
+        assertEquals(0, q.size())
+    }
+
+    // ---------------------------------------- ② confidence gate (0.649/0.650)
+
+    @Test
+    fun confidenceBelowTheGateIsQuarantinedAtExactly0649() {
+        val core = FakeCore()
+        val b = bridge(core, ScriptedTeacher(verdict(TeacherVerdictKind.CORRECT, "나비", confidencePpm = 649_000)))
+        b.observe("강아지 이름", userStated = false, reason = OfferReason.POST_TURN)
+
+        val r = b.drain()
+
+        assertEquals(0, r.applied)
+        assertEquals(1, r.quarantined)
+        assertEquals(0, r.blockedUser)
+        assertTrue("nothing reached the engine", core.taught.isEmpty())
+        assertNull("no fact was created", b.memory("강아지 이름"))
+        assertEquals(1, b.status().quarantine)
+        assertEquals(listOf("confidence-below-gate"), b.quarantined().map { it.reason })
+        assertEquals(0, b.status().applied)
+    }
+
+    @Test
+    fun confidenceAtTheGateIsPromotedAtExactly0650() {
+        val core = FakeCore()
+        val engine = ScriptedTeacher(verdict(TeacherVerdictKind.CORRECT, "나비", confidencePpm = 650_000))
+        val b = bridge(core, engine)
+        b.observe("강아지 이름", userStated = false, reason = OfferReason.POST_TURN)
+
+        val r = b.drain()
+
+        assertEquals(1, r.applied)
+        assertEquals(0, r.quarantined)
+        assertEquals(listOf("나비"), core.taught)
+        val fact = b.memory("강아지 이름")
+        assertNotNull(fact)
+        assertEquals(OriginTag.TEACHER_HINT, fact!!.originTag)
+        assertEquals(650_000, fact.confidencePpm)
+        assertEquals(0, b.status().quarantine)
+        assertEquals(1, b.status().applied)
+    }
+
+    @Test
+    fun theGateIsDecidedByTheDecimalTheTeacherWrote() {
+        // 0.649999 is still below 0.65; 0.650001 is above it. No float rounding.
+        assertEquals(649_999, TeacherVerdictParser.numberToPpm("0.649999"))
+        assertEquals(650_000, TeacherVerdictParser.numberToPpm("0.65"))
+        assertEquals(650_001, TeacherVerdictParser.numberToPpm("0.650001"))
+        assertEquals(1_000_000, TeacherVerdictParser.numberToPpm("1"))
+        assertEquals(-1_000_000, TeacherVerdictParser.numberToPpm("-1.0"))
+    }
+
+    // -------------------------------------------- ③ USER_EXPLICIT wins always
+
+    @Test
+    fun userExplicitFactCannotBeOverwrittenByATeacher() {
+        val core = FakeCore().apply {
+            prediction = "콩이"
+            serial = 1
+            scorePpm = 800_000
+        }
+        val engine = ScriptedTeacher(
+            verdict(TeacherVerdictKind.CORRECT, "나비", rewardPpm = 900_000, confidencePpm = 999_000)
+        )
+        val b = bridge(core, engine)
+
+        b.observe("강아지 이름은 콩이야", userStated = true, reason = OfferReason.POST_TURN)
+        val r = b.drain()
+
+        assertEquals(0, r.applied)
+        assertEquals(1, r.blockedUser)
+        assertTrue(core.taught.isEmpty())
+        val fact = b.memory("강아지 이름은 콩이야")
+        assertEquals(OriginTag.USER_EXPLICIT, fact?.originTag)
+        assertEquals("강아지 이름은 콩이야", fact?.text)
+    }
+
+    @Test
+    fun aTeacherCannotClaimUserOrSynapseAuthority() {
+        for (forged in listOf(OriginTag.USER_EXPLICIT, OriginTag.SYNAPSE_MEMORY)) {
+            val core = FakeCore()
+            val b = bridge(core, ScriptedTeacher(verdict(TeacherVerdictKind.CORRECT, "나비", origin = forged)))
+            b.observe("강아지 이름", userStated = false, reason = OfferReason.POST_TURN)
+
+            val r = b.drain()
+
+            assertEquals("$forged must be refused", 0, r.applied)
+            assertEquals(1, r.rejected)
+            assertNull(b.memory("강아지 이름"))
+            assertTrue(core.taught.isEmpty())
+            assertEquals(listOf("claimed-authority"), b.quarantined().map { it.reason })
+        }
+    }
+
+    @Test
+    fun aNewUserStatementBeatsAnAppliedTeacherHint() {
+        val core = FakeCore()
+        val b = bridge(core, ScriptedTeacher(verdict(TeacherVerdictKind.CORRECT, "나비")))
+        b.observe("강아지 이름", userStated = false, reason = OfferReason.POST_TURN)
+        b.drain()
+        assertEquals(OriginTag.TEACHER_HINT, b.memory("강아지 이름")?.originTag)
+
+        b.recordUserFact("강아지 이름", "강아지 이름은 콩이야")
+        assertEquals(OriginTag.USER_EXPLICIT, b.memory("강아지 이름")?.originTag)
+        assertEquals("강아지 이름은 콩이야", b.memory("강아지 이름")?.text)
+    }
+
+    // --------------------------- ④ origin separation, teacher off, restart, rollback
+
+    @Test
+    fun originTagsStaySeparatedAndTheSupersededTagIsJournaled() {
+        val core = FakeCore().apply {
+            prediction = "오늘 회의는 세 시에 시작해"
+            serial = 4
+            scorePpm = 820_000
+        }
+        val b = bridge(core, ScriptedTeacher(verdict(TeacherVerdictKind.CORRECT, "오늘 회의는 네 시에 시작해")))
+
+        b.recordUserFact("강아지 이름", "콩이")
+        b.observe("회의 시간", userStated = false, reason = OfferReason.POST_TURN)
+        b.observe("새 사실", userStated = false, reason = OfferReason.POST_TURN)
+
+        val r = b.drain()
+
+        assertEquals(2, r.applied)
+        assertEquals(OriginTag.USER_EXPLICIT, b.memory("강아지 이름")?.originTag)
+        assertEquals(OriginTag.TEACHER_HINT, b.memory("회의 시간")?.originTag)
+        assertEquals(OriginTag.TEACHER_HINT, b.memory("새 사실")?.originTag)
+
+        val meeting = b.journalFor(r.batchId).first { it.topic == "회의 시간" }
+        assertEquals(OriginTag.SYNAPSE_MEMORY, meeting.before?.originTag)
+        assertEquals("오늘 회의는 세 시에 시작해", meeting.before?.text)
+        assertEquals(OriginTag.TEACHER_HINT, meeting.after.originTag)
+        assertEquals("오늘 회의는 네 시에 시작해", meeting.after.text)
+    }
+
+    @Test
+    fun teacherOffKeepsFactsRecallAndQueueButAppliesNothing() {
+        val core = FakeCore()
+        val b = bridge(core, ScriptedTeacher(verdict(TeacherVerdictKind.CORRECT, "나비")))
+        b.observe("강아지 이름", userStated = false, reason = OfferReason.POST_TURN)
+        b.drain()
+        assertEquals("나비", b.memory("강아지 이름")?.text)
+
+        b.teacherEnabled = false
+        b.observe("고양이 이름", userStated = false, reason = OfferReason.POST_TURN)
+        assertEquals(0, b.status().pending)
+
+        b.teacherEnabled = true
+        b.observe("고양이 이름", userStated = false, reason = OfferReason.POST_TURN)
+        b.teacherEnabled = false
+
+        val r = b.drain()
+        assertTrue(r.disabled)
+        assertEquals(0, r.judged)
+        assertEquals(1, b.status().pending)
+
+        // Teacher off must not touch what the bridge already knows.
+        assertEquals("나비", b.memory("강아지 이름")?.text)
+        assertEquals(OriginTag.TEACHER_HINT, b.memory("강아지 이름")?.originTag)
+    }
+
+    @Test
+    fun aRestartKeepsFactsTagsCountersQuarantineAndTheSwitch() {
+        val kv = MapKV()
+        val core = FakeCore()
+        val engine = ScriptedTeacher(verdict(TeacherVerdictKind.CORRECT, "나비"))
+        val first = bridge(core, engine, kv)
+        first.observe("강아지 이름", userStated = false, reason = OfferReason.POST_TURN)
+        first.drain()
+        engine.answer(verdict(TeacherVerdictKind.UNCERTAIN, confidencePpm = 900_000))
+        first.observe("모르는 것", userStated = false, reason = OfferReason.POST_TURN)
+        first.drain()
+
+        val second = TeacherBridge(
+            store = TeacherMemoryStore(kv),
+            quarantine = QuarantineStore(kv),
+            engine = ScriptedTeacher(verdict(TeacherVerdictKind.PASS)),
+            core = core,
+            clock = { 20_000L + (tick++) },
+        )
+
+        assertTrue(second.teacherEnabled)
+        assertEquals("나비", second.memory("강아지 이름")?.text)
+        assertEquals(OriginTag.TEACHER_HINT, second.memory("강아지 이름")?.originTag)
+        assertEquals(1, second.status().applied)
+        assertEquals(1, second.status().quarantine)
+        assertEquals("the queued work list is not a fact store", 0, second.status().pending)
+        assertNull(second.memory("모르는 것"))
+    }
+
+    @Test
+    fun rollbackUndoesTheBatchAndTheEngineTeachingEvenWithTheTeacherOff() {
+        val core = FakeCore().apply {
+            prediction = "콩이"
+            serial = 1
+            scorePpm = 800_000
+        }
+        val engine = ScriptedTeacher(verdict(TeacherVerdictKind.CORRECT, "나비"))
+        val b = bridge(core, engine)
+        val engineBeforeBatch = core.state.copyOf()
+
+        b.observe("강아지 이름", userStated = false, reason = OfferReason.POST_TURN)
+        val r = b.drain()
+        assertEquals(listOf("나비"), core.taught)
+        assertEquals(OriginTag.TEACHER_HINT, b.memory("강아지 이름")?.originTag)
+
+        b.teacherEnabled = false
+        val undo = b.rollback(r.batchId)
+
+        assertTrue(undo.found)
+        assertEquals(1, undo.entries)
+        assertTrue("engine checkpoint restored", undo.engineRestored)
+        assertEquals(1, core.restores)
+        assertTrue(core.state.contentEquals(engineBeforeBatch))
+        assertEquals(OriginTag.SYNAPSE_MEMORY, b.memory("강아지 이름")?.originTag)
+        assertEquals("콩이", b.memory("강아지 이름")?.text)
+        assertEquals(1, b.status().rolledBack)
+    }
+
+    @Test
+    fun rollbackUndoesOnlyItsOwnBatch() {
+        val core = FakeCore()
+        val b = bridge(core, ScriptedTeacher(verdict(TeacherVerdictKind.CORRECT, "교정")))
+        b.observe("주제 A", userStated = false, reason = OfferReason.POST_TURN)
+        val first = b.drain()
+        b.observe("주제 B", userStated = false, reason = OfferReason.POST_TURN)
+        val second = b.drain()
+
+        val undo = b.rollback(first.batchId)
+
+        assertTrue(undo.found)
+        assertNull(b.memory("주제 A"))
+        assertEquals("교정", b.memory("주제 B")?.text)
+        assertTrue(b.rollback(second.batchId).found)
+        assertNull(b.memory("주제 B"))
+        assertFalse("a batch can only be undone once", b.rollback(first.batchId).found)
+    }
+
+    // ------------------------------------- ⑤ malformed JSON / schema defence
+
+    @Test
+    fun malformedJsonNeverBecomesAVerdict() {
+        val malformed = listOf(
+            "" to "schema:empty",
+            "not json" to "schema:not-an-object",
+            "{\"verdict\":\"PASS\"}" to "schema:missing-field:correction",
+            "{\"verdict\":\"PASS\",\"correction\":\"\",\"reward\":0,\"confidence\":0.9,\"originTag\":\"TEACHER_HINT\"" to
+                "schema:expected-comma-or-brace",
+            "{\"verdict\":\"PASS\",\"correction\":\"\",\"reward\":0,\"confidence\":0.9,\"originTag\":\"TEACHER_HINT\"} x" to
+                "schema:trailing-data",
+            "[]" to "schema:not-an-object",
+            "{\"verdict\":\"PASS\",\"verdict\":\"REJECT\",\"correction\":\"\",\"reward\":0,\"confidence\":0.9,\"originTag\":\"TEACHER_HINT\"}" to
+                "schema:duplicate-field:verdict",
+            "{\"verdict\":\"PASS\",\"correction\":\"\",\"reward\":0,\"confidence\":0.9,\"originTag\":\"TEACHER_HINT\",\"extra\":1}" to
+                "schema:unknown-field:extra",
+            "{\"verdict\":\"MAYBE\",\"correction\":\"\",\"reward\":0,\"confidence\":0.9,\"originTag\":\"TEACHER_HINT\"}" to
+                "schema:verdict-not-allowed:MAYBE",
+            "{\"verdict\":\"PASS\",\"correction\":\"\",\"reward\":\"0.5\",\"confidence\":0.9,\"originTag\":\"TEACHER_HINT\"}" to
+                "schema:reward-not-a-number",
+            "{\"verdict\":\"PASS\",\"correction\":\"\",\"reward\":0,\"confidence\":0.9,\"originTag\":\"TEACHER\"}" to
+                "schema:origin-not-allowed:TEACHER",
+            "{\"verdict\":\"PASS\",\"correction\":{},\"reward\":0,\"confidence\":0.9,\"originTag\":\"TEACHER_HINT\"}" to
+                "schema:nested-value",
+        )
+        for ((raw, reason) in malformed) {
+            val parsed = TeacherVerdictParser.parse(raw)
+            assertTrue("$raw -> Rejected", parsed is TeacherParse.Rejected)
+            assertEquals(reason, (parsed as TeacherParse.Rejected).reason)
+        }
+    }
+
+    @Test
+    fun outOfRangeNumbersAreRejected() {
+        fun body(reward: String, confidence: String) =
+            "{\"verdict\":\"CORRECT\",\"correction\":\"x\",\"reward\":$reward," +
+                "\"confidence\":$confidence,\"originTag\":\"TEACHER_HINT\"}"
+
+        assertEquals(
+            "schema:reward-out-of-range",
+            (TeacherVerdictParser.parse(body("1.5", "0.9")) as TeacherParse.Rejected).reason,
+        )
+        assertEquals(
+            "schema:reward-out-of-range",
+            (TeacherVerdictParser.parse(body("-1.000001", "0.9")) as TeacherParse.Rejected).reason,
+        )
+        assertEquals(
+            "schema:confidence-out-of-range",
+            (TeacherVerdictParser.parse(body("0", "1.01")) as TeacherParse.Rejected).reason,
+        )
+        assertEquals(
+            "schema:confidence-out-of-range",
+            (TeacherVerdictParser.parse(body("0", "-0.01")) as TeacherParse.Rejected).reason,
+        )
+        assertEquals(
+            "schema:expected-comma-or-brace",
+            (TeacherVerdictParser.parse(body("0", "1e-3")) as TeacherParse.Rejected).reason,
+        )
+        assertEquals(
+            "schema:reward-format",
+            (TeacherVerdictParser.parse(body("01", "0.9")) as TeacherParse.Rejected).reason,
+        )
+    }
+
+    @Test
+    fun aSchemaFailureInTheBridgeIsQuarantinedAndAppliesNothing() {
+        val core = FakeCore()
+        val b = bridge(core, ScriptedTeacher("{\"verdict\":\"PASS\"}"))
+        b.observe("강아지 이름", userStated = false, reason = OfferReason.POST_TURN)
+
+        val r = b.drain()
+
+        assertEquals(1, r.parseFailures)
+        assertEquals(0, r.applied)
+        assertEquals(1, r.rejected)
+        assertTrue(core.taught.isEmpty())
+        assertNull(b.memory("강아지 이름"))
+        assertEquals(1, b.status().quarantine)
+    }
+
+    @Test
+    fun aBlankOrRefusedCorrectionNeverPromotes() {
+        val core = FakeCore()
+        val blank = bridge(core, ScriptedTeacher(verdict(TeacherVerdictKind.CORRECT, "   ")))
+        blank.observe("강아지 이름", userStated = false, reason = OfferReason.POST_TURN)
+        assertEquals(1, blank.drain().rejected)
+        assertNull(blank.memory("강아지 이름"))
+
+        val refusing = FakeCore().apply { refuseTeach = true }
+        val b = bridge(refusing, ScriptedTeacher(verdict(TeacherVerdictKind.CORRECT, "나비")))
+        b.observe("강아지 이름", userStated = false, reason = OfferReason.POST_TURN)
+        val r = b.drain()
+        assertEquals(0, r.applied)
+        assertEquals(1, r.rejected)
+        assertNull("a refused teach is not a fact", b.memory("강아지 이름"))
+    }
+
+    @Test
+    fun passReinforcesAnExistingMemoryWithoutCreatingAFact() {
+        val core = FakeCore().apply {
+            prediction = "콩이"
+            serial = 5
+            scorePpm = 850_000
+        }
+        val b = bridge(core, ScriptedTeacher(verdict(TeacherVerdictKind.PASS, rewardPpm = 300_000)))
+        b.observe("강아지 이름", userStated = false, reason = OfferReason.POST_TURN)
+
+        val r = b.drain()
+
+        assertEquals(0, r.applied)
+        assertEquals(1, r.reinforced)
+        val fact = b.memory("강아지 이름")
+        assertEquals(OriginTag.SYNAPSE_MEMORY, fact?.originTag)
+        assertEquals("콩이", fact?.text)
+        assertEquals(300_000, fact?.rewardPpm)
+        assertTrue(core.taught.isEmpty())
+    }
+
+    @Test
+    fun drainRespectsItsBatchLimit() {
+        val core = FakeCore()
+        val b = bridge(core, ScriptedTeacher(verdict(TeacherVerdictKind.PASS)))
+        for (i in 1..3) b.observe("주제 $i", userStated = false, reason = OfferReason.POST_TURN)
+        val r = b.drain(limit = 2)
+        assertEquals(2, r.judged)
+        assertEquals(1, b.status().pending)
+    }
+
+    // ------------------------------------------------------ schema / grammar
+
+    @Test
+    fun theGrammarAndTheSchemaDescribeTheSameObject() {
+        val gbnf = TEACHER_VERDICT_GBNF
+        for (field in TeacherVerdictSchema.REQUIRED_FIELDS) {
+            assertTrue("$field in grammar", gbnf.contains("\"\\\"$field\\\"\""))
+        }
+        for (literal in TeacherVerdictSchema.VERDICT_LITERALS + TeacherVerdictSchema.ORIGIN_LITERALS) {
+            assertTrue("$literal in grammar", gbnf.contains("\\\"$literal\\\""))
+        }
+        assertEquals(TeacherVerdictSchema.GBNF, TEACHER_VERDICT_GBNF)
+        assertTrue(TEACHER_VERDICT_GBNF.startsWith("root ::="))
+        assertTrue(TEACHER_VERDICT_GBNF.contains("number ::= \"-\"? ( \"0\" | [1-9] [0-9]* )"))
+        assertTrue(TEACHER_VERDICT_GBNF.contains("ws ::= [ \\t\\n\\r]*"))
+    }
+
+    @Test
+    fun everyVerdictAndOriginRoundTripsThroughTheEncoder() {
+        for (kind in TeacherVerdictKind.entries) {
+            for (origin in OriginTag.entries) {
+                val v = TeacherVerdict(kind, "교정 \"텍스트\"\n둘째 줄", -250_000, 650_000, origin)
+                val parsed = TeacherVerdictParser.parse(TeacherVerdictJson.encode(v))
+                assertTrue(parsed is TeacherParse.Accepted)
+                assertEquals(v, (parsed as TeacherParse.Accepted).verdict)
+            }
+        }
+        assertEquals("0.65", TeacherVerdictJson.decimal(650_000))
+        assertEquals("-1", TeacherVerdictJson.decimal(-1_000_000))
+        assertEquals("0", TeacherVerdictJson.decimal(0))
+        assertEquals("0.000001", TeacherVerdictJson.decimal(1))
+    }
+
+    @Test
+    fun theRuleBasedTeacherIsDeterministicAndCannotInvent() {
+        val teacher = RuleBasedTeacher()
+        val known = TeacherCase(
+            id = 1,
+            reason = OfferReason.POST_TURN,
+            before = BeforeSnapshot("p", "t", "콩이", 2, 800_000, 2, false, false, 0),
+            reference = "콩이",
+            createdAtMs = 0,
+        )
+        val first = teacher.judge(known)
+        assertEquals(first, teacher.judge(known))
+        val pass = TeacherVerdictParser.parse(first) as TeacherParse.Accepted
+        assertEquals(TeacherVerdictKind.PASS, pass.verdict.kind)
+
+        val unknown = known.copy(
+            before = known.before.copy(prediction = "", serial = -1, scorePpm = 0, uncertain = true),
+            reference = "",
+        )
+        val uncertain = TeacherVerdictParser.parse(teacher.judge(unknown)) as TeacherParse.Accepted
+        assertEquals(TeacherVerdictKind.UNCERTAIN, uncertain.verdict.kind)
+        assertEquals("", uncertain.verdict.correction)
+
+        val corrected = known.copy(
+            before = known.before.copy(prediction = "나비", serial = 1, scorePpm = 620_000, uncertain = false),
+            reference = "콩이",
+        )
+        val fix = TeacherVerdictParser.parse(teacher.judge(corrected)) as TeacherParse.Accepted
+        assertEquals(TeacherVerdictKind.CORRECT, fix.verdict.kind)
+        assertEquals("콩이", fix.verdict.correction)
+    }
+}

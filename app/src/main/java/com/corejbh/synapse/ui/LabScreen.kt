@@ -49,6 +49,7 @@ import com.corejbh.synapse.core.FileStateStore
 import com.corejbh.synapse.core.Fixtures
 import com.corejbh.synapse.core.GateResult
 import com.corejbh.synapse.core.SynapseCore
+import com.corejbh.synapse.core.TeacherBridge
 import com.corejbh.synapse.core.formatTempC
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -85,6 +86,7 @@ fun LabScreen(
     core: SynapseCore,
     worker: CoreWorker,
     autoRun: AutoRunUi,
+    teacher: TeacherBridge,
     deviceId: String,
     onAutoRun: () -> Unit,
     onOpenDrawer: () -> Unit,
@@ -245,6 +247,8 @@ fun LabScreen(
                         sample.batteryLevelPct,
                     ),
                 )
+                Spacer(Modifier.height(14.dp))
+                TeacherBlock(teacher = teacher, worker = worker)
             }
 
             // ------------------------------------------------- ② Brain state
@@ -580,6 +584,93 @@ fun LabScreen(
 }
 
 // --------------------------------------------------------------- small pieces
+
+/**
+ * Stage B — the teacher bridge, one compact block under Auto Run.
+ *
+ * It shows only what the bridge decides: how many cases wait, how many are
+ * quarantined (confidence < 0.65 or a refused schema), how many corrections were
+ * applied, how many teacher attempts a user fact blocked, and which engine is
+ * judging. The two buttons judge the queue now and undo the last batch; nothing
+ * here adds a destination or a second copy of a control.
+ */
+@Composable
+private fun TeacherBlock(teacher: TeacherBridge, worker: CoreWorker) {
+    val scope = rememberCoroutineScope()
+    var enabled by remember { mutableStateOf(teacher.teacherEnabled) }
+    var status by remember { mutableStateOf(teacher.status()) }
+    var busy by remember { mutableStateOf(false) }
+    var note by remember { mutableStateOf("") }
+    val drainTemplate = stringResource(R.string.teacher_note_drain)
+    val offNote = stringResource(R.string.teacher_note_off)
+    val noneNote = stringResource(R.string.teacher_note_none)
+    val rollbackTemplate = stringResource(R.string.teacher_note_rollback)
+
+    SectionLabel(stringResource(R.string.teacher_title))
+    Text(
+        stringResource(R.string.teacher_sub),
+        color = SynapseMuted,
+        fontSize = 10.sp,
+        modifier = Modifier.padding(bottom = 8.dp),
+    )
+
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        LabButton(if (enabled) stringResource(R.string.teacher_on) else stringResource(R.string.teacher_off)) {
+            enabled = !enabled
+            teacher.teacherEnabled = enabled
+            status = teacher.status()
+            note = ""
+        }
+        LabButton(stringResource(R.string.teacher_judge), !busy) {
+            busy = true
+            scope.launch {
+                val r = worker.withCore { teacher.drain() }
+                status = teacher.status()
+                note = when {
+                    r.disabled -> offNote
+                    r.judged == 0 -> noneNote
+                    else -> drainTemplate.format(r.judged, r.applied, r.quarantined, r.blockedUser)
+                }
+                busy = false
+            }
+        }
+    }
+
+    Spacer(Modifier.height(8.dp))
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        LabButton(stringResource(R.string.teacher_rollback), !busy && status.lastBatchId != 0L) {
+            busy = true
+            scope.launch {
+                val r = worker.withCore { teacher.rollbackLast() }
+                status = teacher.status()
+                note = if (r.found) {
+                    rollbackTemplate.format(r.entries, if (r.engineRestored) "✔" else "—")
+                } else {
+                    noneNote
+                }
+                busy = false
+            }
+        }
+    }
+
+    Spacer(Modifier.height(6.dp))
+    KeyValueRow(stringResource(R.string.teacher_queue), "${status.pending}")
+    KeyValueRow(stringResource(R.string.teacher_quarantine), "${status.quarantine}")
+    KeyValueRow(stringResource(R.string.teacher_applied), "${status.applied}")
+    KeyValueRow(stringResource(R.string.teacher_reinforced), "${status.reinforced}")
+    KeyValueRow(stringResource(R.string.teacher_blocked), "${status.blockedUser}")
+    KeyValueRow(stringResource(R.string.teacher_engine), status.engine)
+
+    if (note.isNotEmpty()) {
+        Text(
+            note,
+            color = SynapseCyan,
+            fontSize = 10.sp,
+            fontFamily = FontFamily.Monospace,
+            modifier = Modifier.padding(top = 8.dp),
+        )
+    }
+}
 
 @Composable
 private fun LabButton(label: String, enabled: Boolean = true, onClick: () -> Unit) {

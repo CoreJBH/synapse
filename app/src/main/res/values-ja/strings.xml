@@ -206,4 +206,20 @@
     <string name="lab_brain_expand">生レジスタを展開</string>
     <string name="lab_brain_collapse">生レジスタを閉じる</string>
     <string name="brain_registers">生レジスタ</string>
+    <string name="teacher_title">教師ブリッジ (Stage B)</string>
+    <string name="teacher_sub">新規・不確実なターンだけを判定します。教師の文は常にヒントで、事実ではありません。</string>
+    <string name="teacher_on">教師 ON</string>
+    <string name="teacher_off">教師 OFF</string>
+    <string name="teacher_judge">キューを判定</string>
+    <string name="teacher_rollback">最後のバッチを元に戻す</string>
+    <string name="teacher_queue">待機</string>
+    <string name="teacher_quarantine">隔離</string>
+    <string name="teacher_applied">適用した修正</string>
+    <string name="teacher_reinforced">強化 (PASS)</string>
+    <string name="teacher_blocked">保護されたユーザー事実</string>
+    <string name="teacher_engine">エンジン</string>
+    <string name="teacher_note_drain">判定 %1$d · 適用 %2$d · 隔離 %3$d · ブロック %4$d</string>
+    <string name="teacher_note_off">教師はオフです — キューは保持します</string>
+    <string name="teacher_note_none">待機中の項目なし</string>
+    <string name="teacher_note_rollback">ロールバック %1$d件 · エンジン復元 %2$s</string>
 </resources>

@@ -7,6 +7,8 @@ import com.corejbh.synapse.core.DeviceIds
 import com.corejbh.synapse.core.FileStateStore
 import com.corejbh.synapse.core.PrefsKV
 import com.corejbh.synapse.core.SynapseCore
+import com.corejbh.synapse.core.SynapseTeacherCore
+import com.corejbh.synapse.core.TeacherBridge
 import com.corejbh.synapse.core.ThermalSample
 import android.content.Context
 import android.content.Intent
@@ -29,6 +31,14 @@ class SynapseApplication : Application() {
     lateinit var worker: CoreWorker
         private set
 
+    /**
+     * Stage B: the teacher bridge. It shares the one native engine through the
+     * worker, and its own store lives in the same `synapse` prefs, so the switch,
+     * facts and counters survive a restart.
+     */
+    lateinit var teacher: TeacherBridge
+        private set
+
     /** Stable per-install id the sync preview compares ('this phone' vs 'the file'). */
     private lateinit var deviceIds: DeviceIds
     val deviceId: String get() = deviceIds.deviceId()
@@ -39,6 +49,7 @@ class SynapseApplication : Application() {
         chat = ChatStore(PrefsKV(this))
         worker = CoreWorker(core)
         deviceIds = DeviceIds(PrefsKV(this))
+        teacher = TeacherBridge.forDevice(PrefsKV(this), SynapseTeacherCore(core))
     }
 
     companion object {

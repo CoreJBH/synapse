@@ -206,4 +206,20 @@
     <string name="lab_brain_expand">show raw registers</string>
     <string name="lab_brain_collapse">hide raw registers</string>
     <string name="brain_registers">raw registers</string>
+    <string name="teacher_title">Teacher bridge (Stage B)</string>
+    <string name="teacher_sub">An on-device judge for novel or uncertain turns. Its text is always a hint, never a fact.</string>
+    <string name="teacher_on">teacher ON</string>
+    <string name="teacher_off">teacher OFF</string>
+    <string name="teacher_judge">Judge queue</string>
+    <string name="teacher_rollback">Rollback last batch</string>
+    <string name="teacher_queue">pending</string>
+    <string name="teacher_quarantine">quarantined</string>
+    <string name="teacher_applied">applied corrections</string>
+    <string name="teacher_reinforced">reinforced (PASS)</string>
+    <string name="teacher_blocked">user facts protected</string>
+    <string name="teacher_engine">engine</string>
+    <string name="teacher_note_drain">judged %1$d · applied %2$d · quarantined %3$d · blocked %4$d</string>
+    <string name="teacher_note_off">teacher is off — the queue is held</string>
+    <string name="teacher_note_none">nothing queued</string>
+    <string name="teacher_note_rollback">rolled back %1$d · engine restored %2$s</string>
 </resources>

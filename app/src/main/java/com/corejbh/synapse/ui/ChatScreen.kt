@@ -42,6 +42,7 @@ import com.corejbh.synapse.core.ChatMessage
 import com.corejbh.synapse.core.ChatStore
 import com.corejbh.synapse.core.CoreWorker
 import com.corejbh.synapse.core.SynapseCore
+import com.corejbh.synapse.core.TeacherBridge
 import kotlinx.coroutines.launch
 
 @Composable
@@ -49,6 +50,7 @@ fun ChatScreen(
     core: SynapseCore,
     worker: CoreWorker,
     chat: ChatStore,
+    teacher: TeacherBridge?,
     conversationId: String,
     modeSnn: Boolean,
     onModeChange: (Boolean) -> Unit,
@@ -140,7 +142,18 @@ fun ChatScreen(
             // One worker for the whole turn: the native engine is stepped and
             // taught here, never on the UI thread and never beside the
             // background learner.
-            val reply: ChatMessage = worker.withCore { core -> replyFor(core, text, now) }
+            val reply: ChatMessage = worker.withCore { core ->
+                val message = replyFor(core, text, now)
+                // Stage B: the turn is now a fact (USER_EXPLICIT) and, if it was
+                // novel or uncertain, a teacher case. The `before` snapshot is
+                // taken inside observe, before any teacher exists in this flow.
+                try {
+                    if (modeSnn) teacher?.observe(text)
+                } catch (t: Throwable) {
+                    // The teacher bridge must never break a chat turn.
+                }
+                message
+            }
             chat.append(conversationId, reply)
             messages = chat.conversation(conversationId)?.messages ?: messages
             sending = false

@@ -1,0 +1,963 @@
+package com.corejbh.synapse.core
+
+import java.util.ArrayDeque
+import java.util.Locale
+
+/**
+ * Stage B — on-device teacher bridge.
+ *
+ * A small local teacher (a quantised Qwen through `llama.cpp` later, or the
+ * deterministic [RuleBasedTeacher] shipped today) may judge what Synapse just
+ * predicted. It never gets to teach directly: every answer goes through
+ *
+ *   1. a **frozen `before` snapshot** — Synapse's prediction is recorded before
+ *      the teacher is asked, so "what did the teacher improve?" can be answered
+ *      later without asking the engine again;
+ *   2. a **queue of genuine uncertainties** — novel or low-confidence cases, or
+ *      the post-turn / idle-charging batch, never every simulation step;
+ *   3. a **strict verdict** ([TeacherVerdictParser]) with exactly five fields;
+ *   4. three safety gates — confidence `< 0.65` goes to [QuarantineStore] only,
+ *      a `USER_EXPLICIT` fact can never be overwritten, and teacher text is
+ *      always stored under [OriginTag.TEACHER_HINT] (never as a fact);
+ *   5. a journal, so one batch can be rolled back — store and engine state both.
+ *
+ * Everything in this file is pure Kotlin: no Android, no native call, no clock
+ * of its own. `TeacherBridgeTest` drives exactly the object the phone runs.
+ */
+
+/** Why a case was offered to the teacher. */
+enum class OfferReason {
+    /** Only a novel or uncertain prediction is worth a teacher's time. */
+    AUTO,
+
+    /** A chat turn just finished: judge it in the next batch. */
+    POST_TURN,
+
+    /** Idle / charging (Wake-Sleep): the whole queue is judged in one go. */
+    IDLE_CHARGING,
+}
+
+/** A topic key: normalised, bounded, so two wordings of one fact meet. */
+object TeacherKeys {
+    fun of(text: String): String {
+        val normalised = text.trim()
+            .lowercase(Locale.ROOT)
+            .replace(Regex("\\s+"), " ")
+        return if (normalised.length <= 96) normalised else normalised.take(96)
+    }
+}
+
+/**
+ * Synapse's answer **before** the teacher was asked. Immutable on purpose: the
+ * case carries a copy, so nothing the engine does later can rewrite history.
+ */
+data class BeforeSnapshot(
+    val prompt: String,
+    val topic: String,
+    val prediction: String,
+    val serial: Int,
+    val scorePpm: Int,
+    val tier: Int,
+    val novel: Boolean,
+    val uncertain: Boolean,
+    val capturedAtMs: Long,
+)
+
+/** One queued question for the teacher, snapshot already frozen. */
+data class TeacherCase(
+    val id: Long,
+    val reason: OfferReason,
+    val before: BeforeSnapshot,
+    /** What the case is *about*, when the caller knows (background fact, replay). */
+    val reference: String,
+    val createdAtMs: Long,
+)
+
+/** What the bridge needs from the device. [SynapseCore] is adapted in `AndroidTeacher.kt`. */
+interface TeacherCoreApi {
+    fun captureSnapshot(prompt: String, topic: String): BeforeSnapshot
+
+    /**
+     * Promote a correction into the real memory (teach + HDC remember).
+     * Returns the memory serial, or -1 when the engine refused (learning off).
+     */
+    fun applyCorrection(text: String): Int
+
+    /** Whole-engine checkpoint before a batch, so a rollback can undo the teaching. */
+    fun captureEngineState(): ByteArray? = null
+    fun restoreEngineState(bytes: ByteArray): Boolean = false
+
+    /** One durable checkpoint after a batch. */
+    fun flush() {}
+}
+
+/** A teacher. Returns **raw JSON text**, so the parser is exercised in production too. */
+interface TeacherEngine {
+    val name: String
+    fun judge(case: TeacherCase): String
+}
+
+/**
+ * The deterministic on-device fallback teacher.
+ *
+ * It has no world knowledge and cannot invent a fact: it can only restate the
+ * `reference` it was handed, approve a confident match, or say UNCERTAIN. That
+ * is enough to prove the bridge end-to-end on a phone today, and it is the bar a
+ * small local LLM must not fall below when it is plugged in.
+ */
+class RuleBasedTeacher(
+    private val passConfidencePpm: Int = 720_000,
+    private val correctConfidencePpm: Int = 680_000,
+    private val uncertainConfidencePpm: Int = 480_000,
+) : TeacherEngine {
+
+    override val name: String = "rule-based-device"
+
+    override fun judge(case: TeacherCase): String {
+        val b = case.before
+        val reference = case.reference.trim()
+        val verdict = when {
+            reference.isEmpty() && (b.uncertain || b.novel) ->
+                TeacherVerdict(TeacherVerdictKind.UNCERTAIN, "", 0, uncertainConfidencePpm, OriginTag.TEACHER_QUARANTINE)
+
+            reference.isNotEmpty() && b.uncertain ->
+                TeacherVerdict(TeacherVerdictKind.CORRECT, reference, 180_000, correctConfidencePpm, OriginTag.TEACHER_HINT)
+
+            reference.isNotEmpty() && b.novel ->
+                TeacherVerdict(TeacherVerdictKind.CORRECT, reference, 250_000, correctConfidencePpm, OriginTag.TEACHER_HINT)
+
+            reference.isNotEmpty() && b.prediction.isNotBlank() &&
+                TeacherKeys.of(reference) != TeacherKeys.of(b.prediction) ->
+                TeacherVerdict(TeacherVerdictKind.CORRECT, reference, 150_000, correctConfidencePpm, OriginTag.TEACHER_HINT)
+
+            b.prediction.isNotBlank() ->
+                TeacherVerdict(TeacherVerdictKind.PASS, "", 120_000, passConfidencePpm, OriginTag.TEACHER_HINT)
+
+            else ->
+                TeacherVerdict(TeacherVerdictKind.UNCERTAIN, "", 0, uncertainConfidencePpm, OriginTag.TEACHER_QUARANTINE)
+        }
+        return TeacherVerdictJson.encode(verdict)
+    }
+}
+
+/**
+ * The batch queue. Bounded, deduplicated by topic, FIFO.
+ *
+ * A duplicate keeps the **earlier** case: its `before` snapshot is the oldest
+ * honest record of what Synapse believed, which is the whole point of pinning.
+ */
+class TeacherQueue(val capacity: Int = 64) {
+
+    private val items = ArrayDeque<TeacherCase>()
+    var duplicates: Int = 0
+        private set
+    var droppedFull: Int = 0
+        private set
+
+    @Synchronized
+    fun offer(case: TeacherCase): Boolean {
+        if (items.any { it.before.topic == case.before.topic }) {
+            duplicates++
+            return false
+        }
+        if (items.size >= capacity) {
+            // Drop the new case, not a queued one: the queued case already has a
+            // frozen `before` and may be the only record of an early uncertainty.
+            droppedFull++
+            return false
+        }
+        items.addLast(case)
+        return true
+    }
+
+    @Synchronized
+    fun take(limit: Int): List<TeacherCase> {
+        val out = ArrayList<TeacherCase>(minOf(limit, items.size))
+        while (out.size < limit && items.isNotEmpty()) out.add(items.removeFirst())
+        return out
+    }
+
+    @Synchronized
+    fun peek(): List<TeacherCase> = items.toList()
+
+    @Synchronized
+    fun clear() = items.clear()
+
+    @Synchronized
+    fun size(): Int = items.size
+}
+
+/** One fact, as the bridge currently believes it. Exactly one origin per topic. */
+data class TeacherMemory(
+    val topic: String,
+    val text: String,
+    val originTag: OriginTag,
+    val confidencePpm: Int,
+    val rewardPpm: Int,
+    val updatedAtMs: Long,
+    val serial: Int = -1,
+)
+
+/** Teacher output that never became a fact. Kept for inspection, never recalled. */
+data class TeacherQuarantineEntry(
+    val topic: String,
+    val text: String,
+    val reason: String,
+    val confidencePpm: Int,
+    val rewardPpm: Int,
+    val atMs: Long,
+    val raw: String,
+)
+
+/** One applied store mutation, with what the topic looked like before it. */
+data class TeacherJournalEntry(
+    val batchId: Long,
+    val topic: String,
+    val before: TeacherMemory?,
+    val after: TeacherMemory,
+)
+
+/** What the bridge has done, cumulative since the first answer. */
+class TeacherCounters {
+    var offered: Int = 0
+    var enqueued: Int = 0
+    var skipped: Int = 0
+    var judged: Int = 0
+    var applied: Int = 0
+    var quarantined: Int = 0
+    var blockedUser: Int = 0
+    var rejected: Int = 0
+    var reinforced: Int = 0
+    var rolledBack: Int = 0
+    var parseFailures: Int = 0
+}
+
+/** `put` answer: was it stored, and what was there before. */
+data class PutResult(val stored: Boolean, val previous: TeacherMemory?)
+
+/**
+ * The fact store the bridge owns.
+ *
+ * **One origin per topic.** [OriginTag.USER_EXPLICIT] is absolute: nothing but
+ * another user statement replaces it (the refusal is inside [put], so a bug in
+ * the bridge cannot overwrite it either). Teacher text always lands as
+ * [OriginTag.TEACHER_HINT]; a superseded fact survives in the journal.
+ *
+ * Persisted through [KVStore] so a restart keeps every fact, its tag, the
+ * enabled switch and the counters.
+ */
+class TeacherMemoryStore(private val kv: KVStore? = null) {
+
+    private val items = LinkedHashMap<String, TeacherMemory>()
+    private val journal = ArrayDeque<TeacherJournalEntry>()
+    val counters = TeacherCounters()
+
+    var enabled: Boolean = false
+        private set
+
+    init {
+        load()
+    }
+
+    @Synchronized
+    fun put(item: TeacherMemory): PutResult {
+        val previous = items[item.topic]
+        if (previous != null &&
+            previous.originTag == OriginTag.USER_EXPLICIT &&
+            item.originTag != OriginTag.USER_EXPLICIT
+        ) {
+            return PutResult(stored = false, previous = previous)
+        }
+        items[item.topic] = item
+        return PutResult(stored = true, previous = previous)
+    }
+
+    /** A user statement may replace a user fact; it never meets [put]'s refusal. */
+    @Synchronized
+    fun putUserExplicit(topic: String, text: String, atMs: Long, confidencePpm: Int = 1_000_000): PutResult {
+        val previous = items[topic]
+        items[topic] = TeacherMemory(
+            topic = topic,
+            text = text,
+            originTag = OriginTag.USER_EXPLICIT,
+            confidencePpm = confidencePpm,
+            rewardPpm = previous?.rewardPpm ?: 0,
+            updatedAtMs = atMs,
+        )
+        return PutResult(stored = true, previous = previous)
+    }
+
+    @Synchronized
+    fun putSynapseMemory(topic: String, text: String, atMs: Long, confidencePpm: Int, serial: Int): PutResult {
+        val previous = items[topic]
+        if (previous?.originTag == OriginTag.USER_EXPLICIT) return PutResult(stored = false, previous = previous)
+        items[topic] = TeacherMemory(
+            topic = topic,
+            text = text,
+            originTag = OriginTag.SYNAPSE_MEMORY,
+            confidencePpm = confidencePpm,
+            rewardPpm = previous?.rewardPpm ?: 0,
+            updatedAtMs = atMs,
+            serial = serial,
+        )
+        return PutResult(stored = true, previous = previous)
+    }
+
+    @Synchronized
+    fun remove(topic: String): TeacherMemory? = items.remove(topic)
+
+    @Synchronized
+    fun get(topic: String): TeacherMemory? = items[topic]
+
+    @Synchronized
+    fun all(): List<TeacherMemory> = items.values.toList()
+
+    @Synchronized
+    fun size(): Int = items.size
+
+    @Synchronized
+    fun setEnabled(value: Boolean) {
+        enabled = value
+    }
+
+    @Synchronized
+    fun addJournal(entry: TeacherJournalEntry) {
+        journal.addLast(entry)
+        while (journal.size > JOURNAL_CAP) journal.removeFirst()
+    }
+
+    @Synchronized
+    fun journalFor(batchId: Long): List<TeacherJournalEntry> = journal.filter { it.batchId == batchId }
+
+    // ------------------------------------------------------------ persistence
+    @Synchronized
+    fun save() {
+        val target = kv ?: return
+        val sb = StringBuilder("v1\n")
+        sb.append("E\t").append(if (enabled) 1 else 0).append('\n')
+        sb.append("C\t")
+            .append(counters.offered).append('\t')
+            .append(counters.enqueued).append('\t')
+            .append(counters.skipped).append('\t')
+            .append(counters.judged).append('\t')
+            .append(counters.applied).append('\t')
+            .append(counters.quarantined).append('\t')
+            .append(counters.blockedUser).append('\t')
+            .append(counters.rejected).append('\t')
+            .append(counters.reinforced).append('\t')
+            .append(counters.rolledBack).append('\t')
+            .append(counters.parseFailures).append('\n')
+        for (m in items.values) {
+            sb.append("M\t").append(escape(m.topic)).append('\t')
+                .append(m.originTag.name).append('\t')
+                .append(m.confidencePpm).append('\t')
+                .append(m.rewardPpm).append('\t')
+                .append(m.updatedAtMs).append('\t')
+                .append(m.serial).append('\t')
+                .append(escape(m.text)).append('\n')
+        }
+        target.putString(KEY, sb.toString())
+    }
+
+    private fun load() {
+        val raw = kv?.getString(KEY) ?: return
+        if (!raw.startsWith("v1\n")) return
+        try {
+            for (line in raw.substring(3).split('\n')) {
+                if (line.isEmpty()) continue
+                val p = line.split('\t')
+                when (p[0]) {
+                    "E" -> enabled = p.getOrNull(1) == "1"
+                    "C" -> if (p.size >= 12) {
+                        counters.offered = p[1].toIntOrNull() ?: 0
+                        counters.enqueued = p[2].toIntOrNull() ?: 0
+                        counters.skipped = p[3].toIntOrNull() ?: 0
+                        counters.judged = p[4].toIntOrNull() ?: 0
+                        counters.applied = p[5].toIntOrNull() ?: 0
+                        counters.quarantined = p[6].toIntOrNull() ?: 0
+                        counters.blockedUser = p[7].toIntOrNull() ?: 0
+                        counters.rejected = p[8].toIntOrNull() ?: 0
+                        counters.reinforced = p[9].toIntOrNull() ?: 0
+                        counters.rolledBack = p[10].toIntOrNull() ?: 0
+                        counters.parseFailures = p[11].toIntOrNull() ?: 0
+                    }
+                    "M" -> if (p.size >= 8) {
+                        val tag = runCatching { OriginTag.valueOf(p[2]) }.getOrNull() ?: continue
+                        val m = TeacherMemory(
+                            topic = unescape(p[1]),
+                            text = unescape(p[7]),
+                            originTag = tag,
+                            confidencePpm = p[3].toIntOrNull() ?: 0,
+                            rewardPpm = p[4].toIntOrNull() ?: 0,
+                            updatedAtMs = p[5].toLongOrNull() ?: 0L,
+                            serial = p[6].toIntOrNull() ?: -1,
+                        )
+                        items[m.topic] = m
+                    }
+                }
+            }
+        } catch (t: Throwable) {
+            // A torn store must not take the app down: keep what parsed.
+        }
+    }
+
+    private fun escape(text: String): String =
+        text.replace("\\", "\\\\").replace("\n", "\\n").replace("\t", "\\t").replace("\r", "\\r")
+
+    private fun unescape(text: String): String {
+        val sb = StringBuilder(text.length)
+        var i = 0
+        while (i < text.length) {
+            val c = text[i]
+            if (c == '\\' && i + 1 < text.length) {
+                when (text[i + 1]) {
+                    'n' -> { sb.append('\n'); i += 2 }
+                    't' -> { sb.append('\t'); i += 2 }
+                    'r' -> { sb.append('\r'); i += 2 }
+                    '\\' -> { sb.append('\\'); i += 2 }
+                    else -> { sb.append(c); i++ }
+                }
+            } else {
+                sb.append(c)
+                i++
+            }
+        }
+        return sb.toString()
+    }
+
+    companion object {
+        private const val KEY = "synapse.teacher.v1"
+        private const val JOURNAL_CAP = 256
+    }
+}
+
+/**
+ * The quarantine buffer: teacher output that was **not** promoted — low
+ * confidence, UNCERTAIN, REJECT, schema failure, or a blocked attempt on a user
+ * fact. Nothing here is ever recalled as a fact; it exists to be inspected.
+ */
+class QuarantineStore(private val kv: KVStore? = null, val capacity: Int = 32) {
+
+    private val entries = ArrayDeque<TeacherQuarantineEntry>()
+
+    init {
+        load()
+    }
+
+    @Synchronized
+    fun add(entry: TeacherQuarantineEntry) {
+        entries.removeAll { it.topic == entry.topic && it.reason == entry.reason }
+        entries.addLast(entry)
+        while (entries.size > capacity) entries.removeFirst()
+        save()
+    }
+
+    @Synchronized
+    fun all(): List<TeacherQuarantineEntry> = entries.toList()
+
+    @Synchronized
+    fun size(): Int = entries.size
+
+    @Synchronized
+    fun clear() {
+        entries.clear()
+        save()
+    }
+
+    // ------------------------------------------------------------ persistence
+    private fun save() {
+        val target = kv ?: return
+        val sb = StringBuilder("v1\n")
+        for (e in entries) {
+            sb.append("Q\t").append(escape(e.topic)).append('\t')
+                .append(escape(e.reason)).append('\t')
+                .append(e.confidencePpm).append('\t')
+                .append(e.rewardPpm).append('\t')
+                .append(e.atMs).append('\t')
+                .append(escape(e.text)).append('\t')
+                .append(escape(e.raw)).append('\n')
+        }
+        target.putString(KEY, sb.toString())
+    }
+
+    private fun load() {
+        val raw = kv?.getString(KEY) ?: return
+        if (!raw.startsWith("v1\n")) return
+        for (line in raw.substring(3).split('\n')) {
+            if (line.isEmpty()) continue
+            val p = line.split('\t')
+            if (p[0] != "Q" || p.size < 8) continue
+            entries.addLast(
+                TeacherQuarantineEntry(
+                    topic = unescape(p[1]),
+                    reason = unescape(p[2]),
+                    confidencePpm = p[3].toIntOrNull() ?: 0,
+                    rewardPpm = p[4].toIntOrNull() ?: 0,
+                    atMs = p[5].toLongOrNull() ?: 0L,
+                    text = unescape(p[6]),
+                    raw = unescape(p[7]),
+                )
+            )
+        }
+    }
+
+    private fun escape(text: String): String =
+        text.replace("\\", "\\\\").replace("\n", "\\n").replace("\t", "\\t").replace("\r", "\\r")
+
+    private fun unescape(text: String): String {
+        val sb = StringBuilder(text.length)
+        var i = 0
+        while (i < text.length) {
+            val c = text[i]
+            if (c == '\\' && i + 1 < text.length) {
+                when (text[i + 1]) {
+                    'n' -> { sb.append('\n'); i += 2 }
+                    't' -> { sb.append('\t'); i += 2 }
+                    'r' -> { sb.append('\r'); i += 2 }
+                    '\\' -> { sb.append('\\'); i += 2 }
+                    else -> { sb.append(c); i++ }
+                }
+            } else {
+                sb.append(c)
+                i++
+            }
+        }
+        return sb.toString()
+    }
+
+    companion object {
+        private const val KEY = "synapse.teacher.quarantine.v1"
+    }
+}
+
+/** What the Lab card shows. */
+data class TeacherStatus(
+    val enabled: Boolean,
+    val pending: Int,
+    val quarantine: Int,
+    val applied: Int,
+    val blockedUser: Int,
+    val rejected: Int,
+    val quarantined: Int,
+    val reinforced: Int,
+    val rolledBack: Int,
+    val offered: Int,
+    val skipped: Int,
+    val facts: Int,
+    val engine: String,
+    val lastBatchId: Long,
+) {
+    /** One line the Lab card can print without reading anything else. */
+    fun line(): String =
+        "pending $pending · quarantine $quarantine · applied $applied · blocked $blockedUser"
+}
+
+data class TeacherBatchResult(
+    val batchId: Long,
+    val disabled: Boolean,
+    val judged: Int,
+    val applied: Int,
+    val quarantined: Int,
+    val blockedUser: Int,
+    val rejected: Int,
+    val reinforced: Int,
+    val parseFailures: Int,
+)
+
+data class TeacherRollbackResult(
+    val batchId: Long,
+    val entries: Int,
+    val engineRestored: Boolean,
+    val found: Boolean,
+)
+
+/**
+ * The bridge itself.
+ *
+ * Call order is the contract: [observe] captures the `before` snapshot **first**
+ * and only then registers the user fact / synapse memory and queues the case.
+ * [drain] calls the teacher, parses, gates and applies — in that order, never
+ * more than [limit] cases at a time, and never at all while the teacher is off.
+ */
+class TeacherBridge(
+    private val store: TeacherMemoryStore,
+    private val quarantine: QuarantineStore,
+    private val engine: TeacherEngine,
+    private val core: TeacherCoreApi,
+    private val queue: TeacherQueue = TeacherQueue(),
+    private val clock: () -> Long = { System.currentTimeMillis() },
+) {
+
+    private class BatchRecord(
+        val batchId: Long,
+        val engineState: ByteArray?,
+        val entries: List<TeacherJournalEntry>,
+    )
+
+    private val batches = ArrayDeque<BatchRecord>()
+    private var nextCaseId = 1L
+    private var lastBatchId = 0L
+
+    var teacherEnabled: Boolean
+        get() = store.enabled
+        set(value) {
+            store.setEnabled(value)
+            store.save()
+        }
+
+    /**
+     * Record Synapse's prediction, then decide whether the teacher is worth
+     * asking.
+     *
+     * @param userStated the text came from the user, so it is `USER_EXPLICIT`
+     *   and no teacher answer may replace it.
+     * @param reason [OfferReason.AUTO] queues only a novel/uncertain case;
+     *   the two batch reasons queue the case either way.
+     * @param reference what the case is about, for the rule-based teacher.
+     * @return the queued case, or null when it was not worth queueing.
+     */
+    @Synchronized
+    fun observe(
+        prompt: String,
+        userStated: Boolean = true,
+        reason: OfferReason = OfferReason.AUTO,
+        topic: String? = null,
+        reference: String = "",
+    ): TeacherCase? {
+        val key = TeacherKeys.of(topic ?: prompt)
+        val now = clock()
+
+        // ① BEFORE: captured before the teacher exists in this flow, and never
+        // recaptured at drain time. This record is what makes the teacher's
+        // contribution measurable afterwards.
+        val captured = core.captureSnapshot(prompt, key)
+        val before = captured.copy(topic = key, capturedAtMs = now)
+
+        store.counters.offered++
+
+        // ② the authority record: the user's own words, or what Synapse recalled.
+        if (userStated) {
+            store.putUserExplicit(key, prompt, now)
+        } else if (before.serial > 0 && !before.uncertain) {
+            store.putSynapseMemory(key, before.prediction, now, before.scorePpm, before.serial)
+        }
+
+        val worthAsking = when (reason) {
+            OfferReason.AUTO -> before.novel || before.uncertain
+            OfferReason.POST_TURN, OfferReason.IDLE_CHARGING -> true
+        }
+        if (!worthAsking || !teacherEnabled) {
+            store.counters.skipped++
+            store.save()
+            return null
+        }
+
+        val case = TeacherCase(
+            id = nextCaseId++,
+            reason = reason,
+            before = before,
+            reference = reference,
+            createdAtMs = now,
+        )
+        val accepted = queue.offer(case)
+        if (accepted) store.counters.enqueued++ else store.counters.skipped++
+        store.save()
+        return if (accepted) case else null
+    }
+
+    /** The user corrected/declared a fact outside a chat turn. */
+    @Synchronized
+    fun recordUserFact(topic: String, text: String) {
+        store.putUserExplicit(TeacherKeys.of(topic), text, clock())
+        store.save()
+    }
+
+    /** What the bridge believes about a topic, whatever the teacher switch says. */
+    @Synchronized
+    fun memory(topic: String): TeacherMemory? = store.get(TeacherKeys.of(topic))
+
+    @Synchronized
+    fun facts(): List<TeacherMemory> = store.all()
+
+    @Synchronized
+    fun journalFor(batchId: Long): List<TeacherJournalEntry> = store.journalFor(batchId)
+
+    @Synchronized
+    fun status(): TeacherStatus = TeacherStatus(
+        enabled = teacherEnabled,
+        pending = queue.size(),
+        quarantine = quarantine.size(),
+        applied = store.counters.applied,
+        blockedUser = store.counters.blockedUser,
+        rejected = store.counters.rejected,
+        quarantined = store.counters.quarantined,
+        reinforced = store.counters.reinforced,
+        rolledBack = store.counters.rolledBack,
+        offered = store.counters.offered,
+        skipped = store.counters.skipped,
+        facts = store.size(),
+        engine = engine.name,
+        lastBatchId = lastBatchId,
+    )
+
+    @Synchronized
+    fun pending(): List<TeacherCase> = queue.peek()
+
+    /** Teacher output that never became a fact, newest last. */
+    @Synchronized
+    fun quarantined(): List<TeacherQuarantineEntry> = quarantine.all()
+
+    /**
+     * Judge up to [limit] queued cases as one batch.
+     *
+     * With the teacher off this is a no-op that leaves the queue untouched — the
+     * queue is the teacher's work list, not the engine's.
+     */
+    @Synchronized
+    fun drain(limit: Int = 8): TeacherBatchResult {
+        if (limit <= 0) return TeacherBatchResult(0, !teacherEnabled, 0, 0, 0, 0, 0, 0, 0)
+        if (!teacherEnabled) return TeacherBatchResult(0, true, 0, 0, 0, 0, 0, 0, 0)
+        val cases = queue.take(limit)
+        if (cases.isEmpty()) return TeacherBatchResult(0, false, 0, 0, 0, 0, 0, 0, 0)
+
+        val batchId = maxOf(clock(), lastBatchId + 1)
+        lastBatchId = batchId
+        val engineState = core.captureEngineState()
+        val entries = ArrayList<TeacherJournalEntry>()
+
+        var applied = 0
+        var quarantined = 0
+        var blocked = 0
+        var rejected = 0
+        var reinforced = 0
+        var parseFailures = 0
+        var mutated = false
+
+        for (case in cases) {
+            store.counters.judged++
+            val raw = runCatching { engine.judge(case) }.getOrElse { "" }
+            val rawForAudit = if (raw.length <= RAW_CAP) raw else raw.take(RAW_CAP)
+
+            val parsed = TeacherVerdictParser.parse(raw)
+            if (parsed is TeacherParse.Rejected) {
+                parseFailures++
+                rejected++
+                quarantine.add(
+                    TeacherQuarantineEntry(
+                        topic = case.before.topic,
+                        text = "",
+                        reason = parsed.reason,
+                        confidencePpm = 0,
+                        rewardPpm = 0,
+                        atMs = clock(),
+                        raw = rawForAudit,
+                    )
+                )
+                continue
+            }
+
+            val verdict = (parsed as TeacherParse.Accepted).verdict
+            fun keep(reason: String) = quarantine.add(
+                TeacherQuarantineEntry(
+                    topic = case.before.topic,
+                    text = verdict.correction,
+                    reason = reason,
+                    confidencePpm = verdict.confidencePpm,
+                    rewardPpm = verdict.rewardPpm,
+                    atMs = clock(),
+                    raw = rawForAudit,
+                )
+            )
+
+            // A teacher may never hand itself an authority it does not have. Both
+            // USER_EXPLICIT and SYNAPSE_MEMORY are claims about *facts*; the
+            // teacher's only legitimate tag for its own text is TEACHER_HINT.
+            if (verdict.originTag !in TeacherVerdictSchema.APPLICABLE_TAGS) {
+                rejected++
+                keep("claimed-authority")
+                continue
+            }
+
+            when (verdict.kind) {
+                TeacherVerdictKind.REJECT -> {
+                    rejected++
+                    keep("verdict-reject")
+                }
+
+                TeacherVerdictKind.UNCERTAIN -> {
+                    quarantined++
+                    keep("uncertain")
+                }
+
+                TeacherVerdictKind.PASS -> {
+                    if (verdict.confidencePpm < TeacherVerdictSchema.CONFIDENCE_GATE_PPM) {
+                        quarantined++
+                        keep("confidence-below-gate")
+                    } else {
+                        val current = store.get(case.before.topic)
+                        if (current != null && current.originTag == OriginTag.USER_EXPLICIT) {
+                            blocked++
+                            keep("user-explicit")
+                        } else if (current != null) {
+                            val next = current.copy(
+                                confidencePpm = maxOf(current.confidencePpm, verdict.confidencePpm),
+                                rewardPpm = clampReward(current.rewardPpm, verdict.rewardPpm),
+                                updatedAtMs = clock(),
+                            )
+                            store.put(next)
+                            val entry = TeacherJournalEntry(batchId, next.topic, current, next)
+                            store.addJournal(entry)
+                            entries += entry
+                            reinforced++
+                            mutated = true
+                        } else {
+                            // Nothing stored to reward: the PASS is honest but inert.
+                            reinforced++
+                        }
+                    }
+                }
+
+                TeacherVerdictKind.CORRECT -> {
+                    when {
+                        // Kaya's gate: < 0.65 is quarantined, promotions stay 0.
+                        verdict.confidencePpm < TeacherVerdictSchema.CONFIDENCE_GATE_PPM -> {
+                            quarantined++
+                            keep("confidence-below-gate")
+                        }
+
+                        verdict.correction.isBlank() -> {
+                            rejected++
+                            keep("blank-correction")
+                        }
+
+                        else -> {
+                            val current = store.get(case.before.topic)
+                            if (current != null && current.originTag == OriginTag.USER_EXPLICIT) {
+                                blocked++
+                                keep("user-explicit")
+                            } else {
+                                val serial = core.applyCorrection(verdict.correction)
+                                if (serial < 0) {
+                                    // The engine refused (learning off): nothing was promoted.
+                                    rejected++
+                                    keep("engine-refused")
+                                    continue
+                                }
+                                val next = TeacherMemory(
+                                    topic = case.before.topic,
+                                    text = verdict.correction,
+                                    originTag = OriginTag.TEACHER_HINT,
+                                    confidencePpm = verdict.confidencePpm,
+                                    rewardPpm = verdict.rewardPpm,
+                                    updatedAtMs = clock(),
+                                    serial = serial,
+                                )
+                                val put = store.put(next)
+                                if (put.stored) {
+                                    val entry = TeacherJournalEntry(batchId, next.topic, put.previous, next)
+                                    store.addJournal(entry)
+                                    entries += entry
+                                    applied++
+                                    mutated = true
+                                } else {
+                                    blocked++
+                                    keep("user-explicit")
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        if (mutated) core.flush()
+
+        store.counters.applied += applied
+        store.counters.quarantined += quarantined
+        store.counters.blockedUser += blocked
+        store.counters.rejected += rejected
+        store.counters.reinforced += reinforced
+        store.counters.parseFailures += parseFailures
+        store.save()
+
+        batches.addLast(BatchRecord(batchId, engineState, entries))
+        while (batches.size > BATCH_MEMORY) batches.removeFirst()
+
+        return TeacherBatchResult(
+            batchId = batchId,
+            disabled = false,
+            judged = cases.size,
+            applied = applied,
+            quarantined = quarantined,
+            blockedUser = blocked,
+            rejected = rejected,
+            reinforced = reinforced,
+            parseFailures = parseFailures,
+        )
+    }
+
+    /**
+     * Undo one batch: the store goes back to the journal's `before` items and,
+     * when the engine checkpoint was captured, the engine state goes back too.
+     *
+     * Works with the teacher switched off — this is the escape hatch, not a
+     * teacher feature. A topic that changed *after* the batch is left alone:
+     * a rollback undoes its own batch, never newer facts.
+     */
+    @Synchronized
+    fun rollback(batchId: Long): TeacherRollbackResult {
+        val batch = batches.firstOrNull { it.batchId == batchId }
+            ?: return TeacherRollbackResult(batchId, 0, false, found = false)
+        batches.remove(batch)
+        var restoredEntries = 0
+        for (entry in batch.entries.asReversed()) {
+            val current = store.get(entry.topic)
+            if (current == null ||
+                current.originTag != entry.after.originTag ||
+                current.text != entry.after.text
+            ) {
+                continue // changed since this batch: not ours to undo
+            }
+            if (entry.before == null) {
+                store.remove(entry.topic)
+            } else {
+                store.put(entry.before)
+            }
+            restoredEntries++
+        }
+        val engineRestored = batch.engineState?.let { core.restoreEngineState(it) } ?: false
+        if (engineRestored) core.flush()
+        store.counters.rolledBack++
+        store.save()
+        return TeacherRollbackResult(batchId, restoredEntries, engineRestored, found = true)
+    }
+
+    @Synchronized
+    fun rollbackLast(): TeacherRollbackResult {
+        val last = batches.lastOrNull() ?: return TeacherRollbackResult(0, 0, false, found = false)
+        return rollback(last.batchId)
+    }
+
+    private fun clampReward(currentPpm: Int, deltaPpm: Int): Int {
+        val limit = TeacherVerdictSchema.REWARD_LIMIT_PPM
+        val sum = currentPpm.toLong() + deltaPpm.toLong()
+        return sum.coerceIn(-limit.toLong(), limit.toLong()).toInt()
+    }
+
+    companion object {
+        private const val BATCH_MEMORY = 8
+        private const val RAW_CAP = 1024
+
+        /** What the phone builds: prefs-backed stores and the on-device teacher. */
+        fun forDevice(
+            kv: KVStore,
+            core: TeacherCoreApi,
+            engine: TeacherEngine = RuleBasedTeacher(),
+        ): TeacherBridge = TeacherBridge(
+            store = TeacherMemoryStore(kv),
+            quarantine = QuarantineStore(kv),
+            engine = engine,
+            core = core,
+        )
+    }
+}

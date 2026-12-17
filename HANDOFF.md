@@ -1,4 +1,4 @@
-# HANDOFF — Synapse MVP + Stage 1 + Stage 2 + Stage A + two-phone sync (C++17 SNN · LifeHD 2-tier HDC · LSM reservoir · NEON int8 dot · burst learning · fast-check · Chat + Lab (2 destinations, 4 cards) · Auto Run · Background learning · SYNSYNC1 · approved splash)
+# HANDOFF — Synapse MVP + Stage 1 + Stage 2 + Stage A + Stage B + two-phone sync (C++17 SNN · LifeHD 2-tier HDC · LSM reservoir · NEON int8 dot · burst learning · fast-check · on-device teacher bridge · Chat + Lab (2 destinations, 4 cards) · Auto Run · Background learning · SYNSYNC1 · approved splash)
 
 For Kaya and Iris. Everything below is in `CoreJBH/synapse@main`.
 No release was published and `CoreJBH.github.io` was not touched.
@@ -589,8 +589,10 @@ qemu-aarch64 ./build/cpp/accel_gate_arm64        # prints "kernel neon-dotprod"
 warm phone falls to THROTTLE / PAUSE in the same 500 ms cycle in which it warmed —
 burst can never be a way around the guard. `ThermalGuard.burstAllowed()` is the
 single predicate: calm (charging or `!screenOn`) AND a *known* battery
-temperature below 37 °C (NaN counts as unsafe) AND NONE/LIGHT AND (≥ 30 % or
-charging). `SynapseApplication.sampleThermal()` now fills `charging`
+temperature below 37 °C (NaN counts as unsafe) AND a **known** thermal status of
+NONE or LIGHT (`-1`, i.e. no reading, below API 29 or no thermal service, counts
+as unsafe too) AND (≥ 30 % or charging). `SynapseApplication.sampleThermal()`
+now fills `charging`
 (`EXTRA_PLUGGED` / `EXTRA_STATUS`) and `screenOn` (`PowerManager.isInteractive`,
 which needs no permission); an unreadable screen state counts as "on".
 
@@ -603,7 +605,7 @@ disk writes. `bg_learn.log` gains `charge=`/`screen=` fields and the events
 `burst` (entered) / `burst-off` (left for NORMAL or THROTTLE); the card says
 `burst · run 400 ms · rest 100 ms`.
 
-`BurstGuardTest` (17 tests) covers activation, every conservative clause,
+`BurstGuardTest` (18 tests) covers activation, every conservative clause,
 THROTTLE/PAUSE cancelling burst in one sample, the card/log contract, and the
 equivalence check: three guard modes drive a stand-in core with the same chunk
 count and must end in the same state, the same step count and the same native
@@ -647,6 +649,147 @@ NDK .../clang++ --target=aarch64-linux-android21 -std=c++17 -O2 -fPIC \
 | --- | --- |
 | `./tools/run_cpp_tests.sh` (full gate) | ~1.4 s (compile ~4 s cold) |
 | `./tools/fast_check.sh` | ~0.4 s of tests; ~2-3 s including the build |
+
+## 2g. Stage B — on-device teacher bridge (`core/TeacherVerdict.kt`, `core/TeacherBridge.kt`)
+
+A local teacher may judge what Synapse predicted. It never teaches directly: every
+answer has to pass a fixed schema, a `before` record taken **before** it was
+asked, and three safety gates. The teacher shipped today is the deterministic
+rule-based fallback (`rule-based-device`); a quantised Qwen 0.5B–1.5B through
+`llama.cpp` is a later plug-in behind the same `TeacherEngine` interface, and
+nothing below changes when it arrives.
+
+This stage is Kotlin-only on purpose: the bridge, the store and the gate are pure
+Kotlin (no Android import, no native call), so `TeacherBridgeTest` drives exactly
+the object the phone runs. The C++ core is untouched, which is why the 262-line
+full gate and the golden replay still match byte for byte.
+
+### 1. The verdict — five fields, no free text
+
+| Field | Wire type | Rule |
+| --- | --- | --- |
+| `verdict` | string | `PASS` / `CORRECT` / `UNCERTAIN` / `REJECT` |
+| `correction` | string | the teacher's replacement text, ≤ 512 chars (empty for PASS/UNCERTAIN) |
+| `reward` | decimal | −1.0 … +1.0, converted exactly to ppm (1.0 = 1,000,000) |
+| `confidence` | decimal | 0.0 … 1.0, ppm |
+| `originTag` | string | `USER_EXPLICIT` / `SYNAPSE_MEMORY` / `TEACHER_HINT` / `TEACHER_QUARANTINE` |
+
+`TEACHER_VERDICT_GBNF` (in `core/TeacherVerdict.kt`) constrains the shape for
+`llama.cpp`: one flat object, the five fields in this order, the four verdict
+literals, the four origin literals, a JSON string and a plain decimal. GBNF cannot
+express ranges or cross-field rules, so `TeacherVerdictParser` re-checks every
+value the grammar could not. The parser is deliberately narrower than JSON:
+
+| Input | Result |
+| --- | --- |
+| empty / not an object / array | `schema:empty`, `schema:not-an-object` |
+| missing or unknown field, duplicate key | `schema:missing-field:<k>`, `schema:unknown-field:<k>`, `schema:duplicate-field:<k>` |
+| nested object/array, boolean/null, trailing bytes | `schema:nested-value`, `schema:unsupported-value`, `schema:trailing-data` |
+| wrong type | `schema:<field>-not-a-string` / `-not-a-number` |
+| bad literal | `schema:verdict-not-allowed:<v>`, `schema:origin-not-allowed:<v>` |
+| outside the range | `schema:reward-out-of-range`, `schema:confidence-out-of-range` |
+
+Every failure returns `TeacherParse.Rejected` — never a partially trusted
+verdict — and the bridge quarantines the raw text with that reason. Decimals are
+converted by digit arithmetic, not `Double`: `0.649` is exactly 649,000 ppm and
+`0.650` is exactly 650,000 ppm, so the gate is decided identically on every phone.
+
+### 2. `before` is pinned before the teacher exists
+
+`TeacherBridge.observe()` calls `TeacherCoreApi.captureSnapshot(prompt)` **first**
+and copies it into an immutable `TeacherCase`. Nothing recaptures it at drain
+time; `TeacherBridgeTest.beforeSnapshotIsFrozenBeforeTheTeacherSeesIt` moves the
+fake engine's prediction after queueing and still reads the original prediction,
+score and the `SYNAPSE_MEMORY` item in the journal's `before` field. The snapshot
+carries `prediction`, `serial`, `scorePpm`, tier, `novel`, `uncertain` and a
+timestamp.
+
+### 3. Only novel / uncertain cases, or a batch
+
+`OfferReason.AUTO` queues only `novel || uncertain`; a confident prediction costs
+the teacher nothing. `POST_TURN` (a chat turn) and `IDLE_CHARGING` (the
+background learner's Wake-Sleep pass) queue the case either way. The queue is a
+bounded FIFO (64) deduplicated by topic: a duplicate keeps the **earlier** case,
+because its `before` is the oldest honest record. A full queue drops the *new*
+case and counts `droppedFull` — a queued case is never silently evicted.
+
+### 4. The three gates (Kaya)
+
+| # | Gate | Where it is enforced | Test |
+| --- | --- | --- | --- |
+| 1 | `confidence < 0.65` → quarantine only, **0 promotions**, no `teach()` call | `TeacherBridge.drain()` CORRECT branch | `confidenceBelowTheGateIsQuarantinedAtExactly0649`, `confidenceAtTheGateIsPromotedAtExactly0650` (649,000 ⟂ 650,000 ppm), `theGateIsDecidedByTheDecimalTheTeacherWrote` |
+| 2 | `USER_EXPLICIT` wins over any teacher answer | `TeacherMemoryStore.put()` refuses a non-user item over a user fact, **and** `drain()` refuses before calling the engine | `userExplicitFactCannotBeOverwrittenByATeacher`, `aNewUserStatementBeatsAnAppliedTeacherHint` |
+| 3 | `originTag` separation & teacher OFF | teacher text is always stored as `TEACHER_HINT`; facts keep `USER_EXPLICIT`/`SYNAPSE_MEMORY`; the superseded tag survives in the journal | `originTagsStaySeparatedAndTheSupersededTagIsJournaled`, `teacherOffKeepsFactsRecallAndQueueButAppliesNothing`, `aRestartKeepsFactsTagsCountersQuarantineAndTheSwitch` |
+
+Two more refusals fall out of the same place, and both are deliberate:
+
+- **A teacher cannot claim authority.** A verdict with `originTag`
+  `USER_EXPLICIT` or `SYNAPSE_MEMORY` is rejected (`claimed-authority`) and
+  quarantined — otherwise a hallucinating or hostile model could hand itself the
+  user's facts. Only `TEACHER_HINT` / `TEACHER_QUARANTINE` may be applied.
+- **A refused engine is not an applied fact.** `applyCorrection()` returning −1
+  (learning OFF) quarantines as `engine-refused` instead of storing a correction
+  the core never learned.
+
+### 5. Store, quarantine, journal, rollback
+
+| Piece | Behaviour |
+| --- | --- |
+| `TeacherMemoryStore` | one item per topic (`USER_EXPLICIT` > `SYNAPSE_MEMORY` > `TEACHER_HINT`); persisted in the `synapse` prefs (`synapse.teacher.v1`) with the switch and every counter; refuses a teacher write over a user fact even if the bridge asks |
+| `QuarantineStore` | 32 entries, deduplicated by topic+reason (`confidence-below-gate`, `uncertain`, `verdict-reject`, `claimed-authority`, `blank-correction`, `engine-refused`, `user-explicit`, or a `schema:*` reason), persisted (`synapse.teacher.quarantine.v1`); never recalled as a fact |
+| journal | every applied mutation with the item before it (256 entries, in memory) |
+| `rollback(batchId)` | restores the journal's `before` items **and** the whole-engine checkpoint taken at drain start (`nativeSerialize`/`nativeDeserialize`), then reports what was actually restored; it skips a topic that changed after the batch, so it cannot undo newer facts. Works with the teacher off. |
+
+A rollback is the deliberate undo of one batch: the engine checkpoint also undoes
+anything the engine learned after that point in the session, which is the honest
+meaning of "put it back". The checkpoint itself is not persisted — a restart
+leaves the facts and counters, not the ability to undo an old batch.
+
+### 6. Where it is connected
+
+- **Chat** (`ui/ChatScreen.kt`): after each SNN turn, `teacher.observe(text)` — the
+  user's own words become a `USER_EXPLICIT` fact, and a novel/uncertain turn
+  becomes one queued case. The `before` snapshot is taken inside that call, after
+  the reply was already built; a throw is swallowed so the bridge can never break
+  a turn.
+- **Background learner** (`bg/BgLearningService.kt`): on each teach cycle the
+  rehearsed fact is offered as an `IDLE_CHARGING` batch case — the loop already
+  only runs while the phone is calm.
+- **Lab, card ①** (`ui/LabScreen.kt`, `TeacherBlock`): teacher ON/OFF, `Judge
+  queue`, `Rollback last batch`, and the counters — pending, quarantined, applied
+  corrections, reinforced (PASS), blocked user facts, engine name. Still four
+  cards and two destinations; nothing was added to the bottom bar or the drawer.
+
+### 7. Tests
+
+`./gradlew testDebugUnitTest`: **133 tests, 0 failures** — 108 before Stage B,
+**24 new in `TeacherBridgeTest`**, and 1 new in `BurstGuardTest` for the unknown
+thermal status (steering below). The 24 cover: the frozen `before`, the AUTO /
+POST_TURN / IDLE_CHARGING rules, queue bound + dedupe, the 0.649/0.650 boundary
+and the exact decimal gate, user-fact protection (both directions), forged
+`originTag` refusal, tag separation + journal, teacher OFF, restart persistence,
+rollback (own batch only, engine restored, works while off), malformed JSON (12
+shapes), range violations, blank/refused corrections, PASS reinforcement, batch
+limit, grammar↔schema sync, encoder round trip and the rule-based teacher's
+determinism.
+
+### 8. Limits (Stage B)
+
+- The shipped teacher is **rule-based and knowledge-free**: it can approve a
+  confident match, restate the `reference` it was given, or answer UNCERTAIN. It
+  cannot invent a fact, which is also why it barely ever says CORRECT in normal
+  use — a real local LLM is what makes the CORRECT path common, and the gates are
+  ready for it.
+- No `llama.cpp` binding, no model file, no network: the app still holds no
+  network permission and the badge still says `No LLM` for what ships.
+- The queue is in memory: a restart keeps every fact, tag and counter but drops
+  pending cases (they will be offered again by the next turn/rehearsal).
+- Rollback needs the batch in memory; it cannot undo a batch from a previous
+  process, and the engine checkpoint is not written to disk.
+- The user-fact key is a normalised topic (`TeacherKeys.of`: trimmed, lowercased,
+  whitespace collapsed, 96 chars). Two different wordings of one fact do not meet
+  unless the caller passes an explicit `topic`; that is a limitation of topic
+  extraction, not of the authority rule.
 
 ## 3. JNI (`core/SynapseNative.kt` ↔ `jni_bridge.cpp`)
 
@@ -952,20 +1095,30 @@ transition count; a user pause also writes one `event=pause reason=user` line.
 RESUME, sticky pause, battery-only pause/resume), `BurstGuardTest` (§2f) does the
 same for NORMAL → BURST → NORMAL plus every burst guard clause, and `AutoRunTest`
 checks the log line fields; all three run in `testDebugUnitTest` with no phone
-attached.
+attached. The Stage B pass added
+`BurstGuardTest.unknownThermalStatusNeverUnlocksBurst`: `thermalStatus = -1` (no
+reading) stays NORMAL on the charger and with the screen off, while a known
+NONE/LIGHT still bursts.
 
 ---
 
 ## 6. Verified vs still owed
 
 **Verified here**
+- **Stage B (§2g): 24 JVM tests** — frozen `before`, the novel/uncertain/batch
+  offer rules, queue bound + dedupe, 0.649 quarantined ⟂ 0.650 promoted, the
+  exact-decimal gate, `USER_EXPLICIT` protection in both directions, forged
+  `originTag` refusal, tag separation + journal, teacher OFF, restart
+  persistence, rollback (own batch, engine restored, works while off), 12
+  malformed-JSON shapes, range violations, blank/engine-refused corrections,
+  PASS reinforcement, batch limit, grammar↔schema sync, encoder round trip and
+  rule-based determinism. `testDebugUnitTest`: **133 tests, 0 failures**.
 - All five Kaya gates above, on host g++ (CI) and via the Lab screen path.
 - **Two-phone sync (§2d): 18 JVM tests** — round trip, every hard block (checksum,
   truncation, magic, header, container, payload, newer schema), older-checkpoint
   warnings, apply-failure rollback (state + file + recall), and A → B → A byte
   stability. `testDebugUnitTest`: 108 tests, 0 failures (includes the 17
-  `BurstGuardTest` cases from Stage A).
-- **Splash (§2e):** the approved PNG ships unchanged in `drawable-nodpi`; the
+  `BurstGuardTest` cases from Stage A).- **Splash (§2e):** the approved PNG ships unchanged in `drawable-nodpi`; the
   compiled APK carries `drawable-nodpi-v4/synapse_splash.png` and
   `style/Theme.Synapse.Splash` with the v31 attributes
   (`windowSplashScreenBackground`, `windowSplashScreenAnimatedIcon`,
@@ -994,6 +1147,10 @@ attached.
   (artifact `synapse-debug-apk`).
 
 **Not yet measured — nobody should claim these**
+- A real-device teacher session: the rule-based bridge compiling is not the same
+  as watching `pending → judged → quarantined/applied` move on a phone while the
+  0.65 gate holds (the JVM test proves the arithmetic, the Lab card is where the
+  numbers are read).
 - A real two-phone export/import round trip over Quick Share / LocalSend / a drive
   app. The format, the preview rules and the rollback are proven on the JVM; the
   SAF picker path itself has only been compiled, not driven on a device.
@@ -1056,6 +1213,14 @@ attached.
 - arm64-v8a ships the `vmull` body, not `vdotq_s32`, because the default NDK ABI
   is armv8-a. Raising it is a decision about the oldest phone this app supports,
   not a build tweak.
+- **The Stage B teacher is the deterministic rule-based fallback.** It has no
+  knowledge and cannot invent text, so in normal use it mostly PASSes or says
+  UNCERTAIN; the CORRECT promotion path is real and gated but only a local LLM
+  makes it common. No `llama.cpp` binding ships yet, and the badge still says
+  `No LLM` for what is actually in the app.
+- The teacher queue and the rollback checkpoint live in memory: a restart keeps
+  every fact, tag and counter but drops pending cases and cannot undo an old
+  batch.
 
 ## 8. Next natural steps
 

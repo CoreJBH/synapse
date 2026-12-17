@@ -30,6 +30,7 @@ import com.corejbh.synapse.core.GuardDecision
 import com.corejbh.synapse.core.GuardMode
 import com.corejbh.synapse.core.GuardStateMachine
 import com.corejbh.synapse.core.NotificationPalette
+import com.corejbh.synapse.core.OfferReason
 import com.corejbh.synapse.core.ThermalSample
 import com.corejbh.synapse.core.formatBgLearnLine
 import kotlinx.coroutines.CoroutineScope
@@ -317,6 +318,7 @@ class BgLearningService : Service() {
         var hits = 0
         var total = 0
         val teachNow = BgDuty.teachesOn(cycleIndex)
+        val teacher = SynapseApplication.of(this).teacher
         worker.withCore { core ->
             val budgetNs = decision.runMs * 1_000_000L
             var t0 = System.nanoTime()
@@ -332,6 +334,20 @@ class BgLearningService : Service() {
                     if (core.lastSerial() == serial) hits++
                 }
                 core.save()
+                // Stage B: the fact this cycle just rehearsed goes into the
+                // teacher's Wake-Sleep batch. This loop only runs while the
+                // phone is calm, which is exactly when a batch is allowed.
+                try {
+                    val fact = FACTS[cycleIndex % FACTS.size]
+                    teacher.observe(
+                        prompt = fact,
+                        userStated = false,
+                        reason = OfferReason.IDLE_CHARGING,
+                        reference = fact,
+                    )
+                } catch (t: Throwable) {
+                    // The teacher bridge must never take the learner down.
+                }
             }
         }
         val cycle = if (teachNow) BgCycle(serial, hits, total) else null
