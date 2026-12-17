@@ -268,12 +268,45 @@ object AutoRunRecall {
 }
 
 /**
+ * A whole Auto Run's engine move, announced at **both** ends.
+ *
+ * [EngineMutations.announce] is enough for a Lab button: one locked `withCore`
+ * call, one mark. A run is not that. It resets, teaches, gates, benches and
+ * restores across a dozen separate `withCore` calls, and the worker's mutex is
+ * free between any two of them — so the `Rollback last batch` button can be
+ * pressed **while the run is in flight**. A batch taken before the run taught
+ * anything was still `generationAfter` at that moment, so the rollback restored
+ * its old checkpoint over the run's own teach: exactly the store/engine mismatch
+ * §2h ⑤ exists to prevent.
+ *
+ *  - The opening [TeacherBridge.markEngineMutation] lands **before** the first
+ *    `resetTransient`, so any rollback once the run has started is refused with
+ *    [TeacherRollbackResult.REFUSED_NEWER_TEACH].
+ *  - The closing one is in `finally`, so a run that threw halfway — or one that
+ *    put the user's blob back at step 6 — still counts as a move. Conservative on
+ *    purpose, the same rule as [EngineMutations]: refusing an undo that would have
+ *    been safe costs one button press; restoring a checkpoint over a fact Synapse
+ *    has since learned costs the fact.
+ */
+inline fun <T> announceAutoRun(teacher: TeacherBridge?, block: () -> T): T {
+    teacher?.markEngineMutation()
+    try {
+        return block()
+    } finally {
+        teacher?.markEngineMutation()
+    }
+}
+
+/**
  * The one-touch run: teach → recall → native gates → order separation → bench,
  * then leaves the engine exactly as it found it.
  *
  * Every native call goes through [CoreWorker], so the run can never race Chat or
  * the background loop. Progress is reported step by step so the UI can show what
  * is happening instead of a spinner.
+ *
+ * The whole run is one announced engine move ([announceAutoRun]), opened before
+ * its first [CoreWorker.withCore] and closed however it ends.
  */
 class AutoRunRunner(
     private val worker: CoreWorker,
@@ -284,7 +317,14 @@ class AutoRunRunner(
     private val cueCount: Int = 10,
 ) {
 
-    suspend fun run(onStep: (AutoRunStep) -> Unit, fixture: String, cues: List<String>): AutoRunReport {
+    suspend fun run(onStep: (AutoRunStep) -> Unit, fixture: String, cues: List<String>): AutoRunReport =
+        announceAutoRun(teacher) { runBody(onStep, fixture, cues) }
+
+    private suspend fun runBody(
+        onStep: (AutoRunStep) -> Unit,
+        fixture: String,
+        cues: List<String>,
+    ): AutoRunReport {
         val total = 6
         fun emit(i: Int, label: String, state: AutoRunStep.State, detail: String = "") =
             onStep(AutoRunStep(i, total, label, state, detail))
@@ -412,11 +452,8 @@ class AutoRunRunner(
         // One run reset the engine, taught the fixture three times, ran the
         // native gate suite and benched it — an engine move the teacher bridge
         // has to know about (HANDOFF §2h ⑥), even though step 6 put the user's
-        // blob back. Conservative on purpose: if that restore ever failed, the
-        // engine is left in the run's state and an older batch must not restore
-        // its checkpoint over it.
-        teacher?.markEngineMutation()
-
+        // blob back. `announceAutoRun`'s `finally` is what records it now, and its
+        // opening mark is what stopped an in-flight run from being rolled over.
         val reservoir = worker.withCore { core ->
             ReservoirSnapshot(
                 neurons = core.resNeurons(),

@@ -24,7 +24,9 @@ import org.junit.Test
  * Brain card's reset, from a one-touch Auto Run and from a `SYNSYNC1` import, and
  * none of them told the bridge — so an older batch stayed "undoable" while the
  * engine under it had changed. [EngineMutations] is the wrapper those call sites
- * now use, and the tests below walk every one of them.
+ * now use, and the tests below walk every one of them. Auto Run is the one path
+ * that cannot use it: a run is a dozen `withCore` calls with the worker's mutex
+ * free between any two, so it is announced at both ends by [announceAutoRun].
  *
  * [TeacherTurnFlow] and [ChatTurnPolicy] are the pure objects the app calls, so
  * these tests drive exactly the production order.
@@ -399,7 +401,7 @@ class TeacherWiringTest {
         "Lab overflow",    // ui/LabScreen.kt — overflow probe
         "Brain reset",     // ui/BrainSection.kt — Brain Reset
         "SYNSYNC import",  // ui/SyncSection.kt — SyncApplier.apply
-        "Auto Run",        // core/AutoRun.kt — AutoRunRunner
+        "Auto Run",        // core/AutoRun.kt — AutoRunRunner (announceAutoRun: both ends)
     )
 
     @Test
@@ -491,5 +493,72 @@ class TeacherWiringTest {
         assertEquals(1, undo.entries)
         assertEquals(1, core.restores)
         assertNull(b.memory("주제 A"))
+    }
+
+    // ------------------- ⑤ a run that is still going is already an engine move
+
+    /**
+     * The runner is a dozen `withCore` calls, not one: `Rollback last batch` can
+     * be pressed **between** two of them, while the run is in flight. The opening
+     * mark is what refuses it — without it the batch's `generationAfter` still
+     * matched the engine and the old checkpoint was restored over the run's own
+     * teach.
+     */
+    @Test
+    fun anAutoRunRefusesTheRollbackOfAnOlderBatchWhileItIsStillRunning() {
+        val core = FakeCore()
+        val b = bridge(core, ScriptedTeacher(verdict(TeacherVerdictKind.CORRECT, "교정")))
+        b.observe("주제 A", userStated = false, reason = OfferReason.POST_TURN)
+        val batch = b.drain()
+        assertEquals("the batch taught", 1, batch.applied)
+        val stateAfterBatch = core.state.copyOf()
+
+        // Exactly what AutoRunRunner.run() opens with, and the Lab button pressed
+        // between two of the run's steps.
+        var pressed: TeacherRollbackResult? = null
+        announceAutoRun(b) {
+            core.moveEngine("Auto Run")          // step 1: resetTransient + teach ×3
+            pressed = b.rollbackLast()
+        }
+
+        assertEquals(
+            "the rollback is refused while the run is in flight",
+            TeacherRollbackResult.REFUSED_NEWER_TEACH,
+            pressed?.refused,
+        )
+        assertFalse("nothing was undone", pressed!!.ok)
+        assertEquals("no checkpoint was restored", 0, core.restores)
+        assertEquals("the batch's fact survives", "교정", b.memory("주제 A")?.text)
+        assertFalse("the engine keeps the run's move", stateAfterBatch.contentEquals(core.state))
+    }
+
+    /**
+     * The `finally`: a run that threw halfway (a bench that died, a gate that
+     * failed after the reset) has still moved the engine, and step 6 putting the
+     * user's blob back does not make the batch undoable again either.
+     */
+    @Test
+    fun anAutoRunThatThrowsHalfwayStillMovesTheGeneration() {
+        val core = FakeCore()
+        val b = bridge(core, ScriptedTeacher(verdict(TeacherVerdictKind.CORRECT, "교정")))
+        b.observe("주제 A", userStated = false, reason = OfferReason.POST_TURN)
+        b.drain()
+        val beforeRun = b.generation()
+
+        runCatching {
+            announceAutoRun(b) {
+                core.moveEngine("Auto Run")
+                error("bench died mid-run")
+            }
+        }
+
+        assertEquals("both ends were announced", beforeRun + 2, b.generation())
+        assertEquals(
+            "the older batch stays refused after the throw",
+            TeacherRollbackResult.REFUSED_NEWER_TEACH,
+            b.rollbackLast().refused,
+        )
+        assertEquals("no checkpoint was restored", 0, core.restores)
+        assertEquals("the batch's fact survives", "교정", b.memory("주제 A")?.text)
     }
 }
