@@ -129,6 +129,9 @@
     <string name="bg_run_detail">run in progress — open Synapse for the steps</string>
     <string name="bg_run_hosted">foreground service · the run keeps going if the app is swiped away</string>
     <string name="bg_run_unhosted">no foreground card · swiping the app away stops the run</string>
+    <string name="bg_run_unhosted_blocked">notifications are denied or turned off, so this run has no card — it continues here, but swiping Synapse away stops it</string>
+    <string name="bg_run_unhosted_ask">notifications are not allowed yet, so this run has no card — it continues here, but swiping Synapse away stops it</string>
+    <string name="bg_run_unhosted_warning">No notification card, so swiping Synapse away will stop the run. Allow notifications in the panel below to run under the card.</string>
     <string name="bg_notif_missing">notifications are not allowed yet — the card cannot appear</string>
     <string name="bg_notif_blocked">notifications are off for Synapse — the card cannot appear</string>
     <string name="bg_notif_no_card">learning is on, but no card is posted</string>

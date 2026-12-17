@@ -41,6 +41,7 @@ import com.corejbh.synapse.R
 import com.corejbh.synapse.bg.BgLearningService
 import com.corejbh.synapse.bg.BgLearningSwitch
 import com.corejbh.synapse.bg.NotificationStatus
+import com.corejbh.synapse.core.AutoRunHostMode
 import com.corejbh.synapse.core.AutoRunStep
 import com.corejbh.synapse.core.BgTogglePolicy
 import com.corejbh.synapse.core.NotificationAccess
@@ -62,6 +63,8 @@ fun AutoRunPanel(
     val logPath by host.logPath.collectAsState()
     val report by host.report.collectAsState()
     val hosted by host.hosted.collectAsState()
+    val hostMode by host.hostMode.collectAsState()
+    val access by NotificationStatus.access.collectAsState()
     var copied by remember { mutableStateOf(false) }
     // A new run clears the log, so the Copy label must not stay on "Copied".
     LaunchedEffect(log) { if (log.isEmpty()) copied = false }
@@ -95,14 +98,16 @@ fun AutoRunPanel(
     }
 
     // The run is hosted by the foreground service, so the card in the shade is
-    // the promise that a swipe of the task cannot end it. Say which of the two
-    // states the phone is in instead of leaving it to be guessed.
+    // the promise that a swipe of the task cannot end it. Say which of the three
+    // states the phone is in instead of leaving it to be guessed — and when the
+    // run was refused a card (permission denied, app switch off, channel at
+    // IMPORTANCE_NONE), say that and point at the setting, never "hosted".
     if (running) {
-        Text(
-            stringResource(if (hosted) R.string.bg_run_hosted else R.string.bg_run_unhosted),
-            color = if (hosted) SynapseMuted else SynapseWarn,
-            fontSize = 9.sp,
-            modifier = Modifier.padding(top = 4.dp),
+        HostedLine(
+            hosted = hosted,
+            hostMode = hostMode,
+            access = access,
+            onRequestNotifications = onRequestNotifications,
         )
     }
 
@@ -197,6 +202,50 @@ fun AutoRunPanel(
 
     Spacer(Modifier.height(10.dp))
     BackgroundLearningRow(context = context, onRequestNotifications = onRequestNotifications)
+}
+
+@Composable
+private fun HostedLine(
+    hosted: Boolean,
+    hostMode: AutoRunHostMode?,
+    access: NotificationAccess,
+    onRequestNotifications: (onResult: (Boolean) -> Unit) -> Unit,
+) {
+    val context = LocalContext.current
+    when {
+        hosted -> Text(
+            stringResource(R.string.bg_run_hosted),
+            color = SynapseMuted,
+            fontSize = 9.sp,
+            modifier = Modifier.padding(top = 4.dp),
+        )
+        // Asked for the host and the system refused the call: a card was allowed
+        // but the service never took it.
+        hostMode == AutoRunHostMode.HOST -> Text(
+            stringResource(R.string.bg_run_unhosted),
+            color = SynapseWarn,
+            fontSize = 9.sp,
+            modifier = Modifier.padding(top = 4.dp),
+        )
+        // Never asked: the dialog was denied, the app switch is off or the
+        // channel is silenced. Only the user can undo the last two.
+        access == NotificationAccess.ASK -> NotificationLine(
+            text = R.string.bg_run_unhosted_ask,
+            color = SynapseWarn,
+            action = R.string.bg_notif_allow,
+        ) { onRequestNotifications { } }
+        access == NotificationAccess.BLOCKED -> NotificationLine(
+            text = R.string.bg_run_unhosted_blocked,
+            color = SynapseWarn,
+            action = R.string.bg_notif_settings,
+        ) { NotificationStatus.openSettings(context) }
+        else -> Text(
+            stringResource(R.string.bg_run_unhosted),
+            color = SynapseWarn,
+            fontSize = 9.sp,
+            modifier = Modifier.padding(top = 4.dp),
+        )
+    }
 }
 
 @Composable

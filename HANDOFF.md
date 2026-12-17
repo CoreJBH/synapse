@@ -1553,6 +1553,53 @@ clean install, and the settings round trip that re-posts a suppressed card.
 
 ---
 
+### 5d. The two holes Kaya's re-QA found (0.5.3-stageb)
+
+Kaya re-ran §5c on the phone and found two places where the fix was still a
+claim rather than a fact. Both are now decided in `core/RunHost.kt`, a pure file
+so `AutoRunHostGateTest` (14 tests) runs the exact branch the phone does.
+
+**Hole 1 — the run threw the permission answer away.** `SynapseApp.startAutoRun`
+was `onRequestNotifications { autoRun.start() }`: the dialog's answer went into
+the lambda's void, `ACTION_RUN` started the foreground service anyway, and on a
+denied / blocked phone the panel read "앱을 밀어도 이어진다" (`hosted = true`) over
+a card the system suppresses for the whole session.
+
+| Now | Where |
+| --- | --- |
+| `AutoRunGate.hostMode(granted, access)` → `HOST` only for a real grant **and** `NotificationGate` = `GRANTED` | `core/RunHost.kt` |
+| the tap reads both and passes the mode to `AutoRunHost.start(mode)` | `ui/App.kt` |
+| `HOST` is the only mode that takes the lease: `startForegroundService` is **never** called for an unhosted run, so `hosted` stays false and nothing is suppressed | `AutoRunHost.kt` |
+| the panel says which of the three states it is in — card up, host refused by the system, or no permission — and offers Allow (still askable) or Settings (denied / app switch / channel); the tap also raises a toast, because a fast run can finish before the line is read | `ui/AutoRunPanel.kt` (`HostedLine`) |
+| a grant made mid-run no longer re-posts `ACTION_RUN` for a run that never acquired a host (nothing would have sent `ACTION_RUN_END`, so the shade would have kept "Synapse · Auto Run") | `MainActivity.repostCard` |
+
+The run itself still happens when it is unhosted — it is a valid run in the open
+app; it just never claims a card it cannot show.
+
+**Hole 2 — an OFF / PAUSE during a run killed the run's own card.** `d5f0a75`
+deferred only the `ON` side. `PAUSE` / `STOP` still produced `stopService = true`,
+and `stopForUser` never consulted `runHost`: it swept the card, called
+`stopSelf()` and wrote `core.save()` **between** the run's `withCore` calls, so
+the card and the swipe protection vanished mid-run.
+
+`LearningCommandPlan.of(step, userEnabled, hostedRun)` now says what a command
+does, and while a run hosts the answer is only "write the switch"
+(`deferToRunEnd = true`, no card sweep, no checkpoint, no loop).
+`ACTION_RUN_END` → `LearningCommandPlan.atRunEnd(handoff, deferredPause)` is the
+only place the deferred cleanup happens: `REMOVE_CARD` sweeps the card, saves the
+checkpoint the pause owed and writes its one `pause · user` line in `bg_learn.log`
+(only when the OFF really arrived mid-run — a run started with the switch off
+invents no pause); `RESUME_LEARNING` hands the card back and starts the loop.
+
+**Known limit, left for Kaya's next pass:** an unhosted run does not borrow the
+service, so a learning loop that is *already* running is not stopped for its
+duration (a hosted run still stops it). The run's own numbers are taken inside
+single `withCore` blocks, so the loop cannot interleave inside them, but it can
+teach between them. Reaching it needs learning on while notifications are
+denied/off — which §5c's own gate now refuses for a fresh switch-on.
+
+---
+
 ## 6. Verified vs still owed
 
 **Verified here**
@@ -1580,11 +1627,14 @@ clean install, and the settings round trip that re-posts a suppressed card.
   PASS reinforcement, batch limit, grammar↔schema sync, encoder round trip,
   rule-based determinism and the 512-topic store bound.
   `testDebugUnitTest`: **150 tests, 0 failures**.
-- **Notification / Auto Run host (§5c): 17 JVM tests** — `BgTogglePolicyTest`
+- **Notification / Auto Run host (§5c, §5d): 31 JVM tests** — `BgTogglePolicyTest`
   (lease + handoff for the Auto Run card, a denial never persisting the switch
-  on, channel/app-switch off refused on every API level) and
-  `NotificationGateTest` (API-33 boundary, first ask vs denied twice, app switch
-  and channel outranking the permission). `testDebugUnitTest`: **173 tests, 0
+  on, channel/app-switch off refused on every API level), `AutoRunHostGateTest`
+  (Kaya's two re-QA holes: a host only for a grant + a card-capable app/channel,
+  and an OFF/PAUSE during a run that writes the switch and leaves the card, the
+  service and the checkpoint to `ACTION_RUN_END`) and `NotificationGateTest`
+  (API-33 boundary, first ask vs denied twice, app switch and channel outranking
+  the permission). `testDebugUnitTest`: **227 tests, 0
   failures**; `assembleDebug` builds the debug APK (four ABIs then, arm64 only now — §2i).
 - All five Kaya gates above, on host g++ (CI) and via the Lab screen path.
 - **Two-phone sync (§2d): 18 JVM tests** — round trip, every hard block (checksum,

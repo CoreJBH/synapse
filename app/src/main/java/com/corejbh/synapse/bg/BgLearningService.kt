@@ -31,6 +31,7 @@ import com.corejbh.synapse.core.CoreWorker
 import com.corejbh.synapse.core.GuardDecision
 import com.corejbh.synapse.core.GuardMode
 import com.corejbh.synapse.core.GuardStateMachine
+import com.corejbh.synapse.core.LearningCommandPlan
 import com.corejbh.synapse.core.NotificationPalette
 import com.corejbh.synapse.core.TeacherTurnFlow
 import com.corejbh.synapse.core.ThermalSample
@@ -85,7 +86,10 @@ import java.io.File
  * `withCore` calls and pollute its bench or recall numbers), and the card says
  * "Auto Run" with no Pause action (pausing learning is not a way to pause a run).
  * `ACTION_RUN_END` hands the card back to background learning if the user's
- * switch is still on, and takes it away otherwise — see [BgRunHandoff].
+ * switch is still on, and takes it away otherwise — see [BgRunHandoff]. While
+ * the run hosts, a learning command may only write the user's switch: the card,
+ * the service and the checkpoint all wait for `ACTION_RUN_END` (see
+ * [LearningCommandPlan] — an OFF mid-run must not kill the run's own card).
  *
  * Each cycle and each transition is appended to `filesDir/bg_learn.log` with app
  * version, seed, thermal status, battery temperature, pause reason and the
@@ -120,6 +124,15 @@ class BgLearningService : Service() {
      */
     @Volatile
     private var stopping = false
+
+    /**
+     * True when the user switched learning OFF while a run owned the card. The
+     * switch was recorded then; the card, the `stopSelf()` and the checkpoint are
+     * written at `ACTION_RUN_END` ([endRun]), which is the only place the engine
+     * is safe to save — see [LearningCommandPlan]. Main thread only (every
+     * `onStartCommand` and [endRun] arrive there).
+     */
+    private var pendingUserPause = false
     private val machine = GuardStateMachine()
     private lateinit var controller: BgLearningController
     private var cycleIndex = 0
@@ -170,8 +183,11 @@ class BgLearningService : Service() {
      */
     private fun endRun(session: BgSession): Int {
         runHost = false
+        val deferredPause = pendingUserPause
+        pendingUserPause = false
         val handoff = BgRunHandoff.afterRun(BgLearningSwitch.isEnabled(this))
-        if (handoff == RunHandoff.RESUME_LEARNING) {
+        val plan = LearningCommandPlan.atRunEnd(handoff, deferredPause)
+        if (plan.startLoopNow) {
             // The user may have switched learning on while the run was hosting
             // (or this instance was created by the run itself): the persisted
             // switch is the truth now, so hand the controller the same value.
@@ -185,7 +201,27 @@ class BgLearningService : Service() {
         stopLoop()
         hideCard()
         foreground = false
-        if (gate.claimStop(session)) stopSelf(session.startId)
+        BgLearningSwitch.setEnabled(this, plan.switchOn)
+        val app = SynapseApplication.of(this)
+        val sample = SynapseApplication.sampleThermal(this)
+        val paused = GuardDecision(GuardMode.PAUSE, 0, 0, REASON_USER)
+        // The checkpoint an OFF mid-run deferred, written here exactly once, with
+        // the run's last `withCore` call already behind it. Serialized with the
+        // engine by `CoreWorker`'s mutex, like every other native call.
+        exitScope.launch {
+            if (plan.checkpointNow) {
+                runCatching { app.worker.withCore { core -> core.save() } }
+            }
+            if (plan.logEvent.isNotEmpty()) {
+                runCatching { appendLog(app.worker, sample, paused, plan.logEvent, REASON_USER) }
+            }
+            mainHandler.post {
+                if (gate.claimStop(session)) {
+                    hideCard()
+                    stopSelf(session.startId)
+                }
+            }
+        }
         return START_NOT_STICKY
     }
 
@@ -209,19 +245,30 @@ class BgLearningService : Service() {
             else -> BgCommand.SYSTEM_RESTART
         }
         val step = controller.apply(command)
-        if (step.stopService) {
+        val plan = LearningCommandPlan.of(step, controller.userEnabled, hostedRun = runHost)
+        BgLearningSwitch.setEnabled(this, plan.switchOn)
+        if (plan.deferToRunEnd) {
+            // Hole 2 (Kaya's re-QA): the user switched learning off (or pressed
+            // the card's Pause) while an Auto Run owns the card. Only the switch
+            // is recorded; the card, the service and the checkpoint wait for
+            // ACTION_RUN_END — hiding the card here is what used to kill the run's
+            // swipe protection, and saving here is what used to land a checkpoint
+            // between the run's own `withCore` calls.
+            pendingUserPause = true
+            return START_STICKY
+        }
+        if (plan.stopNow) {
             stopForUser(step, opened)
             return START_NOT_STICKY
         }
-        BgLearningSwitch.setEnabled(this, controller.userEnabled)
         stopping = false
-        // The user switched learning on (or off/on again) while an Auto Run owns
-        // the engine: remember the switch, keep the run's card, and let
-        // ACTION_RUN_END start the loop — a loop stepping between the run's
-        // `withCore` calls would corrupt its bench and recall numbers.
-        if (runHost) return START_STICKY
-        startInForeground()
-        startLoop()
+        // A learning command during a run never starts the loop: a loop stepping
+        // between the run's `withCore` calls would corrupt its bench and recall
+        // numbers. ACTION_RUN_END starts it when the switch is still on.
+        if (plan.startLoopNow) {
+            startInForeground()
+            startLoop()
+        }
         return START_STICKY
     }
 

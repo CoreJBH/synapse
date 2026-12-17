@@ -3,6 +3,8 @@ package com.corejbh.synapse
 import android.os.Build
 import androidx.core.content.ContextCompat
 import com.corejbh.synapse.bg.BgLearningService
+import com.corejbh.synapse.core.AutoRunGate
+import com.corejbh.synapse.core.AutoRunHostMode
 import com.corejbh.synapse.core.AutoRunMeta
 import com.corejbh.synapse.core.AutoRunReport
 import com.corejbh.synapse.core.AutoRunRunner
@@ -43,8 +45,11 @@ class AutoRunHost(private val app: SynapseApplication) {
 
     /**
      * The foreground-service lease. Starting it is best effort: an Auto Run in the
-     * open app is still a valid run (a hidden card only means the notification
-     * permission is off), so a refused host must not refuse the run.
+     * open app is still a valid run, so a refused host must not refuse the run.
+     * Whether the run may ask for the host at all is [AutoRunGate]'s decision — a
+     * phone whose notifications are denied or blocked never gets a
+     * `startForegroundService` for a run ([AutoRunHostMode.UNHOSTED_NO_CARD]),
+     * because a card posted while notifications are denied stays suppressed.
      */
     private val lease = RunCardLease(
         startHost = {
@@ -78,7 +83,24 @@ class AutoRunHost(private val app: SynapseApplication) {
     /** True when the foreground service accepted this run (it then has a card). */
     val hosted: StateFlow<Boolean> = _hosted.asStateFlow()
 
-    fun start() {
+    private val _hostMode = MutableStateFlow<AutoRunHostMode?>(null)
+
+    /**
+     * Why this run is (or is not) hosted, so `Lab` can say the truth instead of
+     * reading a boolean: `null` before the first run, [AutoRunHostMode.HOST] for a
+     * run that asked for the card, [AutoRunHostMode.UNHOSTED_NO_CARD] for one that
+     * was refused the foreground service because no card could appear.
+     */
+    val hostMode: StateFlow<AutoRunHostMode?> = _hostMode.asStateFlow()
+
+    /**
+     * @param mode [AutoRunGate.hostMode]'s verdict for this tap. Only
+     *   [AutoRunHostMode.HOST] starts the foreground service: a run that asks for
+     *   a card the phone has been told to hide would keep that suppression for the
+     *   whole session, and `hosted = true` over an empty shade is exactly the lie
+     *   Kaya's re-QA caught.
+     */
+    fun start(mode: AutoRunHostMode) {
         // One run at a time: the engine is single, and the second tap would only
         // restore the first run's checkpoint over it.
         if (!_running.compareAndSet(expect = false, update = true)) return
@@ -86,9 +108,11 @@ class AutoRunHost(private val app: SynapseApplication) {
         _log.value = ""
         _logPath.value = ""
         _report.value = null
+        _hostMode.value = mode
         // Acquire the foreground slot before the first engine call, so the run is
-        // hosted (and its card posted) from its very first step.
-        _hosted.value = lease.acquire()
+        // hosted (and its card posted) from its very first step — but only when a
+        // card may really be shown.
+        _hosted.value = AutoRunGate.mayAcquireHost(mode) && lease.acquire()
         scope.launch {
             try {
                 val runner = AutoRunRunner(
@@ -131,7 +155,8 @@ class AutoRunHost(private val app: SynapseApplication) {
             } finally {
                 _running.value = false
                 // Runs in every path, including a failure: the card must never
-                // outlive the run that borrowed it.
+                // outlive the run that borrowed it. An unhosted run never started
+                // a host, so this is a no-op for it.
                 lease.release()
                 _hosted.value = false
             }

@@ -146,11 +146,16 @@ class MainActivity : ComponentActivity() {
     /**
      * Re-post a card the system suppressed before a grant: either the Auto Run's
      * host card or the learning card, whichever this process should be showing.
+     *
+     * A run that was **refused** the host (its notifications were blocked when it
+     * started) is not re-posted: its `AutoRunHost` lease never acquired a host, so
+     * nothing would ever send `ACTION_RUN_END` for a card started here — the shade
+     * would keep "Synapse · Auto Run" after the run had finished.
      */
     private fun repostCard() {
         val app = application as SynapseApplication
         val action = when {
-            app.autoRun.running.value -> BgLearningService.ACTION_RUN
+            app.autoRun.running.value && app.autoRun.hosted.value -> BgLearningService.ACTION_RUN
             BgLearningSwitch.isEnabled(this) -> BgLearningService.ACTION_START
             else -> return
         }

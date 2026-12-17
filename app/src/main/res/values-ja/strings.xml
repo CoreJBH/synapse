@@ -129,6 +129,9 @@
     <string name="bg_run_detail">実行中 — 手順はアプリで確認</string>
     <string name="bg_run_hosted">フォアグラウンドサービス · アプリをスワイプしても実行は続きます</string>
     <string name="bg_run_unhosted">フォアグラウンドカードなし · アプリをスワイプすると実行が止まります</string>
+    <string name="bg_run_unhosted_blocked">通知が拒否されているかオフのため、この実行にはカードがありません — アプリ内では続きますが、Synapse をスワイプすると止まります</string>
+    <string name="bg_run_unhosted_ask">通知がまだ許可されていないため、この実行にはカードがありません — アプリ内では続きますが、Synapse をスワイプすると止まります</string>
+    <string name="bg_run_unhosted_warning">通知カードがないため、Synapse をスワイプすると実行が止まります。下のパネルで通知を許可するとカード付きで実行できます。</string>
     <string name="bg_notif_missing">通知がまだ許可されていないためカードを出せません</string>
     <string name="bg_notif_blocked">Synapse の通知がオフのためカードを出せません</string>
     <string name="bg_notif_no_card">学習はオンですが通知カードがありません</string>

@@ -1,5 +1,6 @@
 package com.corejbh.synapse.ui
 
+import android.app.Activity
 import android.widget.Toast
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -41,6 +42,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.corejbh.synapse.R
 import com.corejbh.synapse.SynapseApplication
+import com.corejbh.synapse.bg.NotificationStatus
+import com.corejbh.synapse.core.AutoRunGate
+import com.corejbh.synapse.core.AutoRunHostMode
 import com.corejbh.synapse.core.ChatStore
 import com.corejbh.synapse.core.Conversation
 import com.corejbh.synapse.core.CoreWorker
@@ -84,10 +88,22 @@ fun SynapseApp(
 
     // One tap: ask for the notification permission if it is still askable, then
     // teach → recall → native gates → bench under the foreground card. The ask
-    // comes first on purpose: the service started before the grant would post a
-    // card the system suppresses for good.
+    // comes first on purpose, and the **answer is used**: a run only borrows the
+    // foreground service when the result is a grant and [NotificationGate] sees a
+    // card-capable app / channel. A denied or blocked phone runs unhosted and the
+    // panel says so, instead of posting a card the system suppresses and calling
+    // itself hosted.
     fun startAutoRun() {
-        onRequestNotifications { autoRun.start() }
+        onRequestNotifications { granted ->
+            val access = NotificationStatus.read(context, context as? Activity)
+            val mode = AutoRunGate.hostMode(granted, access)
+            // The panel line alone can be missed on a fast run, so the tap says it
+            // once as well: no card, and what that costs.
+            if (mode == AutoRunHostMode.UNHOSTED_NO_CARD) {
+                Toast.makeText(context, R.string.bg_run_unhosted_warning, Toast.LENGTH_LONG).show()
+            }
+            autoRun.start(mode)
+        }
     }
 
     ModalNavigationDrawer(

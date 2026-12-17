@@ -129,6 +129,9 @@
     <string name="bg_run_detail">실행 중 — 단계는 앱에서 확인</string>
     <string name="bg_run_hosted">포그라운드 서비스 · 앱을 밀어도 실행이 이어져요</string>
     <string name="bg_run_unhosted">포그라운드 카드 없음 · 앱을 밀면 실행이 멈춰요</string>
+    <string name="bg_run_unhosted_blocked">알림이 거부됐거나 꺼져 있어 이번 실행에는 카드가 없어요 — 앱에서는 계속되지만 Synapse를 밀면 멈춰요</string>
+    <string name="bg_run_unhosted_ask">알림이 아직 허용되지 않아 이번 실행에는 카드가 없어요 — 앱에서는 계속되지만 Synapse를 밀면 멈춰요</string>
+    <string name="bg_run_unhosted_warning">알림 카드가 없어 Synapse를 밀면 실행이 멈춰요. 아래 패널에서 알림을 허용하면 카드와 함께 실행돼요.</string>
     <string name="bg_notif_missing">알림이 아직 허용되지 않아 카드가 뜰 수 없어요</string>
     <string name="bg_notif_blocked">Synapse 알림이 꺼져 있어 카드가 뜰 수 없어요</string>
     <string name="bg_notif_no_card">학습은 켜졌는데 알림 카드가 없어요</string>
