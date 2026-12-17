@@ -15,8 +15,21 @@ package com.corejbh.synapse.core
  * on a phone sitting in a pocket. 100 / 1000 ms keeps ~9 % duty (same 100 ms
  * learning burst, then one second of sleep) so a workday no longer costs the
  * battery while the thermal / battery thresholds above stay untouched.
+ *
+ * Stage A adds BURST, and only where the phone is already paying for the power:
+ *
+ *   calm + charging or screen off, battTempC < 37 °C,
+ *   battery >= 30 % (or charging), thermal NONE / LIGHT
+ *                                           burst     400 ms run / 100 ms rest
+ *
+ * "Calm" is the point: a phone on a charger or with its screen off is not in a
+ * hand and not in a pocket, so the extra heat has somewhere to go. Burst never
+ * overrides the guard — THROTTLE and PAUSE are decided first and cancel it in
+ * the same sample, which is what `BurstGuardTest` pins. The step size, the
+ * teach/save cadence and the model itself are untouched: burst changes how long
+ * one cycle runs, nothing else.
  */
-enum class GuardMode { NORMAL, THROTTLE, PAUSE }
+enum class GuardMode { NORMAL, BURST, THROTTLE, PAUSE }
 
 /** One reading of the phone's thermal and power state. */
 data class ThermalSample(
@@ -24,6 +37,10 @@ data class ThermalSample(
     val thermalStatus: Int,
     val batteryTempC: Float,
     val batteryLevelPct: Int,
+    /** USB / AC / wireless power connected (BatteryManager EXTRA_PLUGGED / EXTRA_STATUS). */
+    val charging: Boolean = false,
+    /** PowerManager.isInteractive: true while the screen is on. */
+    val screenOn: Boolean = true,
 ) {
     val thermalName: String
         get() = when (thermalStatus) {
@@ -58,7 +75,20 @@ object ThermalGuard {
     const val THERMAL_MODERATE = 2
     const val THERMAL_SEVERE = 3
 
+    // Burst: only while calm (charging or screen off) and comfortably cool.
+    // 400 / 100 ms is 80 % duty against NORMAL's 9 %, so a charge-time hour does
+    // about nine times the learning of an hour in a pocket. The guard is
+    // re-sampled every 500 ms, so a warm phone falls to THROTTLE or PAUSE within
+    // one burst cycle.
+    const val BURST_RUN_MS = 400L
+    const val BURST_REST_MS = 100L
+    const val BURST_TEMP_C = 37f
+    const val BURST_BATTERY_PCT = 30
+
     fun decide(s: ThermalSample): GuardDecision {
+        // Guard first, burst last: a hot or hungry phone is never "bursty",
+        // whatever the charger or the screen is doing.
+        //
         // Battery first: it is unambiguous and cheap.
         if (s.batteryLevelPct in 0..PAUSE_BATTERY_PCT - 1) {
             return GuardDecision(GuardMode.PAUSE, 0, 0, "battery ${s.batteryLevelPct}%")
@@ -71,8 +101,36 @@ object ThermalGuard {
             val why = if (s.thermalStatus == THERMAL_MODERATE) "thermal MODERATE" else "batteryTempC ${s.batteryTempC}"
             return GuardDecision(GuardMode.THROTTLE, THROTTLE_RUN_MS, THROTTLE_REST_MS, why)
         }
+        if (burstAllowed(s)) {
+            return GuardDecision(GuardMode.BURST, BURST_RUN_MS, BURST_REST_MS, burstReason(s))
+        }
         return GuardDecision(GuardMode.NORMAL, NORMAL_RUN_MS, NORMAL_REST_MS, "normal")
     }
+
+    /**
+     * May this sample run the burst duty cycle?
+     *
+     * Every clause is conservative, and each one alone can say no:
+     *  - the phone must be calm: charging, or the screen is off (out of a hand);
+     *  - the battery temperature must be known and below 37 °C — an unreadable
+     *    sensor counts as "not safe", because burst is the one mode that raises
+     *    the phone's own heat;
+     *  - the thermal service must be NONE / LIGHT (MODERATE already throttled);
+     *  - at least 30 % battery unless it is charging (a long burst on a low
+     *    battery is a phone that dies in a bag).
+     */
+    fun burstAllowed(s: ThermalSample): Boolean {
+        if (!(s.charging || !s.screenOn)) return false
+        if (s.batteryTempC.isNaN()) return false
+        if (s.batteryTempC >= BURST_TEMP_C) return false
+        if (s.thermalStatus >= THERMAL_MODERATE) return false
+        if (!s.charging && s.batteryLevelPct < BURST_BATTERY_PCT) return false
+        return true
+    }
+
+    private fun burstReason(s: ThermalSample): String =
+        if (s.charging) "burst: charging, ${formatTempC(s.batteryTempC)} °C"
+        else "burst: screen off, ${formatTempC(s.batteryTempC)} °C"
 }
 
 /**
@@ -121,6 +179,26 @@ class GuardStateMachine(private val clock: () -> Long = { System.currentTimeMill
     }
 }
 
+/**
+ * The per-cycle work every guard mode shares, in one place so no mode can
+ * quietly change it (Stage A / Kaya criterion ②).
+ *
+ * Burst only raises how much wall-clock time one cycle gets; the native call
+ * stays `core.step(STEP_CHUNK)` and the teach + save checkpoint stays every
+ * [TEACH_EVERY]th cycle. `BurstGuardTest.sameStepsSameState` walks both modes
+ * and requires exactly that.
+ */
+object BgDuty {
+    /** Steps handed to one `SynapseCore.step()` call. Never mode-dependent. */
+    const val STEP_CHUNK = 20
+
+    /** Teach + checkpoint cadence, counted in cycles. Never mode-dependent. */
+    const val TEACH_EVERY = 5
+
+    /** True when this cycle also teaches (and therefore saves a checkpoint). */
+    fun teachesOn(cycleIndex: Int): Boolean = cycleIndex % TEACH_EVERY == 0
+}
+
 /** One learning cycle the service ran, for the log line. */
 data class BgCycle(
     val teachSerial: Int,
@@ -135,9 +213,10 @@ data class BgCycle(
  * One line of `bg_learn.log`. Structured, one record per line, greppable:
  *
  *   2026-12-14T18:30:01Z app=0.2.0-mvp(3) seed=42 mode=NORMAL thermal=NONE
- *   battTempC=31.4 level=88 run=100 rest=1000 cycle=1 teach=#7 recall=10/10
+ *   battTempC=31.4 level=88 charge=0 screen=1 run=100 rest=1000 cycle=1 teach=#7 recall=10/10
  *
- * A transition also records `event=pause reason=…` or `event=resume`.
+ * A transition also records `event=pause reason=…`, `event=resume`,
+ * `event=burst` (entered burst) or `event=burst-off` (left it for another mode).
  */
 fun formatBgLearnLine(
     atMs: Long,
@@ -158,6 +237,9 @@ fun formatBgLearnLine(
     sb.append(" thermal=").append(sample.thermalName)
     sb.append(" battTempC=").append(formatTempC(sample.batteryTempC))
     sb.append(" level=").append(sample.batteryLevelPct)
+    // Why the duty cycle is what it is: burst needs charging or a dark screen.
+    sb.append(" charge=").append(if (sample.charging) 1 else 0)
+    sb.append(" screen=").append(if (sample.screenOn) 1 else 0)
     sb.append(" run=").append(decision.runMs)
     sb.append(" rest=").append(decision.restMs)
     sb.append(" cycle=").append(cycleIndex)

@@ -1,4 +1,4 @@
-# HANDOFF — Synapse MVP + Stage 1 + Stage 2 + two-phone sync (C++17 SNN · LifeHD 2-tier HDC · LSM reservoir · Chat + Lab (2 destinations, 4 cards) · Auto Run · Background learning · SYNSYNC1 · approved splash)
+# HANDOFF — Synapse MVP + Stage 1 + Stage 2 + Stage A + two-phone sync (C++17 SNN · LifeHD 2-tier HDC · LSM reservoir · NEON int8 dot · burst learning · fast-check · Chat + Lab (2 destinations, 4 cards) · Auto Run · Background learning · SYNSYNC1 · approved splash)
 
 For Kaya and Iris. Everything below is in `CoreJBH/synapse@main`.
 No release was published and `CoreJBH.github.io` was not touched.
@@ -12,9 +12,11 @@ No release was published and `CoreJBH.github.io` was not touched.
 | SNN/HDC core (portable C++17, no JNI, no heap after init) | `app/src/main/cpp/snn_core.h`, `snn_core.cpp` | done, gate-tested |
 | **Stage 1 LifeHD 2-tier HDC memory** (WM 64 + LTM 256, int8, fixed arena) | `app/src/main/cpp/hdc_memory.h`, `hdc_memory.cpp` | done, gate-tested |
 | **Stage 2 LSM reservoir** (1024 LIF, 819 E / 205 I, CSR k = 16, order readout) | `app/src/main/cpp/reservoir.h`, `reservoir.cpp` | done, gate-tested |
+| **Stage A int8 dot** (one exact int32 dot; `vdotq_s32` / `vmull` / scalar) | `app/src/main/cpp/accel.h`, `accel.cpp` | done, parity-gated on host **and** aarch64 |
+| **Stage A burst + fast-check** (400/100 ms while calm; 1-3 s regression run) | `core/ThermalGuard.kt`, `bg/BgLearningService.kt`, `tools/fast_check.sh`, `native-tests/golden_replay_test.cpp` | done, 17 JVM tests + golden replay |
 | JNI surface | `app/src/main/cpp/jni_bridge.cpp` | done |
 | NDK build | `app/src/main/cpp/CMakeLists.txt` | done (arm64-v8a, armeabi-v7a, x86, x86_64) |
-| Standalone Kaya QA gate tests | `native-tests/snn_qa_gate_test.cpp`, `native-tests/hdc_memory_gate_test.cpp`, `native-tests/reservoir_gate_test.cpp`, `native-tests/autorun_gate_test.cpp`, `tools/run_cpp_tests.sh` | **all four pass, exit 0** |
+| Standalone Kaya QA gate tests | `native-tests/snn_qa_gate_test.cpp`, `native-tests/hdc_memory_gate_test.cpp`, `native-tests/reservoir_gate_test.cpp`, `native-tests/autorun_gate_test.cpp`, `native-tests/accel_gate_test.cpp`, `native-tests/golden_replay_test.cpp`, `tools/run_cpp_tests.sh`, `tools/fast_check.sh` | **all six pass, exit 0** |
 | One-touch Auto Run (teach → recall → gates → bench → log) | `core/AutoRun.kt`, `ui/AutoRunPanel.kt`, **Lab card ①** | done, recall accounting gate-tested |
 | **Two-phone state sync** (`SYNSYNC1` envelope, preview, atomic apply + rollback, SAF export/import) | `core/StateSync.kt`, `core/AndroidSync.kt`, `ui/SyncSection.kt` | done, 18 JVM tests (§2d) |
 | **Approved splash** (12+ system splash + Compose wordmark frame) | `res/drawable-nodpi/synapse_splash.png`, `drawable/splash_window.xml`, `values-v31/themes.xml`, `ui/Splash.kt` | done (§2e) |
@@ -23,7 +25,7 @@ No release was published and `CoreJBH.github.io` was not touched.
 | App | `app/src/main/java/com/corejbh/synapse/**` | **Chat / Lab only** (v0.4.2: Lab holds 4 cards — Auto Run · Brain state · Bench & gates · Sync) |
 | Strings | `res/values`, `res/values-ko`, `res/values-ja` | en / ko / ja, system locale |
 | Icon | `res/drawable/ic_launcher_foreground.xml` + background, `mipmap-anydpi-v26/` | black + `#00E5FF` chip + neuron tail |
-| CI | `.github/workflows/build.yml` | C++ gates (four binaries) + `testDebugUnitTest assembleDebug` + APK artifact |
+| CI | `.github/workflows/build.yml` | C++ full gate + **fast-check** (six binaries) + int8 dot body compile probe on 4 ABIs + `testDebugUnitTest assembleDebug` + APK artifact |
 
 The core is **offline and LLM-free by construction**: the app holds no network
 permission, the badge is `SNN/HDC v0.2 · LifeHD 2-tier · No LLM`, and every
@@ -485,6 +487,141 @@ preview says so in the replace note.
 `setContent`, so the splash bitmap can never flash behind the app on a redraw.
 
 
+## 2f. Stage A — learning acceleration (`accel.h/.cpp`, burst, fast-check)
+
+Stage A changes **how fast** the phone learns, never **what** it learns. The
+proof is a recording: `native-tests/golden/replay_v046.txt` was written from the
+pre-Stage-A tree (`78e57e8`, verified by rebuilding that tree separately) and
+`golden_replay` prints exactly the same 15 fields afterwards, on x86-64 and on
+emulated aarch64.
+
+| Piece | Where | What it does |
+| --- | --- | --- |
+| int8 dot kernel | `app/src/main/cpp/accel.h`, `accel.cpp` | one exact int32 dot, three bodies, selected at compile time |
+| HDC similarity | `hdc_memory.cpp` | `hdcDotI8()` → `accel::dotI8()`; `hdcDotScalarI8()` is the reference |
+| stimulus projection | `snn_core.cpp` `computeStimulusCurrent()` | 160 row-dots × 1,024 terms per presented token, now through `accel::dotI8()` |
+| reservoir readout | `reservoir.cpp` `updateReadoutFeature()` | scalar and vector bodies, chosen by `vectorStep_` like the other kernels |
+| burst duty cycle | `core/ThermalGuard.kt`, `bg/BgLearningService.kt`, `SynapseApplication.kt` | 400 ms run / 100 ms rest while charging or dark and cool |
+| fast-check | `tools/fast_check.sh`, `tools/run_cpp_tests.sh --fast` | 1,000 steps + 2 runs + golden replay in a couple of seconds |
+| golden replay | `native-tests/golden_replay_test.cpp`, `native-tests/golden/replay_v046.txt` | 15 recorded fields for one fixed Stage 0/1/2 script |
+
+### Which body does each build run?
+
+| Target | Body | How it is proven |
+| --- | --- | --- |
+| arm64-v8a, NDK default (`armv8-a`) | `vmull_s8` + `vpadalq_s16` → `smull`/`sadalp` | `llvm-objdump -d` on the shipped `libsynapse.so`: 38 `smull`, 4 `sadalp`, 0 `sdot` |
+| arm64, `-march=armv8.2-a+dotprod` | `vdotq_s32` → `sdot` | CI compile probe: `sdot` present in the dotprod object, absent from the baseline one |
+| armeabi-v7a | `vmull.s8` + `vpadal.s16` | objdump of the armv7 `libsynapse.so` |
+| x86 / x86_64 (host gate) | scalar reduction loop, compiler-vectorised | `accel::buildName()` = `scalar-fallback` |
+
+`arm64-v8a` is **not** built with `-march=armv8.2-a+dotprod` on purpose: an
+armv8.2 instruction in the default ABI would crash on the armv8.0 phones this
+app supports. The dot-product body is still compiled and verified by CI for the
+day the ABI floor moves. Lab's raw readout prints `dotKernel=<body>`, so the
+question "what is this phone actually running?" is answered on the phone.
+
+### Why the fast body is the same answer
+
+Every product is int8×int8 (|v| ≤ 16,384), the sum of 1,024 of them is
+|v| ≤ 16.5e6 ≪ INT32_MAX, and integer addition is associative — no grouping of
+the partial sums can change the int32 result. `accel_gate_test` does not take
+that on faith:
+
+1. **kernel parity** — 4 input patterns (the real ±1 hypervector, the clamp
+   edges ±127/−128, full-range noise, exact cancellation) × 17 lengths (0, 1, 3,
+   4, 7, 15, 16, 17, 31, 32, 63, 64, 255, 1023, 1024, 1025, 2048): every body
+   equals the scalar reference and a 64-bit reference;
+2. **whole-engine equality** — one script (3 teaches, `setStimulus`, 200 steps,
+   11 recalls) run under each body: same engine state hash, same HDC arena hash,
+   same reservoir hash, same 15,360 SNN weights, same 16,384 reservoir weights,
+   same LTP/LTD counts, same recall serial and ppm;
+3. **learning delta** — one `teach()` under each body: identical weight changes
+   (0 differing weights, Σ|Δ| = 0), identical HDC arena hash.
+
+Measured for this handoff (seed 42, `dot(1024)` per call and one stimulus
+projection of 160 dots):
+
+| Body | Where | dot(1024) | 160-dot projection |
+| --- | --- | --- | --- |
+| scalar reference | host x86-64 | 26.9 ns | 4.3 µs |
+| `scalar-fallback` | host x86-64 | 26.9 ns | 4.3 µs |
+| scalar reference | qemu aarch64 | 1,901 ns | 304 µs |
+| `neon-vmull` | qemu aarch64 (generic) | 1,232 ns (1.54×) | 197 µs |
+| `neon-dotprod` | qemu aarch64 (cortex-a76) | 755 ns (2.55×) | 121 µs |
+
+The aarch64 numbers are **emulated** (qemu-user 7.2, static binaries through the
+zig C++ cross target): they prove the NEON bodies execute and agree bit for bit,
+and they show the instruction-count direction (1.54× vmull, 2.55× vdotq_s32),
+but they are not phone timings. `Engine::setStimulus` on the same runs:
+350 µs → 248 µs (vmull), 384 µs → 167 µs (dotprod). The x86 host has no
+hand-tuned body because its compiler already vectorises the plain loop
+(27 ns/call), so a hand-written SSE2 body measured *slower* and was removed —
+the honest statement is "accelerated on ARM, unchanged on x86".
+
+How to reproduce the aarch64 side (needs a qemu-user binary and `zig`):
+
+```bash
+zig c++ -target aarch64-linux-musl -mcpu=cortex_a76 -std=c++17 -O2 \
+  -I app/src/main/cpp -o build/cpp/accel_gate_arm64 \
+  native-tests/accel_gate_test.cpp app/src/main/cpp/{snn_core,hdc_memory,reservoir,accel}.cpp
+qemu-aarch64 ./build/cpp/accel_gate_arm64        # prints "kernel neon-dotprod"
+```
+
+### Burst — learn harder only where the phone is already paying
+
+| Band | Condition | Duty cycle |
+| --- | --- | --- |
+| NORMAL | thermal NONE/LIGHT, < 38 °C | 100 ms run / 1000 ms rest |
+| **BURST** | **charging or screen off**, battery temp < 37 °C, thermal NONE/LIGHT, battery ≥ 30 % **or** charging | **400 ms run / 100 ms rest** |
+| THROTTLE | thermal MODERATE or ≥ 38 °C | 20 ms run / 800 ms rest |
+| PAUSE | thermal SEVERE+ **or** ≥ 41 °C **or** battery < 20 % | checkpoint, poll every 5 s |
+
+`ThermalGuard.decide()` evaluates the guard **first** and burst **last**, so a
+warm phone falls to THROTTLE / PAUSE in the same 500 ms cycle in which it warmed —
+burst can never be a way around the guard. `ThermalGuard.burstAllowed()` is the
+single predicate: calm (charging or `!screenOn`) AND a *known* battery
+temperature below 37 °C (NaN counts as unsafe) AND NONE/LIGHT AND (≥ 30 % or
+charging). `SynapseApplication.sampleThermal()` now fills `charging`
+(`EXTRA_PLUGGED` / `EXTRA_STATUS`) and `screenOn` (`PowerManager.isInteractive`,
+which needs no permission); an unreadable screen state counts as "on".
+
+Burst changes only the time budget of a cycle. The native call is still
+`core.step(BgDuty.STEP_CHUNK)` = `step(20)`, and teach + checkpoint is still
+every `BgDuty.TEACH_EVERY` = 5th cycle, both read from one object
+(`BgDuty`) that `BgLearningService` and `BurstGuardTest` share — so burst
+shortens the gap between checkpoints from ~5.5 s to ~2.5 s and adds no extra
+disk writes. `bg_learn.log` gains `charge=`/`screen=` fields and the events
+`burst` (entered) / `burst-off` (left for NORMAL or THROTTLE); the card says
+`burst · run 400 ms · rest 100 ms`.
+
+`BurstGuardTest` (17 tests) covers activation, every conservative clause,
+THROTTLE/PAUSE cancelling burst in one sample, the card/log contract, and the
+equivalence check: three guard modes drive a stand-in core with the same chunk
+count and must end in the same state, the same step count and the same native
+call sequence.
+
+### fast-check vs full gate
+
+```bash
+./tools/run_cpp_tests.sh        # FULL GATE — what CI runs and what a release takes
+./tools/run_cpp_tests.sh -v     # full gate + every measured score
+./tools/fast_check.sh           # FAST-CHECK — 1,000 steps, 2 runs, + golden replay
+```
+
+`--fast` lowers the depth (`runQaGate(seed, steps, reproRuns)` and
+`runReservoirGate(seed, windows, reproRuns)` are parameterised; the defaults are
+the full gate) and adds nothing else: same binaries, same checks, same seed.
+The fast-check also runs `golden_replay`, so a regression names the hash that
+moved instead of just "a gate failed". CI runs the **full gate first** and the
+fast-check as an *extra* step — the fast-check can never stand in for the gate it
+does not cover, and a fast-check that has drifted fails next to the full gate
+that passed.
+
+| Run | Wall clock (this host, zig c++) |
+| --- | --- |
+| `./tools/run_cpp_tests.sh` (full gate) | ~1.4 s (compile ~4 s cold) |
+| `./tools/fast_check.sh` | ~0.4 s of tests; ~2-3 s including the build |
+
 ## 3. JNI (`core/SynapseNative.kt` ↔ `jni_bridge.cpp`)
 
 One global engine for the process; `SynapseCore` wraps it.
@@ -560,8 +697,9 @@ kept zero-mean) so the assembly stays input-selective instead of drifting to
 Standalone (what CI runs first):
 
 ```bash
-./tools/run_cpp_tests.sh          # builds + runs snn_gate, hdc_gate and res_gate; exit 0 = all gates pass
+./tools/run_cpp_tests.sh          # FULL GATE: snn_gate, hdc_gate, res_gate, autorun_gate, accel_gate + golden replay
 ./tools/run_cpp_tests.sh -v       # prints every cue / unrelated score, every HDC cosine, every order pair
+./tools/fast_check.sh             # FAST-CHECK: same suites at 1,000 steps / 2 runs + golden replay (~2-3 s)
 ```
 
 Equivalent by hand:
@@ -569,14 +707,23 @@ Equivalent by hand:
 ```bash
 g++ -std=c++17 -O2 -I app/src/main/cpp -o snn_gate \
     native-tests/snn_qa_gate_test.cpp app/src/main/cpp/snn_core.cpp \
-    app/src/main/cpp/hdc_memory.cpp app/src/main/cpp/reservoir.cpp
+    app/src/main/cpp/hdc_memory.cpp app/src/main/cpp/reservoir.cpp app/src/main/cpp/accel.cpp
 g++ -std=c++17 -O2 -I app/src/main/cpp -o hdc_gate \
-    native-tests/hdc_memory_gate_test.cpp app/src/main/cpp/hdc_memory.cpp
+    native-tests/hdc_memory_gate_test.cpp app/src/main/cpp/hdc_memory.cpp app/src/main/cpp/accel.cpp
 g++ -std=c++17 -O2 -I app/src/main/cpp -o res_gate \
     native-tests/reservoir_gate_test.cpp app/src/main/cpp/reservoir.cpp \
-    app/src/main/cpp/snn_core.cpp app/src/main/cpp/hdc_memory.cpp
-./snn_gate && ./hdc_gate && ./res_gate
+    app/src/main/cpp/snn_core.cpp app/src/main/cpp/hdc_memory.cpp app/src/main/cpp/accel.cpp
+g++ -std=c++17 -O2 -I app/src/main/cpp -o accel_gate \
+    native-tests/accel_gate_test.cpp app/src/main/cpp/snn_core.cpp \
+    app/src/main/cpp/hdc_memory.cpp app/src/main/cpp/reservoir.cpp app/src/main/cpp/accel.cpp
+g++ -std=c++17 -O2 -I app/src/main/cpp -o golden_replay \
+    native-tests/golden_replay_test.cpp app/src/main/cpp/snn_core.cpp \
+    app/src/main/cpp/hdc_memory.cpp app/src/main/cpp/reservoir.cpp app/src/main/cpp/accel.cpp
+./snn_gate && ./hdc_gate && ./res_gate && ./accel_gate && ./golden_replay
 ```
+
+`golden_replay --record` rewrites the golden file — only in the commit that
+changes the arithmetic on purpose, never to make a failure go away.
 
 Android:
 
@@ -617,6 +764,11 @@ experiment (`Fixtures.kt` ↔ `synapse::qaCase()`; `FormatTest` guards the mirro
 | HDC NEON vs scalar dot | bit-identical | 25/25 pairs |
 | HDC fixed arena after churn | slots == counters | 64/64 WM, 256/256 LTM |
 | HDC corrupted state | rejected before mutation | bad magic, truncated, bad checksum all `false` |
+| **Stage A: int8 dot bodies (kernel parity)** | every body == scalar == int64 reference | 68 comparisons: 4 patterns × 17 lengths, 0 mismatches |
+| **Stage A: scalar build vs vector build** | same state, same weights | identical engine/HDC/reservoir hashes, 15,360 + 16,384 weights, LTP 111,168 / LTD 111,179 |
+| **Stage A: one teach() weight delta** | identical | 0 of 15,360 weights differ, Σ|Δ| = 0 |
+| **Stage A: golden replay** | 15 fields match `replay_v046.txt` | matches on x86-64 and aarch64 (dotprod) |
+| **Stage A: accel heap** | 0 | 0 allocations across both whole-engine runs |
 
 `./tools/run_cpp_tests.sh -v` at handoff: **155 PASS / 0 FAIL, exit 0**
 (`snn_gate` + `hdc_gate`).
@@ -738,7 +890,8 @@ so it can never step the core beside Chat, Brain, Lab or Auto Run.
 
 | Band | Condition | Duty cycle |
 | --- | --- | --- |
-| NORMAL | thermal NONE/LIGHT and ≤ 37 °C | 100 ms run / 200 ms rest |
+| NORMAL | thermal NONE/LIGHT and < 38 °C | 100 ms run / 1000 ms rest |
+| **BURST** (Stage A) | charging **or** screen off, battery temp < 37 °C, NONE/LIGHT, battery ≥ 30 % or charging | **400 ms run / 100 ms rest** |
 | THROTTLE | thermal MODERATE or 38–41 °C | 20 ms run / 800 ms rest |
 | PAUSE | thermal SEVERE+ **or** ≥ 41 °C **or** battery < 20 % | checkpoint (`save()`, atomic temp+fsync+rename) and poll every 5 s |
 
@@ -770,8 +923,10 @@ transition count; a user pause also writes one `event=pause reason=user` line.
 ```
 
 `ThermalGuardTest` walks the whole state machine (NORMAL → THROTTLE → PAUSE →
-RESUME, sticky pause, battery-only pause/resume) and `AutoRunTest` checks the log
-line fields; both run in `testDebugUnitTest` with no phone attached.
+RESUME, sticky pause, battery-only pause/resume), `BurstGuardTest` (§2f) does the
+same for NORMAL → BURST → NORMAL plus every burst guard clause, and `AutoRunTest`
+checks the log line fields; all three run in `testDebugUnitTest` with no phone
+attached.
 
 ---
 
@@ -782,7 +937,8 @@ line fields; both run in `testDebugUnitTest` with no phone attached.
 - **Two-phone sync (§2d): 18 JVM tests** — round trip, every hard block (checksum,
   truncation, magic, header, container, payload, newer schema), older-checkpoint
   warnings, apply-failure rollback (state + file + recall), and A → B → A byte
-  stability. `testDebugUnitTest`: 56 tests, 0 failures.
+  stability. `testDebugUnitTest`: 108 tests, 0 failures (includes the 17
+  `BurstGuardTest` cases from Stage A).
 - **Splash (§2e):** the approved PNG ships unchanged in `drawable-nodpi`; the
   compiled APK carries `drawable-nodpi-v4/synapse_splash.png` and
   `style/Theme.Synapse.Splash` with the v31 attributes
@@ -862,9 +1018,25 @@ line fields; both run in `testDebugUnitTest` with no phone attached.
   recoverable from its own state file.
 - `deviceId` is per **install**, not per device: reinstalling gives a new id, so a
   backup taken before the reinstall shows up as "another device" in the preview.
+- **Stage A acceleration is verified, not yet phone-measured.** The NEON bodies
+  are proven bit-identical on emulated aarch64 (qemu-user) and compiled for all
+  four ABIs, but the only real timings in §2f come from a PC and from qemu. The
+  phone numbers to collect are `dotKernel=neon-vmull` plus Lab's
+  `Engine::setStimulus` / order-readout cost on a real device.
+- **Burst has not run on a phone.** The activation and cancel rules are pinned by
+  `BurstGuardTest`, but "400/100 ms while charging and cool actually stays under
+  the thermal service's comfort" is a device question: read `bg_learn.log` for
+  `mode=BURST` lines and the battery temperature trend next to them.
+- arm64-v8a ships the `vmull` body, not `vdotq_s32`, because the default NDK ABI
+  is armv8-a. Raising it is a decision about the oldest phone this app supports,
+  not a build tweak.
 
 ## 8. Next natural steps
 
+0. Stage A follow-through: one real-device session with background learning on
+   while charging, then read `bg_learn.log` for `mode=BURST` / `event=burst` and
+   the battery temperature around them; and one Bench/Auto Run pass to record
+   `dotKernel` and the stimulus-projection cost on the phone.
 1. Real-device bench log → fill the p95 / RAM / 10-minute / background-battery
    gaps above.
 2. Stage 2 follow-ups that Stage 3 will want: feed the reservoir's readout

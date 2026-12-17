@@ -10,6 +10,7 @@
 #include <cstdint>
 #include <string>
 
+#include "accel.h"
 #include "snn_core.h"
 
 namespace {
@@ -171,6 +172,14 @@ Java_com_corejbh_synapse_core_SynapseNative_nativeHdcMatchLabel(JNIEnv* env, job
 JNIEXPORT jint JNICALL
 Java_com_corejbh_synapse_core_SynapseNative_nativeVectorPathNeon(JNIEnv*, jobject) {
   return (jint)synapse::reservoirVectorPathNeon();
+}
+
+// Stage A: which int8 dot body this build compiled — "neon-dotprod",
+// "neon-vmull" or "scalar-fallback". Printed next to the reservoir kernel so
+// the profiler shows what the phone is actually executing.
+JNIEXPORT jstring JNICALL
+Java_com_corejbh_synapse_core_SynapseNative_nativeDotKernel(JNIEnv* env, jobject) {
+  return env->NewStringUTF(synapse::accel::buildName());
 }
 
 // State persistence: the app writes these bytes to filesDir so a learned

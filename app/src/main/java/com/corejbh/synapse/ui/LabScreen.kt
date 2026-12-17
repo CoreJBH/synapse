@@ -195,7 +195,7 @@ fun LabScreen(
                     "rate=${core.resMeanRatePpm()}ppm rho=${core.resRhoPpm()}ppm " +
                     "ei=${core.resEiRatioQ8()} arena=${core.resArenaBytes()}B " +
                     "steps=${core.resTotalSteps()} stepUs=${core.resStepUs()} " +
-                    "vectorPathNeon=${core.resVectorPathNeon()}"
+                    "vectorPathNeon=${core.resVectorPathNeon()} dotKernel=${core.dotKernel()}"
             )
         }
         runCatching { file.writeText(text) }

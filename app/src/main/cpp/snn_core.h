@@ -420,6 +420,10 @@ class Engine {
 
 // Run the whole Kaya QA gate suite (reproducibility, zero-gap/zero-drop,
 // 1-memory learn/recall + ablation) on a fresh engine. ~2-4 s on a phone.
-GateReport runQaGate(int seed);
+//
+// Stage A: `steps` and `reproRuns` let the fast-check run the same suite at a
+// reduced depth (1,000 steps, 2 runs) without touching the shipped gate. The
+// defaults are the full gate CI runs.
+GateReport runQaGate(int seed, int steps = 10000, int reproRuns = 3);
 
 }  // namespace synapse

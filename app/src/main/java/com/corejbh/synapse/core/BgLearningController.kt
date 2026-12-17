@@ -8,7 +8,10 @@ package com.corejbh.synapse.core
  *  - the **user's** switch — the `Lab` toggle, or the card's Pause button;
  *  - the **thermal / battery guard**, which may only ever cool the loop down
  *    while the user's switch is still on, because it is expected to bring the
- *    loop back by itself once the phone is cold or charging again.
+ *    loop back by itself once the phone is cold or charging again. It may also
+ *    warm it up ([GuardMode.BURST]) while the phone is charging or dark and
+ *    cool — that is still the guard's decision, so it still cannot touch the
+ *    user's switch.
  *
  * The bug this models: a user pause used to leave the service running with a
  * "Cooldown · paused by you" card, so the shade never went quiet. With the switch
@@ -97,9 +100,24 @@ class BgLearningController(switchOn: Boolean = false) {
                 BgCard.COOLDOWN,
                 logEvent = if (previous != GuardMode.PAUSE) "pause" else "",
             )
+            // Burst is still "learning" as far as the card goes: same one-line
+            // card, different duty cycle. It logs when it starts and when it
+            // ends, so `bg_learn.log` shows how long a phone stayed calm.
+            GuardMode.BURST -> BgStep(
+                BgCard.LEARNING,
+                logEvent = when (previous) {
+                    GuardMode.PAUSE -> "resume"
+                    GuardMode.BURST -> ""
+                    else -> "burst"
+                },
+            )
             GuardMode.NORMAL, GuardMode.THROTTLE -> BgStep(
                 BgCard.LEARNING,
-                logEvent = if (previous == GuardMode.PAUSE) "resume" else "",
+                logEvent = when (previous) {
+                    GuardMode.PAUSE -> "resume"
+                    GuardMode.BURST -> "burst-off"
+                    else -> ""
+                },
             )
         }
     }

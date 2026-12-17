@@ -45,13 +45,23 @@ class SynapseApplication : Application() {
         fun of(context: Context): SynapseApplication =
             context.applicationContext as SynapseApplication
 
-        /** Thermal + battery sample, API guarded: < 29 returns status -1. */
+        /**
+         * Thermal + battery sample, API guarded: < 29 returns thermal status -1.
+         *
+         * Stage A also reports whether the phone is charging and whether the
+         * screen is on, because the burst duty cycle is only allowed while the
+         * phone is calm (charging or dark) — see ThermalGuard.burstAllowed.
+         */
         fun sampleThermal(context: Context): ThermalSample {
-            var status = -1
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                val pm = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
-                status = pm?.currentThermalStatus ?: -1
+            val pm = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
+            val status = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                pm?.currentThermalStatus ?: -1
+            } else {
+                -1
             }
+            // isInteractive needs no permission; an unknown value counts as "on"
+            // so a missing reading can never unlock a burst.
+            val screenOn = pm?.isInteractive ?: true
             val intent = context.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
             val tenths = intent?.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, Int.MIN_VALUE)
                 ?: Int.MIN_VALUE
@@ -59,7 +69,18 @@ class SynapseApplication : Application() {
             val level = intent?.getIntExtra(BatteryManager.EXTRA_LEVEL, -1) ?: -1
             val scale = intent?.getIntExtra(BatteryManager.EXTRA_SCALE, -1) ?: -1
             val pct = if (level >= 0 && scale > 0) level * 100 / scale else -1
-            return ThermalSample(thermalStatus = status, batteryTempC = temp, batteryLevelPct = pct)
+            val plugged = intent?.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0) ?: 0
+            val battStatus = intent?.getIntExtra(BatteryManager.EXTRA_STATUS, -1) ?: -1
+            val charging = plugged != 0 ||
+                battStatus == BatteryManager.BATTERY_STATUS_CHARGING ||
+                battStatus == BatteryManager.BATTERY_STATUS_FULL
+            return ThermalSample(
+                thermalStatus = status,
+                batteryTempC = temp,
+                batteryLevelPct = pct,
+                charging = charging,
+                screenOn = screenOn,
+            )
         }
     }
 }

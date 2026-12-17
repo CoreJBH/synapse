@@ -1,0 +1,20 @@
+# Synapse Stage A golden replay — regenerated only with an intentional
+# arithmetic change; the commit that changes the arithmetic rewrites it.
+format=1
+script=teach(taught)x3 -> setStimulus(cue0) -> step(200) -> recall(cue1) -> recall(cue0..cue9)
+seed=42
+engine_state_hash=58095d2c8dcd6f02
+hdc_state_hash=1d4c9e6ac085124d
+reservoir_state_hash=114b2b5ab52823b7
+snn_weight_sum=46041
+reservoir_weight_sum=-976
+last_recall_serial=2
+last_recall_score_ppm=592004
+hdc_match_tier=2
+hdc_match_tag=1
+ltp=89582
+ltd=104781
+memory_count=3
+hdc_wm_used=0
+hdc_ltm_used=1
+recall_after=9/10

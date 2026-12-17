@@ -8,6 +8,7 @@ add_library(synapse SHARED
         snn_core.cpp
         hdc_memory.cpp
         reservoir.cpp
+        accel.cpp
         jni_bridge.cpp)
 
 target_compile_features(synapse PRIVATE cxx_std_17)
@@ -18,3 +19,11 @@ target_compile_options(synapse PRIVATE
 
 find_library(log-lib log)
 target_link_libraries(synapse ${log-lib})
+
+# Stage A note: accel.cpp picks its int8 dot body at compile time —
+#   __ARM_FEATURE_DOTPROD -> vdotq_s32  (only when a toolchain enables it)
+#   __ARM_NEON            -> vmull_s8 + vpadalq_s16  (the NDK's armv8-a default)
+#   otherwise             -> the scalar reduction loop (x86 ABIs, host gate)
+# We deliberately do NOT raise -march for arm64-v8a: an armv8.2 instruction in
+# the default ABI would crash on the armv8.0 phones this app still supports.
+# Lab/Brain print which body was compiled via nativeDotKernel().

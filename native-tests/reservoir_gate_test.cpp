@@ -3,8 +3,9 @@
 //   g++ -std=c++17 -O2 -I app/src/main/cpp -o res_gate \
 //       native-tests/reservoir_gate_test.cpp \
 //       app/src/main/cpp/reservoir.cpp app/src/main/cpp/snn_core.cpp \
-//       app/src/main/cpp/hdc_memory.cpp
-//   ./res_gate          # Kaya's five Stage 2 gates
+//       app/src/main/cpp/hdc_memory.cpp app/src/main/cpp/accel.cpp
+//   ./res_gate          # Kaya's five Stage 2 gates (10,000 steps, 3 runs)
+//   ./res_gate --fast   # fast-check depth (1,000 steps, 2 runs) — not used in CI
 //   ./res_gate -v       # also print every order pair's scores
 //
 // Exit code 0 means every gate passed. This binary replaces global operator
@@ -58,13 +59,20 @@ static void checkRange(long got, long lo, long hi, const char* what) {
 }
 
 int main(int argc, char** argv) {
+  bool fast = false;
   for (int i = 1; i < argc; ++i) {
     if (std::strcmp(argv[i], "-v") == 0 || std::strcmp(argv[i], "--verbose") == 0) {
       gVerbose = true;
     }
+    if (std::strcmp(argv[i], "--fast") == 0) fast = true;
   }
   const int seed = kSeedDefault;
-  std::printf("Synapse Stage 2 reservoir gates — seed %d\n", seed);
+  // Stage A: full gate is 40 windows x 250 = 10,000 steps and 3 runs; the
+  // fast-check runs 4 windows (1,000 steps) and 2 runs of the same checks.
+  const int kWindows = fast ? 4 : 40;
+  const int kRepro = fast ? 2 : 3;
+  std::printf("Synapse Stage 2 reservoir gates — seed %d (%s)\n", seed,
+              fast ? "FAST-CHECK" : "FULL-GATE");
   std::printf("=========================================================\n");
 
   // ---------------------------------------------------------------- [0] arena
@@ -88,11 +96,11 @@ int main(int argc, char** argv) {
   long allocs = 0;
   {
     const long before = gNews;
-    r = runReservoirGate(seed);
+    r = runReservoirGate(seed, kWindows, kRepro);
     allocs = gNews - before;
   }
-  checkEq(r.reproRuns, 3, "three identical runs");
-  checkEq(r.reproIdentical, 2, "all three state hashes identical");
+  checkEq(r.reproRuns, kRepro, "identical runs executed");
+  checkEq(r.reproIdentical, kRepro - 1, "every run reached the same state hash");
   if (gVerbose) {
     for (int i = 0; i < 3; ++i) {
       std::printf("       hash[%d] = %016llx\n", i, (unsigned long long)r.reproHash[i]);
@@ -107,8 +115,8 @@ int main(int argc, char** argv) {
   checkEq(allocs, 0, "heap allocations during the whole gate suite");
 
   // --------------------------------------------------- [2] rate and stability
-  std::printf("\n[2] firing rate and stability over 10,000 steps\n");
-  checkEq(r.stepsRun, 10000, "steps executed (no gaps)");
+  std::printf("\n[2] firing rate and stability over %d steps\n", kWindows * 250);
+  checkEq(r.stepsRun, kWindows * 250, "steps executed (no gaps)");
   checkRange(r.meanRatePpm, 10000, 200000, "mean firing rate inside 1 %..20 %");
   std::printf("       rate ppm: mean %d, window min %d, window max %d\n", r.meanRatePpm,
               r.minRatePpm, r.maxRatePpm);

@@ -1,8 +1,10 @@
 // Synapse SNN/HDC core — Kaya QA gate test (standalone, no Android).
 //
 //   g++ -std=c++17 -O2 -o snn_gate native-tests/snn_qa_gate_test.cpp \
-//       app/src/main/cpp/snn_core.cpp
-//   ./snn_gate
+//       app/src/main/cpp/snn_core.cpp app/src/main/cpp/hdc_memory.cpp \
+//       app/src/main/cpp/reservoir.cpp app/src/main/cpp/accel.cpp
+//   ./snn_gate            # full gate: 10,000 steps, 3 identical runs
+//   ./snn_gate --fast     # fast-check: 1,000 steps, 2 runs (never used in CI)
 //
 // Exit code 0 means every gate passed. -v also prints each cue's score so the
 // recall threshold can be inspected, not just trusted.
@@ -50,11 +52,19 @@ static void printScores(const char* title, const char* const* items, int n) {
 
 int main(int argc, char** argv) {
   bool verbose = false;
-  for (int i = 1; i < argc; ++i)
+  bool fast = false;
+  for (int i = 1; i < argc; ++i) {
     if (std::strcmp(argv[i], "-v") == 0 || std::strcmp(argv[i], "--verbose") == 0)
       verbose = true;
+    if (std::strcmp(argv[i], "--fast") == 0) fast = true;
+  }
+  // Stage A: one place decides the depth. Full gate = 10,000 steps / 3 runs;
+  // fast-check = 1,000 steps / 2 runs, same checks, same seed.
+  const int kSteps = fast ? 1000 : 10000;
+  const int kRepro = fast ? 2 : 3;
 
-  std::printf("Synapse SNN/HDC core v0.2 — Kaya QA gate (seed=%d)\n", kSeedDefault);
+  std::printf("Synapse SNN/HDC core v0.2 — Kaya QA gate (seed=%d, %s)\n", kSeedDefault,
+              fast ? "FAST-CHECK" : "FULL-GATE");
   std::printf("=========================================================\n");
 
   // ---- buffer contract -------------------------------------------------
@@ -69,10 +79,10 @@ int main(int argc, char** argv) {
   check(layout::kTelemetry + 32 <= layout::kTotalBytes, "telemetry fits inside the buffer");
 
   // ---- (1) reproducibility --------------------------------------------
-  std::printf("\n[1] reproducibility (3 runs, seed=42, identical input)\n");
+  std::printf("\n[1] reproducibility (%d runs, seed=42, identical input)\n", kRepro);
   uint64_t h[3];
   int sat = 0;
-  for (int r = 0; r < 3; ++r) {
+  for (int r = 0; r < kRepro; ++r) {
     Engine e;
     e.init(42);
     e.teach(qaCase().taught);
@@ -84,7 +94,8 @@ int main(int argc, char** argv) {
     std::printf("    run %d hash=%016llx ltp=%d ltd=%d\n", r + 1,
                 (unsigned long long)h[r], e.ltpCount(), e.ltdCount());
   }
-  check(h[0] == h[1] && h[1] == h[2], "3 runs identical: V_mem, spikes, dW, weights");
+  check(h[0] == h[1] && (kRepro < 3 || h[1] == h[2]),
+        "runs identical: V_mem, spikes, dW, weights");
   checkEq(sat, 0, "int32 V_mem/theta saturations (0 error)");
   {
     Engine e;
@@ -111,15 +122,15 @@ int main(int argc, char** argv) {
   }
 
   // ---- (2) zero-gap / zero-drop ---------------------------------------
-  std::printf("\n[2] zero-gap / zero-drop over 10,000 timesteps\n");
+  std::printf("\n[2] zero-gap / zero-drop over %d timesteps\n", kSteps);
   {
     Engine e;
     e.init(42);
     e.teach(qaCase().taught);
     e.setStimulus("synapse core self test");
     int seq0 = e.sequenceId();
-    e.step(10000);
-    checkEq(e.sequenceId() - seq0, 10000, "sequenceId advanced exactly 10,000");
+    e.step(kSteps);
+    checkEq(e.sequenceId() - seq0, kSteps, "sequenceId advanced exactly the step budget");
     checkEq(e.timestep(), e.sequenceId(), "timestep == sequenceId (no gap)");
     checkEq(e.stepGaps(), 0, "stepGaps == 0");
     checkEq(e.droppedEvents(), 0, "droppedEvents == 0");
@@ -218,16 +229,17 @@ int main(int argc, char** argv) {
 
   // ---- whole-suite report from the core (what the Lab screen shows) ----
   std::printf("\n[4] core runQaGate() — same suite the Lab screen runs\n");
-  GateReport g = runQaGate(42);
+  GateReport g = runQaGate(42, kSteps, kRepro);
   std::printf(
-      "    pass=%d reproIdentical=%d/2 sat=%d int32err=%d int16err=%d\n"
+      "    pass=%d reproIdentical=%d/%d sat=%d int32err=%d int16err=%d\n"
       "    steps=%d gap=%d drop=%d wraps=%d overflow=%d/%d\n"
       "    recall before=%d after=%d reload=%d unrelated=%d ablation=%d\n"
       "    ltp=%d ltd=%d memories=%d\n"
       "    hdc pass=%d repro=%d wm=%d ltm=%d prom=%d evict=%d\n"
       "    hdc novelty=%d consolidate=%d evict=%d persist=%d ablation=%d integration=%d\n"
       "    hdc boundary=%d dotParity=%d arena=%d corrupt=%d\n",
-      g.pass, g.reproIdentical, g.reproSaturations, g.reproInt32Errors, g.reproInt16Errors,
+      g.pass, g.reproIdentical, kRepro - 1, g.reproSaturations, g.reproInt32Errors,
+      g.reproInt16Errors,
       g.stepsRun, g.stepGaps, g.droppedEvents, g.ringWraps, g.overflowDropped,
       g.overflowBuffer, g.recallBefore, g.recallAfter, g.recallAfterReload,
       g.recallUnrelated, g.recallAblation, g.ltp, g.ltd, g.memoryCount, g.hdcPass,

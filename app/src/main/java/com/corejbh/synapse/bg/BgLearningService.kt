@@ -20,6 +20,7 @@ import com.corejbh.synapse.SynapseApplication
 import com.corejbh.synapse.core.BgCard
 import com.corejbh.synapse.core.BgCommand
 import com.corejbh.synapse.core.BgCycle
+import com.corejbh.synapse.core.BgDuty
 import com.corejbh.synapse.core.BgLearningController
 import com.corejbh.synapse.core.BgSession
 import com.corejbh.synapse.core.BgSessionGate
@@ -49,6 +50,8 @@ import java.io.File
  * one-touch Auto Run. The guard decides between:
  *
  *   NORMAL    100 ms run / 1000 ms rest
+ *   BURST     400 ms run / 100 ms rest  (charging or screen off, cool, battery
+ *             >= 30 % or charging — see ThermalGuard.burstAllowed)
  *   THROTTLE   20 ms run / 800 ms rest
  *   PAUSE     checkpoint (atomic save), notification "Cooldown", poll every 5 s
  *             and resume by itself as soon as the phone cools down or charges
@@ -215,12 +218,18 @@ class BgLearningService : Service() {
                         delay(PAUSE_POLL_MS)
                     }
                     BgCard.LEARNING -> {
-                        publish(
-                            NotificationPalette.STATE_LEARNING,
-                            "run ${decision.runMs} ms · rest ${decision.restMs} ms",
-                        )
-                        if (step.logEvent == "resume" && machine.resumedAtMs > 0) {
-                            appendLog(app.worker, sample, decision, "resume", "", machine.resumedAtMs)
+                        // Burst says so on the card, so a phone that is learning
+                        // harder than usual is never a mystery in the shade.
+                        val duty = if (decision.mode == GuardMode.BURST) {
+                            "burst · run ${decision.runMs} ms · rest ${decision.restMs} ms"
+                        } else {
+                            "run ${decision.runMs} ms · rest ${decision.restMs} ms"
+                        }
+                        publish(NotificationPalette.STATE_LEARNING, duty)
+                        // resume / burst / burst-off each get their one log line.
+                        if (step.logEvent.isNotEmpty()) {
+                            val at = if (step.logEvent == "resume") machine.resumedAtMs else 0L
+                            appendLog(app.worker, sample, decision, step.logEvent, "", at)
                         }
                         runCycle(app.worker, decision)
                         delay(decision.restMs)
@@ -295,19 +304,25 @@ class BgLearningService : Service() {
         getSystemService(NotificationManager::class.java).cancel(NOTIFICATION_ID)
     }
 
+    /**
+     * One learning cycle. Only [GuardDecision.runMs] varies between NORMAL,
+     * BURST and THROTTLE: the step chunk ([BG_STEP_CHUNK]) and the teach/save
+     * cadence ([BgDuty.TEACH_EVERY]) are shared, which is what makes "the same
+     * number of steps leaves the same state" true in every mode.
+     */
     private suspend fun runCycle(worker: CoreWorker, decision: GuardDecision) {
         val app = SynapseApplication.of(this)
         val started = System.currentTimeMillis()
         var serial = -1
         var hits = 0
         var total = 0
-        val teachNow = cycleIndex % TEACH_EVERY == 0
+        val teachNow = BgDuty.teachesOn(cycleIndex)
         worker.withCore { core ->
             val budgetNs = decision.runMs * 1_000_000L
             var t0 = System.nanoTime()
             core.setStimulus(FACTS[cycleIndex % FACTS.size])
             while (System.nanoTime() - t0 < budgetNs) {
-                core.step(20)
+                core.step(BG_STEP_CHUNK)
             }
             if (teachNow) {
                 serial = core.teach(FACTS[cycleIndex % FACTS.size])
@@ -443,7 +458,12 @@ class BgLearningService : Service() {
         const val LOG_NAME = "bg_learn.log"
         const val LOG_MAX_BYTES = 256 * 1024
         const val PAUSE_POLL_MS = 5_000L
-        const val TEACH_EVERY = 5
+
+        /** Teach + checkpoint cadence, counted in cycles (see [BgDuty]). */
+        const val TEACH_EVERY = BgDuty.TEACH_EVERY
+
+        /** Steps per native `core.step()` call — the same in every guard mode. */
+        const val BG_STEP_CHUNK = BgDuty.STEP_CHUNK
 
         /** The one reason word a user pause writes into `bg_learn.log`. */
         const val REASON_USER = "user"

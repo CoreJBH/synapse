@@ -287,6 +287,10 @@ static_assert(kResN % 4 == 0, "kernels process four neurons per iteration");
 // The Stage 2 gate suite on fresh reservoirs. Deterministic and allocation-free.
 // Fields (5) bufferIsolationOk / stage1Intact / telemetryOk are left at 0: they
 // need an Engine and a snapshot buffer, so the caller fills them in.
-ReservoirGateReport runReservoirGate(int seed);
+//
+// Stage A: `windows` and `reproRuns` let the fast-check run a reduced-depth
+// version of the same suite (4 windows = 1,000 steps, 2 runs). The defaults are
+// the full gate CI runs (40 windows = 10,000 steps, 3 runs).
+ReservoirGateReport runReservoirGate(int seed, int windows = 40, int reproRuns = 3);
 
 }  // namespace synapse

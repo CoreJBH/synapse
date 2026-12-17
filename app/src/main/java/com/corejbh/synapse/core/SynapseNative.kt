@@ -28,6 +28,7 @@ object SynapseNative {
     external fun nativeVersion(): String
     external fun nativeHdcMatchLabel(): String
     external fun nativeVectorPathNeon(): Int
+    external fun nativeDotKernel(): String
     external fun nativeSerialize(): ByteArray?
     external fun nativeDeserialize(data: ByteArray): Boolean
     external fun nativeRunGate(): IntArray

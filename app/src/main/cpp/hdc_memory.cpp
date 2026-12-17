@@ -4,9 +4,7 @@
 
 #include <cstring>
 
-#if defined(__ARM_NEON)
-#include <arm_neon.h>
-#endif
+#include "accel.h"
 
 namespace synapse {
 namespace {
@@ -133,36 +131,17 @@ uint64_t hdcMix64(uint64_t x) {
 }
 
 int32_t hdcDotScalarI8(const int8_t* a, const int8_t* b, int n) {
-  // Identical value to the NEON path: integer addition is associative and no
-  // partial sum can overflow int32 (|sum| <= 1024 * 127^2 = 16.5e6).
-  int32_t s = 0;
-  for (int i = 0; i < n; ++i) s += (int32_t)a[i] * (int32_t)b[i];
-  return s;
+  // Stage A: the strict in-order reference lives in accel.cpp now, so the HDC
+  // gate, the accel gate and the app all compare against one definition.
+  return accel::dotI8Scalar(a, b, n);
 }
 
 int32_t hdcDotI8(const int8_t* a, const int8_t* b, int n) {
-#if defined(__ARM_NEON)
-  int32x4_t acc = vdupq_n_s32(0);
-  int i = 0;
-  for (; i + 16 <= n; i += 16) {
-    int8x16_t va = vld1q_s8(a + i);
-    int8x16_t vb = vld1q_s8(b + i);
-    int16x8_t lo = vmull_s8(vget_low_s8(va), vget_low_s8(vb));
-    int16x8_t hi = vmull_s8(vget_high_s8(va), vget_high_s8(vb));
-    // vpadalq_s16 adds adjacent int16 pairs into int32 lanes: exact, no
-    // saturation possible (max |pair| = 2 * 127 * 127 = 32,258).
-    acc = vpadalq_s16(acc, lo);
-    acc = vpadalq_s16(acc, hi);
-  }
-  // Horizontal sum of the four exact int32 lanes. Written with vadd_s32 /
-  // vget_lane so the same code compiles on armv7 NEON as well as arm64.
-  int32x2_t pairSum = vadd_s32(vget_low_s32(acc), vget_high_s32(acc));
-  int32_t s = vget_lane_s32(pairSum, 0) + vget_lane_s32(pairSum, 1);
-  for (; i < n; ++i) s += (int32_t)a[i] * (int32_t)b[i];
-  return s;
-#else
-  return hdcDotScalarI8(a, b, n);
-#endif
+  // Stage A: one int8 dot for the whole core. On the phone that is NEON
+  // (vdotq_s32 when __ARM_FEATURE_DOTPROD is set, else vmull_s8 + vpadalq_s16);
+  // on a host without NEON it is the pairwise body. All three are bit-identical
+  // to hdcDotScalarI8(), which accel_gate_test proves over the whole input range.
+  return accel::dotI8(a, b, n);
 }
 
 int8_t hdcSaturateI8(int32_t value) {

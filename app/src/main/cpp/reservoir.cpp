@@ -227,6 +227,18 @@ int32_t kDotScalar(const int32_t* a, const int32_t* b, int n) {
   for (int i = 0; i < n; ++i) s += ash(a[i], kReadoutShift) * ash(b[i], kReadoutShift);
   return s;
 }
+
+// Readout accumulation: seqAcc += feature, one int32 lane at a time. Exact
+// integer addition, so the vector body (vaddq_s32 on the phone, the vector
+// extension shim on a host) can never disagree with the scalar one.
+void kAccumScalar(int32_t* acc, const int32_t* feature) {
+  for (int i = 0; i < kResN; ++i) acc[i] += feature[i];
+}
+void kAccumVector(int32_t* acc, const int32_t* feature) {
+  for (int i = 0; i < kResN; i += 4) {
+    syStore(acc + i, syAdd(syLoad(acc + i), syLoad(feature + i)));
+  }
+}
 int32_t kDotVector(const int32_t* a, const int32_t* b, int n) {
   SyV4 acc = sySet1(0);
   for (int i = 0; i < n; i += 4) {
@@ -598,10 +610,18 @@ void Reservoir::updateTraces() {
 void Reservoir::updateReadoutFeature() {
   if (!seqActive_) return;
   if (seqSteps_ < seqHalf_) {
-    for (int i = 0; i < kResN; ++i) seqAcc0[i] += feature[i];
+    if (vectorStep_) {
+      kAccumVector(seqAcc0, feature);
+    } else {
+      kAccumScalar(seqAcc0, feature);
+    }
     ++cnt0_;
   } else {
-    for (int i = 0; i < kResN; ++i) seqAcc1[i] += feature[i];
+    if (vectorStep_) {
+      kAccumVector(seqAcc1, feature);
+    } else {
+      kAccumScalar(seqAcc1, feature);
+    }
     ++cnt1_;
   }
   ++seqSteps_;
@@ -816,11 +836,15 @@ void runSequence(Reservoir& r, const char* first, const char* second, int seed,
 
 int reservoirVectorPathNeon() { return SY_RES_NEON; }
 
-ReservoirGateReport runReservoirGate(int seed) {
+ReservoirGateReport runReservoirGate(int seed, int windows, int reproRuns) {
   ReservoirGateReport g;
   std::memset(&g, 0, sizeof(g));
   g.vectorPathNeon = SY_RES_NEON;
   g.orderPairs = 10;
+  if (windows < 1) windows = 1;
+  if (windows > 40) windows = 40;
+  if (reproRuns < 2) reproRuns = 2;
+  if (reproRuns > 3) reproRuns = 3;
   // static: the arena is ~166 KB, keep four of them off the stack.
   static Reservoir r0;
   static Reservoir r1;
@@ -832,11 +856,11 @@ ReservoirGateReport runReservoirGate(int seed) {
   // scored per 250-step window so dead windows and bursts are visible.
   {
     int minRate = 1000001, maxRate = -1, silentWindows = 0;
-    for (int run = 0; run < 3; ++run) {
+    for (int run = 0; run < reproRuns; ++run) {
       Reservoir& r = (run == 0) ? r0 : (run == 1) ? r1 : r2;
       r.init(seed);
       int prevSpikes = 0;
-      for (int k = 0; k < 40; ++k) {  // 40 x 250 = 10,000 steps
+      for (int k = 0; k < windows; ++k) {  // windows x 250 steps
         const OrderPair& p = kOrderPairs[k % 10];
         presentToken(r, (k & 1) ? p.b : p.a, seed, 250);
         if (run == 0) {
@@ -852,7 +876,7 @@ ReservoirGateReport runReservoirGate(int seed) {
       g.reproHash[run] = r.stateHash();
       if (run > 0 && g.reproHash[run] == g.reproHash[0]) ++g.reproIdentical;
     }
-    g.reproRuns = 3;
+    g.reproRuns = reproRuns;
     g.stepsRun = r0.totalSteps();
     g.meanRatePpm = r0.meanRatePpm();
     g.minRatePpm = minRate < 0 ? 0 : minRate;
@@ -975,8 +999,8 @@ ReservoirGateReport runReservoirGate(int seed) {
     g.arenaBytes = Reservoir::arenaBytes();
   }
 
-  g.pass = (g.reproIdentical == 2 && g.parityV == 1 && g.parityTrace == 1 &&
-            g.parityReadout == 1 && g.stepsRun == 10000 && g.meanRatePpm >= 10000 &&
+  g.pass = (g.reproIdentical == reproRuns - 1 && g.parityV == 1 && g.parityTrace == 1 &&
+            g.parityReadout == 1 && g.stepsRun == windows * 250 && g.meanRatePpm >= 10000 &&
             g.meanRatePpm <= 200000 && g.silentWindows == 0 && g.droppedSpikes == 0 &&
             g.saturations == 0 && g.orderSeparated >= 9 && g.rhoPpm >= kResRhoLoPpm &&
             g.rhoPpm <= kResRhoHiPpm && g.rhoVerifyPpm >= kResRhoLoPpm &&

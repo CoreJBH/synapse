@@ -3,6 +3,8 @@
 #include <chrono>
 #include <cstring>
 
+#include "accel.h"
+
 namespace synapse {
 
 namespace {
@@ -287,8 +289,10 @@ void Engine::computeStimulusCurrent(const int8_t* vec) {
   const int8_t* p = projectionTable();
   for (int j = 0; j < kL0; ++j) {
     const int8_t* row = p + (size_t)j * kHdcDim;
-    int32_t s = 0;
-    for (int d = 0; d < kHdcDim; ++d) s += (int32_t)row[d] * (int32_t)vec[d];
+    // Stage A: 160 weight-row inner products per presented token, each 1024
+    // int8 terms. NEON (vdotq_s32 / vmull) and the scalar reference agree
+    // exactly, so the drive -- and everything downstream -- is unchanged.
+    const int32_t s = accel::dotI8(row, vec, kHdcDim);
     int32_t cur = s * kStimScale;
     if (cur > kStimCeilUv) cur = kStimCeilUv;
     if (cur < -kStimCeilUv) cur = -kStimCeilUv;
@@ -1009,13 +1013,16 @@ int countRecalls(Engine& e, const char* const* cues, int n, int expectedSerial) 
 
 }  // namespace
 
-GateReport runQaGate(int seed) {
+GateReport runQaGate(int seed, int steps, int reproRuns) {
   GateReport g;
   std::memset(&g, 0, sizeof(g));
   const QaCase& c = qaCase();
+  if (steps < 1) steps = 1;
+  if (reproRuns < 2) reproRuns = 2;
+  if (reproRuns > 3) reproRuns = 3;
 
-  // ---- (1) reproducibility: three identical scripts -> identical state
-  for (int run = 0; run < 3; ++run) {
+  // ---- (1) reproducibility: identical scripts -> identical state
+  for (int run = 0; run < reproRuns; ++run) {
     static Engine e;
     e.init(seed);
     int serial = e.teach(c.taught);
@@ -1043,16 +1050,16 @@ GateReport runQaGate(int seed) {
         if (w > kWeightMax || w < -kWeightMax) ++g.reproInt16Errors;
       }
   }
-  g.reproRuns = 3;
+  g.reproRuns = reproRuns;
 
-  // ---- (2) zero-gap / zero-drop over 10,000 timesteps
+  // ---- (2) zero-gap / zero-drop over the gate's timesteps (10,000 when full)
   {
     static Engine e;
     e.init(seed);
     e.teach(c.taught);
     e.setStimulus("synapse core self test");
     int seq0 = e.sequenceId();
-    e.step(10000);
+    e.step(steps);
     g.stepsRun = e.sequenceId() - seq0;
     g.stepGaps = e.stepGaps();
     g.droppedEvents = e.droppedEvents();
@@ -1260,9 +1267,9 @@ GateReport runQaGate(int seed) {
     g.resBufferIsolationOk = (stage1 && tel && seqOk && adjacent) ? 1 : 0;
   }
 
-  g.pass = (g.reproIdentical == 2 && g.reproSaturations == 0 &&
+  g.pass = (g.reproIdentical == reproRuns - 1 && g.reproSaturations == 0 &&
             g.reproInt32Errors == 0 && g.reproInt16Errors == 0 &&
-            g.stepsRun == 10000 && g.droppedEvents == 0 && g.stepGaps == 0 &&
+            g.stepsRun == steps && g.droppedEvents == 0 && g.stepGaps == 0 &&
             g.overflowBuffer == g.overflowDropped && g.overflowDropped > 0 &&
             g.recallBefore <= 1 && g.recallAfter >= 9 &&
             g.recallAfterReload >= 9 && g.recallUnrelated <= 1 &&

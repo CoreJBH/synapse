@@ -224,6 +224,13 @@ class SynapseCore(private val store: StateStore? = null) : RecallProbe {
     /** True when this build's reservoir step runs the real NEON body. */
     fun resVectorPathNeon(): Boolean = SynapseNative.nativeVectorPathNeon() != 0
 
+    /**
+     * Stage A: the int8 dot body this build compiled — "neon-dotprod",
+     * "neon-vmull" or "scalar-fallback". Same answer on every one of them
+     * (accel_gate_test), so this says how, not what.
+     */
+    fun dotKernel(): String = SynapseNative.nativeDotKernel()
+
     fun spikedThisStep(neuron: Int): Boolean = consistent {
         val word = buffer.getInt(BufferLayout.SPIKE_MASK + (neuron / 32) * 4)
         word and (1 shl (neuron % 32)) != 0

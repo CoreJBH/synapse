@@ -13,6 +13,14 @@ after init), and a Stage 2 **LSM reservoir**: 1024 LIF neurons (819 excitatory /
 scaled-q operator gain, zero heap, plus an order-sensitive readout that separates
 `A → B` from `B → A` where a bag of words cannot.
 
+**Stage A** makes it learn faster without changing the answer: every int8 inner
+product (HDC similarity, the 160-row stimulus projection) goes through one exact
+int32 dot kernel — `vdotq_s32` when the toolchain enables ARMv8.2 dot-product,
+`vmull_s8`/`vpadalq_s16` on plain NEON, the compiler-vectorised loop elsewhere —
+and all of them are gated to agree with the scalar reference bit for bit. While
+the phone is charging or dark and cool, background learning runs a 400/100 ms
+burst instead of 100/1000 ms; the thermal guard still decides first.
+
 Two destinations, and only two:
 
 - `Chat` — Coradian-style black home, left drawer for conversation history, honest
@@ -22,8 +30,8 @@ Two destinations, and only two:
   1. **Auto Run & background learning** — the one-touch run (teach → recall →
      gates → order separation → bench → log) with live progress, a Copy button and
      `filesDir/auto_run.log`; the background auto-learning toggle (foreground
-     service with a thermal/battery guard: 100/200 ms → 20/800 ms → checkpoint &
-     pause, `filesDir/bg_learn.log`).
+     service with a thermal/battery guard: 100/1000 ms → burst 400/100 ms while
+     charging or dark → 20/800 ms → checkpoint & pause, `filesDir/bg_learn.log`).
   2. **Brain state** — live WM/LTM, memories, reservoir (rate, rho, E/I, order,
      arena, `logicalStep`, the kernel this build runs); *show raw registers* adds
      the `V_mem`/`theta` scope, spike stream, `dW` table, weight grid, HDC raw
@@ -36,7 +44,8 @@ Two destinations, and only two:
 ## Build
 
 ```bash
-./tools/run_cpp_tests.sh            # snn_gate + hdc_gate + res_gate + autorun_gate
+./tools/run_cpp_tests.sh            # full gate: snn_gate + hdc_gate + res_gate + autorun_gate + accel_gate + golden replay
+./tools/fast_check.sh               # 1,000-step / 2-run fast-check + golden replay (~2-3 s)
 ./gradlew testDebugUnitTest assembleDebug
 ```
 

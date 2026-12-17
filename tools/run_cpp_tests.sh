@@ -1,28 +1,49 @@
 #!/usr/bin/env sh
 # Kaya QA gate tests for the C++17 core. No Android needed.
 #
-#   ./tools/run_cpp_tests.sh          # build + run every gate
-#   ./tools/run_cpp_tests.sh -v       # also print each cue's raw score
+#   ./tools/run_cpp_tests.sh            # FULL GATE: every suite, 10,000 steps
+#   ./tools/run_cpp_tests.sh -v         # full gate + each cue's raw score
+#   ./tools/fast_check.sh               # FAST-CHECK: same suites, 1,000 steps + golden
 #
-# Three binaries:
-#   snn_gate  — Stage 0 SNN/HDC + Kaya 5 gates, now including the Engine-level
-#               Stage 1 integration/ablation/persistence gates and the Stage 2
-#               buffer-isolation gate.
-#   hdc_gate  — Stage 1 LifeHD 2-tier HDC memory: novelty, consolidation, LRU
-#               eviction (WM and LTM), persistence, determinism, zero heap.
-#   res_gate  — Stage 2 LSM reservoir (Kaya's five Stage 2 gates): determinism,
-#               scalar/vector parity, firing rate, order separation, rho/E-I,
-#               38352..38400 buffer isolation, zero heap.
-#   autorun_gate — Auto Run's own Stage 1 recall stage: before / after / reload /
-#               unrelated, from a clean engine and from a dirty one.
+# Stage A splits the two jobs on purpose (Kaya's criterion ③): the fast-check is
+# a 1-3 s regression answer for a working session, and the full gate is what CI
+# and a release run. `--fast` never replaces the full gate — build.yml runs the
+# full gate and then the fast-check as an extra step, so a fast-check that has
+# drifted shows up next to the gate it cannot cover.
+#
+# Five binaries:
+#   snn_gate      — Stage 0 SNN/HDC + Kaya 5 gates, the Engine-level Stage 1
+#                   integration/ablation/persistence gates and the Stage 2
+#                   buffer-isolation gate.
+#   hdc_gate      — Stage 1 LifeHD 2-tier HDC memory: novelty, consolidation,
+#                   LRU eviction (WM and LTM), persistence, determinism, zero heap.
+#   res_gate      — Stage 2 LSM reservoir: determinism, scalar/vector parity,
+#                   firing rate, order separation, rho/E-I, buffer isolation.
+#   autorun_gate  — Auto Run's own Stage 1 recall stage.
+#   accel_gate    — Stage A: int8 dot kernel vs scalar reference (bit parity),
+#                   whole-engine state equality and the measured cost.
+#   golden_replay — Stage A: one fixed script against a recorded answer, so a
+#                   regression names the hash that moved.
 #
 # Uses g++ (Ubuntu / CI), then clang++, then a zig cc/c++ shim if neither is
-# installed. Exit code 0 means all gates in both binaries passed.
+# installed. Exit code 0 means every gate in every binary passed.
 set -eu
 
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 OUT="$ROOT/build/cpp"
 mkdir -p "$OUT"
+
+MODE=full
+VERBOSE=
+FAST_FLAG=
+for arg in "$@"; do
+  case "$arg" in
+    --fast|--fast-check|fast-check) MODE=fast; FAST_FLAG=--fast ;;
+    --full|--full-gate) MODE=full; FAST_FLAG= ;;
+    -v|--verbose) VERBOSE=-v ;;
+    *) echo "unknown argument: $arg" >&2; exit 2 ;;
+  esac
+done
 
 if [ -n "${CXX:-}" ]; then
   :
@@ -38,37 +59,58 @@ else
 fi
 
 echo "compiler: $CXX"
-# shellcheck disable=SC2086
-$CXX -std=c++17 -O2 -Wall -Wextra -I "$ROOT/app/src/main/cpp" \
-  -o "$OUT/snn_gate" \
-  "$ROOT/native-tests/snn_qa_gate_test.cpp" \
-  "$ROOT/app/src/main/cpp/snn_core.cpp" \
-  "$ROOT/app/src/main/cpp/hdc_memory.cpp" \
-  "$ROOT/app/src/main/cpp/reservoir.cpp"
+echo "mode:     $MODE"
 
-# shellcheck disable=SC2086
-$CXX -std=c++17 -O2 -Wall -Wextra -I "$ROOT/app/src/main/cpp" \
-  -o "$OUT/hdc_gate" \
-  "$ROOT/native-tests/hdc_memory_gate_test.cpp" \
-  "$ROOT/app/src/main/cpp/hdc_memory.cpp"
+CORE="$ROOT/app/src/main/cpp"
+SRC="$CORE/snn_core.cpp $CORE/hdc_memory.cpp $CORE/reservoir.cpp $CORE/accel.cpp"
 
-# shellcheck disable=SC2086
-$CXX -std=c++17 -O2 -Wall -Wextra -I "$ROOT/app/src/main/cpp" \
-  -o "$OUT/res_gate" \
-  "$ROOT/native-tests/reservoir_gate_test.cpp" \
-  "$ROOT/app/src/main/cpp/reservoir.cpp" \
-  "$ROOT/app/src/main/cpp/snn_core.cpp" \
-  "$ROOT/app/src/main/cpp/hdc_memory.cpp"
+# build <binary> <test source>... — one compile, quiet unless it fails.
+build() {
+  name=$1
+  shift
+  # shellcheck disable=SC2086
+  $CXX -std=c++17 -O2 -Wall -Wextra -I "$CORE" -o "$OUT/$name" "$@"
+}
 
-# shellcheck disable=SC2086
-$CXX -std=c++17 -O2 -Wall -Wextra -I "$ROOT/app/src/main/cpp" \
-  -o "$OUT/autorun_gate" \
-  "$ROOT/native-tests/autorun_gate_test.cpp" \
-  "$ROOT/app/src/main/cpp/snn_core.cpp" \
-  "$ROOT/app/src/main/cpp/hdc_memory.cpp" \
-  "$ROOT/app/src/main/cpp/reservoir.cpp"
+now_ms() {
+  # `date +%s%N` is GNU; fall back to seconds if a shell/OS lacks %N.
+  ns=$(date +%s%N 2>/dev/null || echo "")
+  case "$ns" in
+    *N*|"") echo 0 ;;
+    *) echo $((ns / 1000000)) ;;
+  esac
+}
 
-"$OUT/snn_gate" "$@"
-"$OUT/hdc_gate" "$@"
-"$OUT/res_gate" "$@"
-"$OUT/autorun_gate" "$@"
+build snn_gate "$ROOT/native-tests/snn_qa_gate_test.cpp" $SRC
+build hdc_gate "$ROOT/native-tests/hdc_memory_gate_test.cpp" $CORE/hdc_memory.cpp $CORE/accel.cpp
+build res_gate "$ROOT/native-tests/reservoir_gate_test.cpp" $SRC
+build autorun_gate "$ROOT/native-tests/autorun_gate_test.cpp" $SRC
+build accel_gate "$ROOT/native-tests/accel_gate_test.cpp" $SRC
+build golden_replay "$ROOT/native-tests/golden_replay_test.cpp" $SRC
+
+run() {
+  name=$1
+  shift
+  start=$(now_ms)
+  # shellcheck disable=SC2086
+  "$OUT/$name" $FAST_FLAG $VERBOSE "$@"
+  end=$(now_ms)
+  if [ "$start" -gt 0 ] && [ "$end" -gt 0 ]; then
+    echo "  ($name: $((end - start)) ms)"
+  fi
+}
+
+run snn_gate
+run hdc_gate
+run res_gate
+run autorun_gate
+run accel_gate
+run golden_replay
+
+echo
+echo "========================================================="
+if [ "$MODE" = fast ]; then
+  echo "FAST-CHECK PASSED (not a substitute for the full gate: run ./tools/run_cpp_tests.sh)"
+else
+  echo "FULL GATE PASSED"
+fi
