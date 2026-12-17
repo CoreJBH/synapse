@@ -762,16 +762,16 @@ leaves the facts and counters, not the ability to undo an old batch.
 
 ### 7. Tests
 
-`./gradlew testDebugUnitTest`: **133 tests, 0 failures** — 108 before Stage B,
-**24 new in `TeacherBridgeTest`**, and 1 new in `BurstGuardTest` for the unknown
-thermal status (steering below). The 24 cover: the frozen `before`, the AUTO /
+`./gradlew testDebugUnitTest`: **134 tests, 0 failures** — 108 before Stage B,
+**25 new in `TeacherBridgeTest`**, and 1 new in `BurstGuardTest` for the unknown
+thermal status (steering below). The 25 cover: the frozen `before`, the AUTO /
 POST_TURN / IDLE_CHARGING rules, queue bound + dedupe, the 0.649/0.650 boundary
 and the exact decimal gate, user-fact protection (both directions), forged
 `originTag` refusal, tag separation + journal, teacher OFF, restart persistence,
 rollback (own batch only, engine restored, works while off), malformed JSON (12
 shapes), range violations, blank/refused corrections, PASS reinforcement, batch
-limit, grammar↔schema sync, encoder round trip and the rule-based teacher's
-determinism.
+limit, grammar↔schema sync, encoder round trip, the rule-based teacher's
+determinism and the 512-topic store bound.
 
 ### 8. Limits (Stage B)
 
@@ -790,6 +790,10 @@ determinism.
   whitespace collapsed, 96 chars). Two different wordings of one fact do not meet
   unless the caller passes an explicit `topic`; that is a limitation of topic
   extraction, not of the authority rule.
+- The fact store keeps the newest **512** topics (oldest non-user item evicted
+  first, oldest user fact only if the store is all user facts). A long history of
+  chats therefore keeps its most recent authority records, not every one it ever
+  wrote.
 
 ## 3. JNI (`core/SynapseNative.kt` ↔ `jni_bridge.cpp`)
 
@@ -1105,14 +1109,15 @@ NONE/LIGHT still bursts.
 ## 6. Verified vs still owed
 
 **Verified here**
-- **Stage B (§2g): 24 JVM tests** — frozen `before`, the novel/uncertain/batch
+- **Stage B (§2g): 25 JVM tests** — frozen `before`, the novel/uncertain/batch
   offer rules, queue bound + dedupe, 0.649 quarantined ⟂ 0.650 promoted, the
   exact-decimal gate, `USER_EXPLICIT` protection in both directions, forged
   `originTag` refusal, tag separation + journal, teacher OFF, restart
   persistence, rollback (own batch, engine restored, works while off), 12
   malformed-JSON shapes, range violations, blank/engine-refused corrections,
-  PASS reinforcement, batch limit, grammar↔schema sync, encoder round trip and
-  rule-based determinism. `testDebugUnitTest`: **133 tests, 0 failures**.
+  PASS reinforcement, batch limit, grammar↔schema sync, encoder round trip,
+  rule-based determinism and the 512-topic store bound.
+  `testDebugUnitTest`: **134 tests, 0 failures**.
 - All five Kaya gates above, on host g++ (CI) and via the Lab screen path.
 - **Two-phone sync (§2d): 18 JVM tests** — round trip, every hard block (checksum,
   truncation, magic, header, container, payload, newer schema), older-checkpoint

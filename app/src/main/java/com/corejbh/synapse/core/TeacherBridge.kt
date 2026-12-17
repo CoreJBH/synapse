@@ -269,6 +269,7 @@ class TeacherMemoryStore(private val kv: KVStore? = null) {
             return PutResult(stored = false, previous = previous)
         }
         items[item.topic] = item
+        trim(keep = item.topic)
         return PutResult(stored = true, previous = previous)
     }
 
@@ -284,6 +285,7 @@ class TeacherMemoryStore(private val kv: KVStore? = null) {
             rewardPpm = previous?.rewardPpm ?: 0,
             updatedAtMs = atMs,
         )
+        trim(keep = topic)
         return PutResult(stored = true, previous = previous)
     }
 
@@ -300,7 +302,35 @@ class TeacherMemoryStore(private val kv: KVStore? = null) {
             updatedAtMs = atMs,
             serial = serial,
         )
+        trim(keep = topic)
         return PutResult(stored = true, previous = previous)
+    }
+
+    /**
+     * Keep the store bounded. A chat turn registers one user fact, so an
+     * unbounded map would grow with every conversation: past [MAX_ITEMS] the
+     * oldest non-user item goes first (a teacher hint is the cheapest to lose),
+     * and only if the store is all user facts does the oldest user fact go — it
+     * is re-registered the next time the user says it.
+     */
+    private fun trim(keep: String) {
+        if (items.size <= MAX_ITEMS) return
+        var overflow = items.size - MAX_ITEMS
+        val droppable = items.values
+            .filter { it.originTag != OriginTag.USER_EXPLICIT && it.topic != keep }
+            .sortedBy { it.updatedAtMs }
+        for (m in droppable) {
+            if (overflow <= 0) break
+            items.remove(m.topic)
+            overflow--
+        }
+        if (overflow > 0) {
+            items.values
+                .filter { it.topic != keep }
+                .sortedBy { it.updatedAtMs }
+                .take(overflow)
+                .forEach { items.remove(it.topic) }
+        }
     }
 
     @Synchronized
@@ -428,6 +458,7 @@ class TeacherMemoryStore(private val kv: KVStore? = null) {
     companion object {
         private const val KEY = "synapse.teacher.v1"
         private const val JOURNAL_CAP = 256
+        private const val MAX_ITEMS = 512
     }
 }
 

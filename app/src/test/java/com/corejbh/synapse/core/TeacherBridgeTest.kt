@@ -581,6 +581,15 @@ class TeacherBridgeTest {
         assertEquals(1, b.status().pending)
     }
 
+    @Test
+    fun theFactStoreStaysBounded() {
+        val b = bridge(FakeCore(), ScriptedTeacher(verdict(TeacherVerdictKind.PASS)))
+        for (i in 0 until 520) b.recordUserFact("주제 $i", "사실 $i")
+        assertEquals(512, b.status().facts)
+        // The newest fact survives the trim, so the current turn is never lost.
+        assertEquals("사실 519", b.memory("주제 519")?.text)
+    }
+
     // ------------------------------------------------------ schema / grammar
 
     @Test
