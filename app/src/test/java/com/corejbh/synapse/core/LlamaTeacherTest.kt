@@ -81,7 +81,21 @@ class LlamaTeacherTest {
         var stats: FloatArray = floatArrayOf(40f, -0.1f, 800f),
         var onJudge: ((String) -> Unit)? = null,
     ) : LlamaRuntime {
-        override var available = true
+        /**
+         * The engine's presence — counted. On the phone a read of this property
+         * is what loads `libsynapse_llama.so`, so the ordering test below watches
+         * the count instead of the value.
+         */
+        var availableValue = true
+        var availableReads = 0
+        override var available: Boolean
+            get() {
+                availableReads++
+                return availableValue
+            }
+            set(value) {
+                availableValue = value
+            }
         var loads = 0
         var frees = 0
         var inspects = 0
@@ -207,6 +221,55 @@ class LlamaTeacherTest {
         assertTrue(r.health.detail.contains("libsynapse_llama"))
         assertEquals(1, r.engine.fallbacks)
         assertEquals(0, runtime.loads)
+        // The file is there, so the engine is asked about — once per case at most.
+        assertEquals(1, runtime.availableReads)
+    }
+
+    /**
+     * 구멍 2 — the lazy-load order.
+     *
+     * A phone with no `.gguf` must decide `MODEL_MISSING` before it asks the
+     * engine whether it exists: a read of `runtime.available` is what loads
+     * `libsynapse_llama.so` on device, and loading 10 MB of native library to
+     * discover that there is nothing to judge with is a cost the common case
+     * should not pay.
+     */
+    @Test
+    fun aMissingModelIsDecidedBeforeTheEngineIsAsked() {
+        val runtime = FakeLlama()
+        val r = rig(runtime, model = null)
+        offer(r.bridge, "강아지 이름은 뭐야")
+        val result = r.bridge.drain()
+
+        assertEquals(1, result.judged)
+        assertEquals(TeacherEngineState.MODEL_MISSING, r.health.state)
+        assertEquals("runtime.available is not read for a missing model", 0, runtime.availableReads)
+        assertEquals(0, runtime.inspects)
+        assertEquals(0, runtime.loads)
+        // The rule-based teacher answered, and the health line says why.
+        assertEquals(1, r.engine.fallbacks)
+        assertTrue(r.health.label().startsWith("rule-based-device"))
+    }
+
+    /**
+     * The same order when the model disappears mid-session: the second case
+     * falls to the rule-based teacher without a fresh read of the engine.
+     */
+    @Test
+    fun aModelDeletedMidSessionStopsTouchingTheEngine() {
+        val runtime = FakeLlama(answer = json())
+        var model: File? = modelFile()
+        val health = TeacherHealth()
+        val llama = LlamaTeacher(runtime = runtime, modelFile = { model }, health = health)
+        offerAndDrain(llama, "첫 번째")
+        assertEquals(1, runtime.loads)
+        assertEquals(1, runtime.availableReads)
+
+        model = null
+        offerAndDrain(llama, "두 번째")
+        assertEquals(TeacherEngineState.MODEL_MISSING, health.state)
+        assertEquals("no model, no engine read", 1, runtime.availableReads)
+        assertEquals(1, runtime.loads)
     }
 
     @Test

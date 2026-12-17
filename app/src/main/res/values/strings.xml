@@ -247,4 +247,5 @@
     <string name="teacher_thermal">thermal (°C)</string>
     <string name="teacher_memory">heap + native</string>
     <string name="teacher_note_import_failed">import failed —</string>
+    <string name="teacher_note_importing">copying the model into the app…</string>
 </resources>

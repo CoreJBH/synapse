@@ -1598,23 +1598,70 @@ single `withCore` blocks, so the loop cannot interleave inside them, but it can
 teach between them. Reaching it needs learning on while notifications are
 denied/off — which §5c's own gate now refuses for a fresh switch-on.
 
+### 5e. The two holes Kaya's Qwen QA found (0.6.1-teacher)
+
+Kaya's pass over `e8aa19f` left two places where the teacher's promises were
+still assertions. Both are fixed, and each has a test or a measured path that
+would fail if it came back.
+
+**Hole 1 — the `.gguf` import copied 400–500 MB on the main thread.**
+`TeacherBlock`'s SAF result handler ran `app.teacherModels.importFrom(uri)`
+inside `scope.launch { … }` with no dispatcher, so the `InputStream.copyTo` of a
+Qwen 0.5B file blocked the UI thread for the length of the write — a freeze, and
+an ANR on a slow SD card. The picker itself was never the problem; the copy was.
+
+| Now | Where |
+| --- | --- |
+| `importFrom()` and the `configure(path)` write run in `withContext(Dispatchers.IO)`; only the result is handled back on the UI thread | `ui/LabScreen.kt` (`importPicker`) |
+| `busy` is set before the copy and cleared after it, so every Lab button stays disabled for the whole copy (the same flag the judge / rollback buttons use) | `ui/LabScreen.kt` |
+| a second result while one import is running returns immediately (`if (busy) return@…`) instead of starting a second copy of the same file | `ui/LabScreen.kt` |
+| the line reads `copying the model into the app…` (`teacher_note_importing`, en/ko/ja) from the tap until the copy ends, instead of an empty note over dead buttons | `values*/strings.xml` |
+| the health reload (`reloadTeacherModel()`) and `engineState` still run on the UI thread — they touch the engine handle and Compose state, not the file | `ui/LabScreen.kt` |
+
+**Hole 2 — a phone with no model loaded `libsynapse_llama.so` anyway.**
+`LlamaTeacher.judge()` asked `runtime.available` first. On device that property
+is `NativeLlama.loaded`, and reading it is what `System.loadLibrary`es the 10 MB
+engine — so the common case (no `.gguf` on the phone) paid for the engine before
+it discovered there was nothing to judge with, and a broken library could turn a
+plain `MODEL_MISSING` into a load error.
+
+`modelFile()` is now asked for first: no file → `health.markMissing()` and an
+empty answer, `FallbackTeacher` hands the case to the rule-based teacher, and
+`runtime.available` is never read. The engine-missing path is unchanged — with a
+file present, a missing library is still `MODEL_ERROR` with
+`libsynapse_llama is not in this build`.
+
+Regression tests (`LlamaTeacherTest`, the fake runtime now counts reads of
+`available`):
+
+| Test | Asserts |
+| --- | --- |
+| `aMissingModelIsDecidedBeforeTheEngineIsAsked` | 0 reads of `runtime.available`, 0 `inspect`, 0 `load`, `MODEL_MISSING`, rule-based answered |
+| `aModelDeletedMidSessionStopsTouchingTheEngine` | first case reads it once and loads once; after the file is gone, the count stays at 1 and no reload happens |
+| `anEngineMissingFromTheApkFallsBackInsteadOfCrashing` (extended) | with a file present the engine is asked exactly once, and the state is still `MODEL_ERROR` |
+
+Re-checked against the old order: temporarily putting `runtime.available` back in
+front makes exactly those two new tests fail (`14 tests completed, 2 failed`),
+and the fixed order makes all 14 pass.
+
 ---
 
 ## 6. Verified vs still owed
 
 **Verified here**
-- **Teacher engine (§2i): 40 JVM tests + 1 C++ gate (28 checks)** — `LlamaTeacherTest`
+- **Teacher engine (§2i): 42 JVM tests + 1 C++ gate (28 checks)** — `LlamaTeacherTest`
   (model missing / engine missing / not-a-GGUF / load failure all fall back with
   the right state and no crash, one load per file, a new file reloads once, the
   grammar passed to the sampler is the parser's, a weak-token 0.9 claim lands in
   quarantine at 0.65, three garbage shapes count as malformed, an empty answer
-  becomes a fallback, thermal/memory/latency land on the batch),
+  becomes a fallback, thermal/memory/latency land on the batch, and §5e's load
+  order — `runtime.available` is never read while there is no model),
   `TeacherCalibrationTest` (the seven boundary cases above plus token-probability
   and anchoring), `TeacherTelemetryTest` (nearest-rank p50/p95, malformed and gate
   rates, per-batch thermal/memory, bounded latency window, restart persistence,
   reset, report denominators), `TeacherGrammarParityTest` (Kotlin constant == C++
   literal, read out of the source). `teacher_gate` (C++) checks the prompt budget,
-  UTF-8 clipping and the answer extractor. `testDebugUnitTest`: **213 tests, 0
+  UTF-8 clipping and the answer extractor. `testDebugUnitTest`: **229 tests, 0
   failures**; `./tools/run_cpp_tests.sh` and `./tools/fast_check.sh` pass;
   `assembleDebug` builds a 15.6 MB arm64 debug APK with `libsynapse_llama.so`
   (4.8 MB stripped).

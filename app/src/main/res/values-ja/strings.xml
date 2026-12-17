@@ -247,4 +247,5 @@
     <string name="teacher_thermal">発熱(°C)</string>
     <string name="teacher_memory">ヒープ+ネイティブ</string>
     <string name="teacher_note_import_failed">取り込み失敗 —</string>
+    <string name="teacher_note_importing">モデルをアプリにコピー中…</string>
 </resources>

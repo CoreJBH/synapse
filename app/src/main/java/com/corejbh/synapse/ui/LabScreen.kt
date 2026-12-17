@@ -55,8 +55,10 @@ import com.corejbh.synapse.core.GateResult
 import com.corejbh.synapse.core.SynapseCore
 import com.corejbh.synapse.core.TeacherBridge
 import com.corejbh.synapse.core.formatTempC
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.File
 
 /** Bench card state (kept out of composition so the numbers survive a tab). */
@@ -638,23 +640,36 @@ private fun TeacherBlock(teacher: TeacherBridge, worker: CoreWorker) {
     val rollbackTemplate = stringResource(R.string.teacher_note_rollback)
     val refusedNote = stringResource(R.string.teacher_note_refused)
     val importFailed = stringResource(R.string.teacher_note_import_failed)
+    val importingNote = stringResource(R.string.teacher_note_importing)
 
     // Stage B follow-up: the model comes from the phone, not from the APK. The
     // system picker is the only way in that needs no storage permission: the one
     // file the user chooses is copied into files/models, verified as GGUF, and
     // becomes the model the next case loads.
+    // The copy itself is 400–500 MB of weights, so it runs on Dispatchers.IO:
+    // on the main thread the write alone would stall the frame loop long enough
+    // for an ANR. Only the result is handled back on the UI thread, where the
+    // `busy` flag keeps the button disabled for the whole copy.
     val importPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri == null) return@rememberLauncherForActivityResult
+        if (busy) return@rememberLauncherForActivityResult
         busy = true
+        note = importingNote
         scope.launch {
-            note = runCatching { app.teacherModels.importFrom(uri) }.fold(
-                { file ->
+            val imported = runCatching {
+                withContext(Dispatchers.IO) {
+                    val file = app.teacherModels.importFrom(uri)
                     app.teacherModels.configure(file.absolutePath)
+                    file
+                }
+            }
+            imported.fold(
+                { file ->
                     app.reloadTeacherModel()
                     engineState = app.teacherHealth.label()
-                    "model imported: ${file.name} (${file.length() / (1024 * 1024)} MB)"
+                    note = "model imported: ${file.name} (${file.length() / (1024 * 1024)} MB)"
                 },
-                { t -> "$importFailed ${t.message ?: t.javaClass.simpleName}" },
+                { t -> note = "$importFailed ${t.message ?: t.javaClass.simpleName}" },
             )
             busy = false
         }

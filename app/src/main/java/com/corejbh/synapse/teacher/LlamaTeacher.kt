@@ -56,13 +56,18 @@ class LlamaTeacher(
     @Synchronized
     override fun judge(case: TeacherCase): String {
         signal = null
-        if (!runtime.available) {
-            health.markError("libsynapse_llama is not in this build")
-            return ""
-        }
+        // The model file is asked for first, on purpose: a phone without a model
+        // is the common case, and reading `runtime.available` would load
+        // `libsynapse_llama.so` (~10 MB of native code and its init) just to
+        // discover there is nothing to judge with. No file → MODEL_MISSING and
+        // the rule-based teacher answers, with the engine never touched.
         val file = modelFile()
         if (file == null || !file.isFile) {
             health.markMissing()
+            return ""
+        }
+        if (!runtime.available) {
+            health.markError("libsynapse_llama is not in this build")
             return ""
         }
 
