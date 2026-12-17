@@ -21,8 +21,23 @@ android {
         applicationId = "com.corejbh.synapse"
         minSdk = 26
         targetSdk = 36
-        versionCode = 12
-        versionName = "0.5.2-stageb"
+        versionCode = 13
+        versionName = "0.6.0-teacher"
+
+        // arm64 only, since the on-device teacher engine arrived.
+        //
+        // `libsynapse_llama.so` carries llama.cpp + ggml; building it for four
+        // ABIs quadruples the native build and adds ~10 MB per ABI to the APK,
+        // for three ABIs no 0.5B model can be any use on:
+        //   * armeabi-v7a is a 32-bit address space — a 400 MB model plus a 2K
+        //     context does not fit next to the app;
+        //   * x86/x86_64 exist for an emulator, and this app is run on a phone.
+        // Coradian (the app this engine comes from) ships arm64-v8a only for the
+        // same reason. The CMake project still builds every ABI if an
+        // `abiFilters` line is removed here — nothing in the C++ is arm64-only.
+        ndk {
+            abiFilters += "arm64-v8a"
+        }
 
         externalNativeBuild {
             cmake {
@@ -80,6 +95,12 @@ android {
     }
 
     packaging {
+        jniLibs {
+            // The engine .so is loaded straight out of the APK, not extracted to
+            // internal storage: a page of the library is never copied, which is
+            // what keeps `libsynapse_llama.so` cheap to start.
+            useLegacyPackaging = false
+        }
         resources {
             excludes += setOf(
                 "META-INF/AL2.0",

@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">Synapse</string>
-    <string name="badge_no_llm">SNN/HDC/LSM v0.4 · LifeHD + reservoir · No LLM</string>
+    <string name="badge_no_llm">SNN/HDC/LSM v0.6 · LifeHD + reservoir · on-device teacher (no cloud)</string>
     <string name="status_empty">A spiking memory core, running offline.</string>
     <string name="hint_input">Teach the core something, or ask it back…</string>
     <string name="coming_soon">Coming soon — not wired to the core yet.</string>
@@ -233,4 +233,15 @@
     <string name="teacher_note_none">nothing queued</string>
     <string name="teacher_note_rollback">rolled back %1$d · engine restored %2$s</string>
     <string name="teacher_note_refused">nothing rolled back — the engine moved after this batch (a teach, reset, reload or import), so its checkpoint would erase that</string>
+    <string name="teacher_import">Import .gguf</string>
+    <string name="teacher_reload">Free model</string>
+    <string name="teacher_metrics_reset">Reset metrics</string>
+    <string name="teacher_engine_state">engine state</string>
+    <string name="teacher_latency">latency</string>
+    <string name="teacher_malformed">malformed answers</string>
+    <string name="teacher_gate">quarantined at 0.65</string>
+    <string name="teacher_confidence">confidence raw → calibrated</string>
+    <string name="teacher_thermal">thermal (°C)</string>
+    <string name="teacher_memory">heap + native</string>
+    <string name="teacher_note_import_failed">import failed —</string>
 </resources>

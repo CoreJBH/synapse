@@ -3,8 +3,8 @@
 An offline spiking-memory experiment for Android: a C++17 SNN/HDC/LSM core, a raw
 profiler, and a chat screen that only ever shows numbers it actually computed.
 
-**SNN/HDC/LSM v0.4 · LifeHD 2-tier + reservoir · No LLM.** No network
-permission, no model download, no fake replies. 256 LIF neurons (160 input / 96
+**SNN/HDC/LSM v0.4 · LifeHD 2-tier + reservoir · on-device teacher.** No network
+permission, no model download by the app, no fake replies. 256 LIF neurons (160 input / 96
 assembly), 15,360 `int16` synapses with STDP, 1024-dim `int8` hyperdimensional
 text encoding, 8 SNN memory slots, a LifeHD-style associative store (64 Working +
 256 Long-Term slots, novelty detection, consolidation, LRU forgetting, 0 heap
@@ -22,9 +22,10 @@ the phone is charging or dark and cool, background learning runs a 400/100 ms
 burst instead of 100/1000 ms; the thermal guard still decides first — and an
 *unknown* thermal reading is not a cool one, so it never unlocks burst.
 
-**Stage B** adds an on-device teacher bridge. A local teacher (the deterministic
-rule-based fallback today; a quantised Qwen behind `llama.cpp` later) may judge a
-novel or uncertain turn, but only through a fixed five-field verdict
+**Stage B** adds an on-device teacher bridge. A local teacher (a quantised Qwen
+0.5B the user puts on the phone, judged through the same `llama.cpp` build
+Coradian uses — or the deterministic rule-based teacher when there is no model)
+may judge a novel or uncertain turn, but only through a fixed five-field verdict
 (`PASS`/`CORRECT`/`UNCERTAIN`/`REJECT`, correction, reward, confidence,
 `originTag`) and a strict parser plus GBNF grammar. Synapse's prediction is frozen
 *before* the teacher is asked, `confidence < 0.65` goes to a quarantine buffer
@@ -35,8 +36,8 @@ rolled back, store and engine state together.
 Two destinations, and only two:
 
 - `Chat` — Coradian-style black home, left drawer for conversation history, honest
-  `No LLM` badge; every reply prints the SNN score and the HDC tier the text
-  landed in.
+  `on-device teacher (no cloud)` badge; every reply prints the SNN score and the
+  HDC tier the text landed in.
 - `Lab` — one scroll of four numbered cards:
   1. **Auto Run & background learning** — the one-touch run (teach → recall →
      gates → order separation → bench → log) with live progress, a Copy button and

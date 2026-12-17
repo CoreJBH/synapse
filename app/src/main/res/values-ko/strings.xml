@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">Synapse</string>
-    <string name="badge_no_llm">SNN/HDC/LSM v0.4 · LifeHD + 리저버 · No LLM</string>
+    <string name="badge_no_llm">SNN/HDC/LSM v0.6 · LifeHD + 리저버 · 온디바이스 교사 (클라우드 없음)</string>
     <string name="status_empty">오프라인으로 도는 스파이킹 기억 코어.</string>
     <string name="hint_input">코어에 무언가 가르쳐 보거나, 기억을 되물어 보세요…</string>
     <string name="coming_soon">준비 중입니다 — 아직 코어에 연결되지 않았습니다.</string>
@@ -233,4 +233,15 @@
     <string name="teacher_note_none">대기 중인 항목 없음</string>
     <string name="teacher_note_rollback">되돌림 %1$d건 · 엔진 복원 %2$s</string>
     <string name="teacher_note_refused">되돌리지 않았습니다 — 이 배치 이후 엔진이 바뀌었기 때문에(가르치기·초기화·재로드·가져오기) 체크포인트를 복원하면 그 변경까지 지워집니다</string>
+    <string name="teacher_import">.gguf 가져오기</string>
+    <string name="teacher_reload">모델 해제</string>
+    <string name="teacher_metrics_reset">측정 초기화</string>
+    <string name="teacher_engine_state">엔진 상태</string>
+    <string name="teacher_latency">추론 시간</string>
+    <string name="teacher_malformed">형식 깨짐</string>
+    <string name="teacher_gate">0.65 격리율</string>
+    <string name="teacher_confidence">확신도 원시 → 보정</string>
+    <string name="teacher_thermal">발열(°C)</string>
+    <string name="teacher_memory">힙+네이티브</string>
+    <string name="teacher_note_import_failed">가져오기 실패 —</string>
 </resources>

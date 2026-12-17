@@ -95,6 +95,16 @@ interface TeacherCoreApi {
 interface TeacherEngine {
     val name: String
     fun judge(case: TeacherCase): String
+
+    /**
+     * What the engine knows about the answer it just gave, for calibration.
+     *
+     * null means "no signal" (the deterministic teacher, or a call that failed),
+     * which [ConfidenceCalibrator] treats as absent rather than as confidence 0.
+     * Only valid for the most recent [judge] on this engine — [TeacherBridge.drain]
+     * reads it immediately, in the same call.
+     */
+    fun lastSignal(): TeacherSignal? = null
 }
 
 /**
@@ -577,6 +587,10 @@ data class TeacherStatus(
     val facts: Int,
     val engine: String,
     val lastBatchId: Long,
+    /** Which engine is answering right now — the model, or the rule-based fallback and why. */
+    val engineState: String = "",
+    /** Calibration · malformed · latency · thermal · memory, as [TeacherTelemetrySummary]. */
+    val telemetry: TeacherTelemetrySummary = TeacherTelemetrySummary(),
 ) {
     /** One line the Lab card can print without reading anything else. */
     fun line(): String =
@@ -617,6 +631,14 @@ data class TeacherRollbackResult(
     }
 }
 
+/** What the Lab card reads about the engine, without depending on the Android engine class. */
+interface TeacherHealthReporter {
+    val stateLabel: String
+    val detail: String
+    val modelName: String
+    val modelBytes: Long
+}
+
 /**
  * The bridge itself.
  *
@@ -634,6 +656,18 @@ class TeacherBridge(
     private val core: TeacherCoreApi,
     private val queue: TeacherQueue = TeacherQueue(),
     private val clock: () -> Long = { System.currentTimeMillis() },
+    /** Calibration · malformed rate · latency · thermal · memory (Stage B follow-up). */
+    private val telemetry: TeacherTelemetry = TeacherTelemetry(),
+    /** What a teacher's own confidence claim is worth. Identity for the rule-based teacher. */
+    private val calibrator: TeacherCalibrator = TeacherCalibrator.None,
+    /** The phone's thermal/battery reading, or null on a host test. */
+    private val thermal: () -> ThermalSample? = { null },
+    /** Heap + native footprint in bytes, or 0 when it cannot be read. */
+    private val memory: () -> Long = { 0L },
+    /** Which engine is answering right now (model / fallback / why), when the engine knows. */
+    private val health: TeacherHealthReporter? = null,
+    /** One line per judged batch, for `teacher.log`. */
+    private val logLine: ((String) -> Unit)? = null,
 ) {
 
     private class BatchRecord(
@@ -799,6 +833,8 @@ class TeacherBridge(
         facts = store.size(),
         engine = engine.name,
         lastBatchId = lastBatchId,
+        engineState = health?.stateLabel ?: engine.name,
+        telemetry = telemetry.summary(),
     )
 
     @Synchronized
@@ -823,6 +859,8 @@ class TeacherBridge(
 
         val batchId = maxOf(clock(), lastBatchId + 1)
         lastBatchId = batchId
+        // ③ thermal & memory: the phone's state the teacher starts this batch from.
+        telemetry.onBatchStart(thermal(), memory())
         val engineState = core.captureEngineState()
         val entries = ArrayList<TeacherJournalEntry>()
 
@@ -836,13 +874,28 @@ class TeacherBridge(
 
         for (case in cases) {
             store.counters.judged++
+            val startedNs = System.nanoTime()
             val raw = runCatching { engine.judge(case) }.getOrElse { "" }
+            val latencyMs = (System.nanoTime() - startedNs) / 1_000_000
+            val signal = runCatching { engine.lastSignal() }.getOrNull()
             val rawForAudit = if (raw.length <= RAW_CAP) raw else raw.take(RAW_CAP)
 
             val parsed = TeacherVerdictParser.parse(raw)
             if (parsed is TeacherParse.Rejected) {
                 parseFailures++
                 rejected++
+                telemetry.onCall(
+                    TeacherCallRecord(
+                        engine = engine.name,
+                        latencyMs = signal?.latencyMs?.takeIf { it > 0 } ?: latencyMs,
+                        generatedTokens = signal?.tokens ?: 0,
+                        meanLogprob = signal?.meanLogprob,
+                        rawPpm = 0,
+                        calibratedPpm = 0,
+                        kind = null,
+                        malformed = true,
+                    )
+                )
                 quarantine.add(
                     TeacherQuarantineEntry(
                         topic = case.before.topic,
@@ -857,7 +910,11 @@ class TeacherBridge(
                 continue
             }
 
-            val verdict = (parsed as TeacherParse.Accepted).verdict
+            val parsedVerdict = (parsed as TeacherParse.Accepted).verdict
+            // ① confidence calibration: what the teacher claimed vs what the gate
+            // will see. The gate itself keeps comparing with 0.65 ppm.
+            val confidencePpm = calibrator.calibrate(parsedVerdict, case, signal)
+            val verdict = parsedVerdict.copy(confidencePpm = confidencePpm)
             fun keep(reason: String) = quarantine.add(
                 TeacherQuarantineEntry(
                     topic = case.before.topic,
@@ -867,6 +924,19 @@ class TeacherBridge(
                     rewardPpm = verdict.rewardPpm,
                     atMs = clock(),
                     raw = rawForAudit,
+                )
+            )
+
+            telemetry.onCall(
+                TeacherCallRecord(
+                    engine = engine.name,
+                    latencyMs = signal?.latencyMs?.takeIf { it > 0 } ?: latencyMs,
+                    generatedTokens = signal?.tokens ?: 0,
+                    meanLogprob = signal?.meanLogprob,
+                    rawPpm = parsedVerdict.confidencePpm,
+                    calibratedPpm = confidencePpm,
+                    kind = verdict.kind,
+                    malformed = false,
                 )
             )
 
@@ -991,6 +1061,14 @@ class TeacherBridge(
         batches.addLast(BatchRecord(batchId, engineState, entries, generationBefore, generationAfter))
         while (batches.size > BATCH_MEMORY) batches.removeFirst()
 
+        // ③ what the batch cost the phone: thermal after, footprint after.
+        telemetry.onBatchEnd(thermal(), memory())
+        logLine?.invoke(
+            "engine=${engine.name} state=${health?.stateLabel ?: "-"} batch=$batchId " +
+                "judged=${cases.size} applied=$applied quarantined=$quarantined " +
+                "rejected=$rejected parse=$parseFailures " + telemetry.report()
+        )
+
         return TeacherBatchResult(
             batchId = batchId,
             disabled = false,
@@ -1112,11 +1190,23 @@ class TeacherBridge(
             kv: KVStore,
             core: TeacherCoreApi,
             engine: TeacherEngine = RuleBasedTeacher(),
+            telemetry: TeacherTelemetry = TeacherTelemetry(kv),
+            calibrator: TeacherCalibrator = TeacherCalibrator.None,
+            thermal: () -> ThermalSample? = { null },
+            memory: () -> Long = { 0L },
+            health: TeacherHealthReporter? = null,
+            logLine: ((String) -> Unit)? = null,
         ): TeacherBridge = TeacherBridge(
             store = TeacherMemoryStore(kv),
             quarantine = QuarantineStore(kv),
             engine = engine,
             core = core,
+            telemetry = telemetry,
+            calibrator = calibrator,
+            thermal = thermal,
+            memory = memory,
+            health = health,
+            logLine = logLine,
         )
     }
 }

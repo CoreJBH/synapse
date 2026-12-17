@@ -24,6 +24,10 @@
 #                   whole-engine state equality and the measured cost.
 #   golden_replay — Stage A: one fixed script against a recorded answer, so a
 #                   regression names the hash that moved.
+#   teacher_gate  — Stage B follow-up: the on-device teacher's prompt and answer
+#                   shaping — the GBNF handed to llama.cpp matches the schema the
+#                   Kotlin parser enforces, an oversized field is clipped without
+#                   breaking UTF-8, and a truncated answer is not a verdict.
 #
 # Uses g++ (Ubuntu / CI), then clang++, then a zig cc/c++ shim if neither is
 # installed. Exit code 0 means every gate in every binary passed.
@@ -87,6 +91,9 @@ build res_gate "$ROOT/native-tests/reservoir_gate_test.cpp" $SRC
 build autorun_gate "$ROOT/native-tests/autorun_gate_test.cpp" $SRC
 build accel_gate "$ROOT/native-tests/accel_gate_test.cpp" $SRC
 build golden_replay "$ROOT/native-tests/golden_replay_test.cpp" $SRC
+# The teacher's shaping is pure C++ (no llama.cpp, no JNI), so the phone's
+# prompt builder is the one this gate compiles.
+build teacher_gate "$ROOT/native-tests/teacher_prompt_test.cpp" "$CORE/teacher_prompt.cpp"
 
 run() {
   name=$1
@@ -106,6 +113,7 @@ run res_gate
 run autorun_gate
 run accel_gate
 run golden_replay
+run teacher_gate
 
 echo
 echo "========================================================="

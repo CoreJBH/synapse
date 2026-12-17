@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">Synapse</string>
-    <string name="badge_no_llm">SNN/HDC/LSM v0.4 · LifeHD + リザバー · No LLM</string>
+    <string name="badge_no_llm">SNN/HDC/LSM v0.6 · LifeHD + リザバー · オンデバイス教師 (クラウドなし)</string>
     <string name="status_empty">オフラインで動くスパイキング記憶コア。</string>
     <string name="hint_input">コアに何か教えるか、記憶を尋ねてください…</string>
     <string name="coming_soon">準備中です — まだコアに接続されていません。</string>
@@ -233,4 +233,15 @@
     <string name="teacher_note_none">待機中の項目なし</string>
     <string name="teacher_note_rollback">ロールバック %1$d件 · エンジン復元 %2$s</string>
     <string name="teacher_note_refused">ロールバックしませんでした — このバッチの後にエンジンが変わったため（学習・初期化・再読み込み・取り込み）、チェックポイントを復元するとその変更も消えます</string>
+    <string name="teacher_import">.gguf を取り込む</string>
+    <string name="teacher_reload">モデルを解放</string>
+    <string name="teacher_metrics_reset">計測リセット</string>
+    <string name="teacher_engine_state">エンジン状態</string>
+    <string name="teacher_latency">推論時間</string>
+    <string name="teacher_malformed">形式破損</string>
+    <string name="teacher_gate">0.65 隔離率</string>
+    <string name="teacher_confidence">確信度 生→補正</string>
+    <string name="teacher_thermal">発熱(°C)</string>
+    <string name="teacher_memory">ヒープ+ネイティブ</string>
+    <string name="teacher_note_import_failed">取り込み失敗 —</string>
 </resources>

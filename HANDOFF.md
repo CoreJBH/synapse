@@ -1,4 +1,4 @@
-# HANDOFF — Synapse MVP + Stage 1 + Stage 2 + Stage A + Stage B (+ fix pass) + two-phone sync (C++17 SNN · LifeHD 2-tier HDC · LSM reservoir · NEON int8 dot · burst learning · fast-check · on-device teacher bridge · Chat + Lab (2 destinations, 4 cards) · Auto Run · Background learning · SYNSYNC1 · approved splash)
+# HANDOFF — Synapse MVP + Stage 1 + Stage 2 + Stage A + Stage B (+ fix pass) + two-phone sync + the Qwen 0.5B teacher (C++17 SNN · LifeHD 2-tier HDC · LSM reservoir · NEON int8 dot · burst learning · fast-check · on-device teacher bridge · **llama.cpp teacher engine with GBNF and telemetry** · Chat + Lab (2 destinations, 4 cards) · Auto Run · Background learning · SYNSYNC1 · approved splash)
 
 For Kaya and Iris. Everything below is in `CoreJBH/synapse@main`.
 No release was published and `CoreJBH.github.io` was not touched.
@@ -25,11 +25,18 @@ No release was published and `CoreJBH.github.io` was not touched.
 | App | `app/src/main/java/com/corejbh/synapse/**` | **Chat / Lab only** (v0.4.2: Lab holds 4 cards — Auto Run · Brain state · Bench & gates · Sync) |
 | Strings | `res/values`, `res/values-ko`, `res/values-ja` | en / ko / ja, system locale |
 | Icon | `res/drawable/ic_launcher_foreground.xml` + background, `mipmap-anydpi-v26/` | black + `#00E5FF` chip + neuron tail |
-| CI | `.github/workflows/build.yml` | **unchanged**: C++ full gate (six binaries) + `testDebugUnitTest assembleDebug` + APK artifact. The Stage A additions (a fast-check step and a 4-ABI dot-body compile probe) are prepared in `handoffs/…/ci-build.yml.stage-a.proposed` — see §2f |
+| CI | `.github/workflows/build.yml` | **unchanged**: C++ full gate (seven binaries, `teacher_gate` included through `tools/run_cpp_tests.sh`) + `testDebugUnitTest assembleDebug` + APK artifact. The Stage A additions (a fast-check step and a 4-ABI dot-body compile probe) are prepared in `handoffs/…/ci-build.yml.stage-a.proposed` — see §2f |
 
-The core is **offline and LLM-free by construction**: the app holds no network
-permission, the badge is `SNN/HDC v0.2 · LifeHD 2-tier · No LLM`, and every
-score shown is a number the C++ core computed on the device.
+The core is **offline by construction**: the app holds no network permission
+(the only permissions are the foreground-service pair and notifications), and
+every score shown is a number the C++ core computed on the device.
+
+Since v0.6.0 there **is** a language model, and it is local: an optional Qwen 0.5B
+`.gguf` the user puts on the phone is judged through llama.cpp on the CPU
+(§2i). Nothing is downloaded, nothing leaves the device, and with no model on the
+phone the deterministic rule-based teacher runs exactly as before — the badge now
+says `on-device teacher (no cloud)` instead of `No LLM`, because that claim is no
+longer true.
 
 ### Debug signing — one fixed key (v0.4.1-sync and later)
 
@@ -1029,6 +1036,140 @@ and `./tools/fast_check.sh` still match the golden replay byte for byte. No
 release, no version published, `CoreJBH.github.io` untouched. Version moved to
 `0.5.1-stageb` (code 11) so the debug APK installs over the previous one.
 
+## 2i. The teacher actually has a model — Qwen 0.5B through llama.cpp (0.6.0-teacher)
+
+Stage B shipped the bridge and a deterministic teacher; the local LLM was a
+comment (`a quantised Qwen through llama.cpp later`). §2i is that later.
+
+### What was reused, and what was not
+
+| Reused from Coradian | Kept as-is |
+| --- | --- |
+| `app/src/main/cpp/llama/` — the vendored llama.cpp **v1.1.1** tree (qwen2/qwen3/qwen35 architectures, CPU only) | the whole tree, unmodified, 44 MB of source, no submodule |
+| the CMake switches in `llama-jni/CMakeLists.txt` (no OpenMP, no Vulkan/CLIP/GPU, `GGML_CPU_ARM_ARCH=""`, static ggml, `--exclude-libs,ALL`) | copied into `app/src/main/cpp/CMakeLists.txt` with the same reasons |
+| the GGUF header reader, the UTF-8 (`utf8.h`) conversion, the mmap load path, `busy`/free discipline | ported, with the agent's streaming chat loop replaced by one judging call |
+
+What is **not** reused: Coradian's Kotlin `LlamaBridge`, its model catalog,
+Hugging Face downloading, the tool-calling loop and the whisper engine. Synapse
+does not download models and has no network permission, so the model is the
+user's file (§ "Where the model comes from").
+
+### Native layout
+
+| File | What it is |
+| --- | --- |
+| `app/src/main/cpp/llama/` | llama.cpp v1.1.1, CPU only (Coradian v1.1.9 policy) |
+| `app/src/main/cpp/teacher_prompt.{h,cpp}` | **pure C++17, no llama.cpp, no JNI** — the prompt, the answer extractor and the GBNF constant. Compiled into both the APK and `native-tests/teacher_prompt_test.cpp` |
+| `app/src/main/cpp/llama_jni.cpp` | `Java_com_corejbh_synapse_teacher_NativeLlama_*`: inspect, load, free, and one `nativeJudge` that builds the prompt, decodes it, samples **under the grammar**, and reports `[tokens, meanLogprob, ms]` |
+| `app/src/main/cpp/utf8.h` | Coradian's UTF-8 header, namespace renamed |
+
+The engine is a **second** shared library, `libsynapse_llama.so` (4.8 MB stripped
+in the APK). `libsynapse.so` still links only `log`, so the SNN core is unchanged
+and a phone with no model never loads the engine at all (`NativeLlama.loaded` is
+read lazily, on the first judgement).
+
+### The grammar is the parser's, and it is checked
+
+`TeacherVerdictSchema.GBNF` (Kotlin) and `synapse::teacher::kGrammar` (C++) must
+be the same bytes:
+
+- `native-tests/teacher_prompt_test.cpp` compares the C++ constant with an
+  independent literal in the test — and the grammar it pins is identical to the
+  Kotlin one because both were copied from §2g's schema;
+- `TeacherGrammarParityTest` (JVM) reads `teacher_prompt.cpp`, un-escapes the
+  string literal and asserts it equals `TeacherVerdictSchema.GBNF`.
+
+A drift on either side fails a gate instead of turning every answer into
+`schema:*`.
+
+### Where the model comes from
+
+No `.gguf` is committed (they are hundreds of MB) and nothing is downloaded:
+
+1. **SAF / Download** — Lab → Teacher → `Import .gguf` opens the system picker,
+   copies the chosen file into `filesDir/models`, verifies the `GGUF` magic, and
+   renames `<name>.part` → `<name>.gguf` only after that. No storage permission
+   is involved; the file becomes the app's own copy.
+2. **A path in app storage** — `TeacherModelLibrary.configure(path)` (prefs key
+   `synapse.teacher.model.path`) for files already inside the app's dirs.
+
+`resolve()` prefers the configured path, then a Qwen-0.5B-looking name, then the
+first `.gguf`. `resolve() == null` is a normal state: `TeacherHealth` becomes
+`MODEL_MISSING`, the health line says `rule-based-device (no model on the phone)`,
+and `FallbackTeacher` hands every case to `RuleBasedTeacher` — the queue, the
+gates and the journal keep working.
+
+### Three states, no crash
+
+| `TeacherHealth.state` | When | What answers |
+| --- | --- | --- |
+| `MODEL_MISSING` | no `.gguf`, or the engine failed one judgement empty | rule-based |
+| `MODEL_ERROR` | `libsynapse_llama` absent from the build, `ENGINE_MISSING`/`NOT_GGUF`/`TRUNCATED`/`UNSUPPORTED_VERSION` from the header reader, load returned 0 (reason kept from ggml's log callback), or a judge threw | rule-based, reason in `health.detail` |
+| `MODEL_READY` | the model is loaded and answered | the model; rule-based only if an answer comes back empty |
+
+One model resident at a time: a different file frees the old session first
+(`LlamaTeacher.ensureLoaded`). Lab's `Free model` calls
+`SynapseApplication.reloadTeacherModel()` so the next case loads what is on disk.
+
+### Confidence calibration — measured, not claimed
+
+`ConfidenceCalibrator` (pure Kotlin, §"gate" unchanged at **0.65 ppm**):
+
+| signal | weight | where it comes from |
+| --- | --- | --- |
+| the model's claim (`confidence`) | 500 | its own JSON |
+| mean token probability, `exp(meanLogProb)` | 300 | the sampler's logits (computed in `nativeJudge`), absent for the rule-based teacher |
+| anchoring: does the correction equal the reference or the prediction? | 200 | `TeacherKeys` normalisation |
+
+`calibrated = min(claim, weightedMean)`. **Calibration can only lower a claim** —
+a 0.64 answer stays below the 0.65 gate however well it is anchored, so the gate
+keeps measuring the teacher rather than the calibrator. `TeacherCalibrationTest`
+walks the boundary: 0.9 claim + p≈0.1 tokens + no anchor ≈ 0.58 (quarantined),
+0.7 claim + no logits + no anchor ≈ 0.643 (quarantined), 0.7 claim + matching
+reference = 0.70 (promoted), 0.649 with perfect support stays 0.649.
+
+### Telemetry — the three numbers the brief asked for
+
+`TeacherTelemetry` (pure Kotlin, persisted in the same prefs, bounded):
+
+| number | definition | where it shows |
+| --- | --- | --- |
+| **calibration** | mean raw ppm → mean calibrated ppm over parsed answers | Lab row `confidence raw → calibrated`; `teacher.log` `raw=… calibrated=…` |
+| **0.65 quarantine rate** | `gateQuarantined / gateChecked` (PASS+CORRECT only) | Lab row `quarantined at 0.65` |
+| **malformed rate** | `schema:*` parse failures over all calls | Lab row `malformed answers`; `teacher.log` `malformed=n/calls` |
+| **latency** | per-call `engine.judge()` wall time (the engine's own `ms` when reported), nearest-rank `p50`/`p95`/max over the newest 128 calls | Lab row `latency` |
+| **thermal** | `ThermalGuard`'s `ThermalSample` before and after each batch, plus the hottest battery temperature | Lab row `thermal (°C)` |
+| **memory** | Java heap + `Debug.getNativeHeapAllocatedSize()` before and after each batch | Lab row `heap + native` |
+
+Every batch also appends one line to `filesDir/teacher.log`
+(`engine=… state=… batch=… judged=… applied=… quarantined=… rejected=… parse=…`
+followed by the counters), rolled at 128 KB, the same discipline as
+`bg_learn.log`.
+
+### How to measure it on the phone (the numbers nobody has yet)
+
+1. Install `app-debug.apk` (arm64) over the previous build — same debug key.
+2. Copy `qwen2.5-0.5b-instruct-q4_k_m.gguf` to the phone's `Download/`.
+3. Lab → Teacher → `Import .gguf` → pick it. (`Free model` to reload.)
+4. Teacher ON → `Judge queue` (or let Wake-Sleep drain while charging).
+5. Read the rows; `adb pull /data/data/com.corejbh.synapse/files/teacher.log`
+   (or the Lab line) gives the same numbers as text.
+
+**Open measurement (still owed, no phone on this host):** a real thermal run —
+`p50`/`p95` per judgement, °C before→after over a 10-minute drain, and the
+malformed rate with the grammar live. Everything needed to read them is wired;
+the numbers themselves need the device.
+
+### ABI
+
+`abiFilters += "arm64-v8a"` since 0.6.0. llama.cpp + ggml is ~5 MB per ABI, and
+the other three ABIs cannot run a 0.5B model usefully (armeabi-v7a is a 32-bit
+address space; x86/x86_64 are emulators). Coradian ships arm64 only for the same
+reason. Nothing in the C++ is arm64-specific: removing the `abiFilters` line
+builds all four.
+
+---
+
 ## 3. JNI (`core/SynapseNative.kt` ↔ `jni_bridge.cpp`)
 
 One global engine for the process; `SynapseCore` wraps it.
@@ -1104,7 +1245,7 @@ kept zero-mean) so the assembly stays input-selective instead of drifting to
 Standalone (what CI runs first):
 
 ```bash
-./tools/run_cpp_tests.sh          # FULL GATE: snn_gate, hdc_gate, res_gate, autorun_gate, accel_gate + golden replay
+./tools/run_cpp_tests.sh          # FULL GATE: snn_gate, hdc_gate, res_gate, autorun_gate, accel_gate, golden replay, teacher_gate
 ./tools/run_cpp_tests.sh -v       # prints every cue / unrelated score, every HDC cosine, every order pair
 ./tools/fast_check.sh             # FAST-CHECK: same suites at 1,000 steps / 2 runs + golden replay (~2-3 s)
 ```
@@ -1126,7 +1267,9 @@ g++ -std=c++17 -O2 -I app/src/main/cpp -o accel_gate \
 g++ -std=c++17 -O2 -I app/src/main/cpp -o golden_replay \
     native-tests/golden_replay_test.cpp app/src/main/cpp/snn_core.cpp \
     app/src/main/cpp/hdc_memory.cpp app/src/main/cpp/reservoir.cpp app/src/main/cpp/accel.cpp
-./snn_gate && ./hdc_gate && ./res_gate && ./accel_gate && ./golden_replay
+g++ -std=c++17 -O2 -I app/src/main/cpp -o teacher_gate \
+    native-tests/teacher_prompt_test.cpp app/src/main/cpp/teacher_prompt.cpp
+./snn_gate && ./hdc_gate && ./res_gate && ./accel_gate && ./golden_replay && ./teacher_gate
 ```
 
 `golden_replay --record` rewrites the golden file — only in the commit that
@@ -1413,6 +1556,21 @@ clean install, and the settings round trip that re-posts a suppressed card.
 ## 6. Verified vs still owed
 
 **Verified here**
+- **Teacher engine (§2i): 27 JVM tests + 1 C++ gate** — `LlamaTeacherTest`
+  (model missing / engine missing / not-a-GGUF / load failure all fall back with
+  the right state and no crash, one load per file, a new file reloads once, the
+  grammar passed to the sampler is the parser's, a weak-token 0.9 claim lands in
+  quarantine at 0.65, three garbage shapes count as malformed, an empty answer
+  becomes a fallback, thermal/memory/latency land on the batch),
+  `TeacherCalibrationTest` (the seven boundary cases above plus token-probability
+  and anchoring), `TeacherTelemetryTest` (nearest-rank p50/p95, malformed and gate
+  rates, per-batch thermal/memory, bounded latency window, restart persistence,
+  reset, report denominators), `TeacherGrammarParityTest` (Kotlin constant == C++
+  literal, read out of the source). `teacher_gate` (C++) checks the prompt budget,
+  UTF-8 clipping and the answer extractor. `testDebugUnitTest`: **213 tests, 0
+  failures**; `./tools/run_cpp_tests.sh` and `./tools/fast_check.sh` pass;
+  `assembleDebug` builds a 15.0 MB arm64 debug APK with `libsynapse_llama.so`
+  (4.8 MB stripped).
 - **Stage B (§2g + §2h): 41 JVM tests** — frozen `before`, the novel/uncertain/batch
   offer rules, queue bound + dedupe, 0.649 quarantined ⟂ 0.650 promoted, the
   exact-decimal gate, `USER_EXPLICIT` protection in both directions, forged
@@ -1427,7 +1585,7 @@ clean install, and the settings round trip that re-posts a suppressed card.
   on, channel/app-switch off refused on every API level) and
   `NotificationGateTest` (API-33 boundary, first ask vs denied twice, app switch
   and channel outranking the permission). `testDebugUnitTest`: **173 tests, 0
-  failures**; `assembleDebug` builds the 4-ABI debug APK.
+  failures**; `assembleDebug` builds the debug APK (four ABIs then, arm64 only now — §2i).
 - All five Kaya gates above, on host g++ (CI) and via the Lab screen path.
 - **Two-phone sync (§2d): 18 JVM tests** — round trip, every hard block (checksum,
   truncation, magic, header, container, payload, newer schema), older-checkpoint
@@ -1447,7 +1605,7 @@ clean install, and the settings round trip that re-posts a suppressed card.
 - JVM: `BufferLayoutTest` (Stage 2 block adjacency), `ChatStoreTest` (57-int
   `GateResult`), `AutoRunTest` (log format, verdict rules, bg log fields),
   `ThermalGuardTest` (NORMAL→THROTTLE→PAUSE→RESUME, sticky pause, battery pause).
-- Debug APK builds for all four ABIs locally.
+- Debug APK builds locally (four ABIs before §2i; arm64-v8a since the teacher engine).
 - Stage 1 HDC gates (determinism, novelty, consolidation, WM/LTM LRU, persistence,
   read-only query, zero heap, learning-OFF ablation, Engine integration).
 - Deterministic seed ⇒ identical state hash; different seed ⇒ different hash.
@@ -1458,7 +1616,7 @@ clean install, and the settings round trip that re-posts a suppressed card.
   including the new HDC telemetry block inside the reserved padding.
 - Kotlin JVM unit tests: buffer layout, chat persistence round-trip, formatting,
   32-int `GateResult`.
-- Debug APK (all four ABIs) builds locally with NDK 30.0.16248370 and in CI
+- Debug APK builds locally with NDK 30.0.16248370 and in CI (all four ABIs until §2i, arm64-v8a since)
   (artifact `synapse-debug-apk`).
 
 **Not yet measured — nobody should claim these**
@@ -1528,11 +1686,18 @@ clean install, and the settings round trip that re-posts a suppressed card.
 - arm64-v8a ships the `vmull` body, not `vdotq_s32`, because the default NDK ABI
   is armv8-a. Raising it is a decision about the oldest phone this app supports,
   not a build tweak.
-- **The Stage B teacher is the deterministic rule-based fallback.** It has no
-  knowledge and cannot invent text, so in normal use it mostly PASSes or says
-  UNCERTAIN; the CORRECT promotion path is real and gated but only a local LLM
-  makes it common. No `llama.cpp` binding ships yet, and the badge still says
-  `No LLM` for what is actually in the app.
+- **The model is the user's file, and there is none in the repository.** With no
+  `.gguf` on the phone the teacher is the deterministic rule-based one (§2h
+  limits still apply: it mostly PASSes or says UNCERTAIN). The Qwen path is real
+  and gate-tested, but **no real model has been run on a phone from this host**,
+  so the per-judgement latency, the thermal rise and the live malformed rate are
+  wired, not measured — §2i says exactly which numbers to collect.
+- **A 0.5B model is a small judge, not a knowledge source.** The grammar
+  guarantees the *shape* of an answer and the gates guarantee it cannot overwrite
+  a user fact; neither guarantees the correction is true. That is why a teacher
+  correction is a `TEACHER_HINT` (rank 1) and never a fact.
+- **arm64-v8a only since 0.6.0.** `libsynapse_llama.so` would add ~5 MB per ABI
+  for three ABIs that cannot run the model usefully (§2i).
 - The teacher queue and the rollback checkpoint live in memory: a restart keeps
   every fact, tag and counter but drops pending cases and cannot undo an old
   batch.

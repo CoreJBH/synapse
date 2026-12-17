@@ -6,6 +6,8 @@ import android.content.IntentFilter
 import android.os.BatteryManager
 import android.os.Build
 import android.os.PowerManager
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -624,15 +626,39 @@ fun LabScreen(
 @Composable
 private fun TeacherBlock(teacher: TeacherBridge, worker: CoreWorker) {
     val scope = rememberCoroutineScope()
+    val app = LocalContext.current.applicationContext as SynapseApplication
     var enabled by remember { mutableStateOf(teacher.teacherEnabled) }
     var status by remember { mutableStateOf(teacher.status()) }
     var busy by remember { mutableStateOf(false) }
     var note by remember { mutableStateOf("") }
+    var engineState by remember { mutableStateOf(app.teacherHealth.label()) }
     val drainTemplate = stringResource(R.string.teacher_note_drain)
     val offNote = stringResource(R.string.teacher_note_off)
     val noneNote = stringResource(R.string.teacher_note_none)
     val rollbackTemplate = stringResource(R.string.teacher_note_rollback)
     val refusedNote = stringResource(R.string.teacher_note_refused)
+    val importFailed = stringResource(R.string.teacher_note_import_failed)
+
+    // Stage B follow-up: the model comes from the phone, not from the APK. The
+    // system picker is the only way in that needs no storage permission: the one
+    // file the user chooses is copied into files/models, verified as GGUF, and
+    // becomes the model the next case loads.
+    val importPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        busy = true
+        scope.launch {
+            note = runCatching { app.teacherModels.importFrom(uri) }.fold(
+                { file ->
+                    app.teacherModels.configure(file.absolutePath)
+                    app.reloadTeacherModel()
+                    engineState = app.teacherHealth.label()
+                    "model imported: ${file.name} (${file.length() / (1024 * 1024)} MB)"
+                },
+                { t -> "$importFailed ${t.message ?: t.javaClass.simpleName}" },
+            )
+            busy = false
+        }
+    }
 
     SectionLabel(stringResource(R.string.teacher_title))
     Text(
@@ -666,6 +692,23 @@ private fun TeacherBlock(teacher: TeacherBridge, worker: CoreWorker) {
 
     Spacer(Modifier.height(8.dp))
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        LabButton(stringResource(R.string.teacher_import), !busy) {
+            importPicker.launch(arrayOf("application/octet-stream", "*/*"))
+        }
+        LabButton(stringResource(R.string.teacher_reload), !busy) {
+            app.reloadTeacherModel()
+            engineState = app.teacherHealth.label()
+            note = ""
+        }
+        LabButton(stringResource(R.string.teacher_metrics_reset), !busy) {
+            app.teacherTelemetry.reset()
+            status = teacher.status()
+            note = ""
+        }
+    }
+
+    Spacer(Modifier.height(8.dp))
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         LabButton(stringResource(R.string.teacher_rollback), !busy && status.lastBatchId != 0L) {
             busy = true
             scope.launch {
@@ -690,6 +733,23 @@ private fun TeacherBlock(teacher: TeacherBridge, worker: CoreWorker) {
     KeyValueRow(stringResource(R.string.teacher_reinforced), "${status.reinforced}")
     KeyValueRow(stringResource(R.string.teacher_blocked), "${status.blockedUser}")
     KeyValueRow(stringResource(R.string.teacher_engine), status.engine)
+    KeyValueRow(stringResource(R.string.teacher_engine_state), engineState)
+
+    // The three measurements from the brief, each as a number: latency, the
+    // malformed rate, and the 0.65 quarantine rate, then thermal and memory.
+    val t = status.telemetry
+    KeyValueRow(stringResource(R.string.teacher_latency), "p50 ${t.p50Ms} · p95 ${t.p95Ms} ms (max ${t.maxMs})")
+    KeyValueRow(stringResource(R.string.teacher_malformed), "${t.malformed}/${t.calls} (${ppmPct(t.malformedPpm)})")
+    KeyValueRow(stringResource(R.string.teacher_gate), "${t.gateQuarantined}/${t.gateChecked} (${ppmPct(t.gateQuarantinePpm)})")
+    KeyValueRow(stringResource(R.string.teacher_confidence), "${ppm2(t.meanRawPpm)} → ${ppm2(t.meanCalibratedPpm)}")
+    KeyValueRow(
+        stringResource(R.string.teacher_thermal),
+        "${t.thermalBeforeName} ${formatTempC(t.thermalBeforeC)} → ${t.thermalAfterName} ${formatTempC(t.thermalAfterC)} °C (max ${formatTempC(t.thermalMaxC)})",
+    )
+    KeyValueRow(
+        stringResource(R.string.teacher_memory),
+        "${t.memBeforeBytes / (1024 * 1024)} → ${t.memAfterBytes / (1024 * 1024)} MB",
+    )
 
     if (note.isNotEmpty()) {
         Text(
@@ -743,4 +803,16 @@ private fun batteryTempC(context: Context): Float {
     val tenths = intent?.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, Int.MIN_VALUE)
         ?: Int.MIN_VALUE
     return if (tenths == Int.MIN_VALUE) Float.NaN else tenths / 10f
+}
+
+/** 640_000 ppm → "64.0%" for a Lab row. */
+private fun ppmPct(ppm: Int): String {
+    val tenths = (ppm + 500) / 1_000
+    return "${tenths / 10}.${tenths % 10}%"
+}
+
+/** 705_000 ppm → "0.70" (two decimals, no locale). */
+private fun ppm2(ppm: Int): String {
+    val hundredths = (ppm + 5_000) / 10_000
+    return "${hundredths / 100}.${(hundredths % 100).toString().padStart(2, '0')}"
 }

@@ -1,0 +1,154 @@
+package com.corejbh.synapse.teacher
+
+import com.corejbh.synapse.core.TeacherCase
+import com.corejbh.synapse.core.TeacherEngine
+import com.corejbh.synapse.core.TeacherHealthReporter
+import com.corejbh.synapse.core.TeacherSignal
+import com.corejbh.synapse.core.TeacherVerdictSchema
+import java.io.File
+
+/**
+ * The llama.cpp engine as [LlamaTeacher] sees it.
+ *
+ * An interface for the same reason [TeacherEngine] is one: the JVM unit tests
+ * drive the engine's policy (load once, fall back when the model is missing,
+ * report a signal) with a fake that answers deterministically, while
+ * [JniLlamaRuntime] is the only thing that knows a phone is involved.
+ */
+interface LlamaRuntime {
+    val available: Boolean
+
+    /** Architecture string, or a marker (`FILE_MISSING`, `NOT_GGUF`, `ENGINE_MISSING`). */
+    fun inspect(path: String): String
+
+    /** A session handle, or 0 with [lastError] set. */
+    fun load(path: String, contextSize: Int, threads: Int, batch: Int): Long
+
+    fun free(handle: Long)
+
+    fun lastError(): String
+
+    fun judge(
+        handle: Long,
+        prompt: String,
+        prediction: String,
+        reference: String,
+        maxTokens: Int,
+        temperature: Float,
+        topP: Float,
+        grammar: String,
+        stats: FloatArray,
+    ): String
+}
+
+/** The phone's engine. */
+object JniLlamaRuntime : LlamaRuntime {
+
+    override val available: Boolean get() = NativeLlama.loaded
+
+    override fun inspect(path: String): String = NativeLlama.inspectModel(path)
+
+    override fun load(path: String, contextSize: Int, threads: Int, batch: Int): Long =
+        NativeLlama.load(path, contextSize, threads, batch)
+
+    override fun free(handle: Long) = NativeLlama.free(handle)
+
+    override fun lastError(): String = NativeLlama.lastError()
+
+    override fun judge(
+        handle: Long,
+        prompt: String,
+        prediction: String,
+        reference: String,
+        maxTokens: Int,
+        temperature: Float,
+        topP: Float,
+        grammar: String,
+        stats: FloatArray,
+    ): String = NativeLlama.judge(
+        handle, prompt, prediction, reference, maxTokens, temperature, topP, grammar, stats,
+    )
+}
+
+/** Why the teacher is (or is not) using a model right now. */
+enum class TeacherEngineState {
+    /** No `.gguf` on the phone: the rule-based teacher is the teacher. */
+    MODEL_MISSING,
+
+    /** A model exists but the engine refused it (bad GGUF, unknown architecture, OOM). */
+    MODEL_ERROR,
+
+    /** The model is loaded and answering; the rule-based teacher is a fallback only. */
+    MODEL_READY,
+}
+
+/**
+ * The teacher's health, as the Lab card and the log print it.
+ *
+ * One object per app process, written by [LlamaTeacher] and read from the UI
+ * thread; the fields are volatile so a half-written state is never shown.
+ */
+class TeacherHealth : TeacherHealthReporter {
+
+    @Volatile
+    var state: TeacherEngineState = TeacherEngineState.MODEL_MISSING
+        private set
+
+    @Volatile
+    override var detail: String = "no model file"
+        private set
+
+    @Volatile
+    override var modelName: String = ""
+        private set
+
+    @Volatile
+    var architecture: String = ""
+        private set
+
+    @Volatile
+    override var modelBytes: Long = 0L
+        private set
+
+    /** Why the last answer came back empty (`DECODE_FAILED`, `GRAMMAR_INVALID`, …). */
+    @Volatile
+    var lastAnswer: String = ""
+        private set
+
+    fun noteAnswer(reason: String) {
+        lastAnswer = reason
+    }
+
+    override val stateLabel: String get() = label()
+
+    /** `qwen-0.5b · qwen2 · 397 MB`, or why there is none. */
+    fun label(): String = when (state) {
+        TeacherEngineState.MODEL_READY ->
+            "${modelName.ifEmpty { "model" }} · ${architecture.ifEmpty { "gguf" }} · ${modelBytes / (1024 * 1024)} MB"
+        TeacherEngineState.MODEL_ERROR -> "rule-based-device (model failed: ${detail.ifEmpty { "unknown" }})"
+        TeacherEngineState.MODEL_MISSING -> "rule-based-device (no model on the phone)"
+    }
+
+    fun markMissing(detail: String = "no model file") {
+        state = TeacherEngineState.MODEL_MISSING
+        this.detail = detail
+        architecture = ""
+        modelBytes = 0L
+    }
+
+    fun markError(detail: String, file: File? = null) {
+        state = TeacherEngineState.MODEL_ERROR
+        this.detail = detail
+        modelName = file?.name ?: ""
+        architecture = ""
+        modelBytes = file?.length() ?: 0L
+    }
+
+    fun markReady(file: File, architecture: String) {
+        state = TeacherEngineState.MODEL_READY
+        detail = ""
+        modelName = file.name
+        this.architecture = architecture
+        modelBytes = file.length()
+    }
+}

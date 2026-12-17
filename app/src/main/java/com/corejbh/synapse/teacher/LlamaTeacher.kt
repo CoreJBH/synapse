@@ -1,0 +1,222 @@
+package com.corejbh.synapse.teacher
+
+import com.corejbh.synapse.core.RuleBasedTeacher
+import com.corejbh.synapse.core.TeacherCase
+import com.corejbh.synapse.core.TeacherEngine
+import com.corejbh.synapse.core.TeacherSignal
+import com.corejbh.synapse.core.TeacherVerdictSchema
+import java.io.File
+
+/**
+ * The on-device teacher: Qwen 0.5B (a `.gguf` on the phone) judged through
+ * llama.cpp, under the five-field GBNF grammar.
+ *
+ * Three properties matter more than the model:
+ *
+ *  ① **one load per model.** Loading ~400 MB takes seconds and maps the weights;
+ *     it happens the first time the engine is asked and never again for the same
+ *     file. Changing the file (or losing it) frees the old session first — one
+ *     model resident at a time, which is what keeps a 4 GB phone alive.
+ *  ② **a missing model is a state, not a crash.** No file, an engine that is not
+ *     in this APK's ABI, a GGUF header that is really an HTML error page, a load
+ *     that fails on memory — each becomes a [TeacherHealth] state and an empty
+ *     answer, and [FallbackTeacher] hands the case to [RuleBasedTeacher] so the
+ *     bridge, the queue and the gates keep working with something honest.
+ *  ③ **the answer is shaped before it is trusted.** The grammar is passed to the
+ *     sampler (so the object cannot be malformed) and the engine returns only the
+ *     first complete object. What the model claims about its confidence is
+ *     returned untouched — [com.corejbh.synapse.core.ConfidenceCalibrator] is the
+ *     one that decides what the claim is worth.
+ *
+ * All Android-free: [modelFile] is a lambda, [LlamaRuntime] is an interface.
+ */
+class LlamaTeacher(
+    private val runtime: LlamaRuntime = JniLlamaRuntime,
+    private val modelFile: () -> File?,
+    private val health: TeacherHealth = TeacherHealth(),
+    private val contextSize: Int = 2048,
+    private val threads: Int = DEFAULT_THREADS,
+    private val maxTokens: Int = DEFAULT_MAX_TOKENS,
+    private val temperature: Float = 0.3f,
+    private val topP: Float = 0.95f,
+) : TeacherEngine {
+
+    override val name: String = "qwen-gguf"
+
+    private var handle: Long = 0L
+    private var loadedPath: String = ""
+    private var signal: TeacherSignal? = null
+
+    /** Mean token log-probability of the last answer, for calibration. */
+    override fun lastSignal(): TeacherSignal? = signal
+
+    /** The context window the loaded model was opened with (0 when not loaded). */
+    fun contextSize(): Int = if (handle != 0L) contextSize else 0
+
+    @Synchronized
+    override fun judge(case: TeacherCase): String {
+        signal = null
+        if (!runtime.available) {
+            health.markError("libsynapse_llama is not in this build")
+            return ""
+        }
+        val file = modelFile()
+        if (file == null || !file.isFile) {
+            health.markMissing()
+            return ""
+        }
+
+        val session = ensureLoaded(file) ?: return ""
+
+        val stats = FloatArray(3)
+        val startedNs = System.nanoTime()
+        val raw = runCatching {
+            runtime.judge(
+                handle = session,
+                prompt = case.before.prompt,
+                prediction = case.before.prediction,
+                reference = case.reference,
+                maxTokens = maxTokens,
+                temperature = temperature,
+                topP = topP,
+                grammar = TeacherVerdictSchema.GBNF,
+                stats = stats,
+            )
+        }.getOrElse { t ->
+            health.markError("judge failed: ${t.javaClass.simpleName}", file)
+            close()
+            ""
+        }
+        val measuredMs = (System.nanoTime() - startedNs) / 1_000_000
+        // The engine reports its own wall time; it is the honest one for a batch
+        // that includes tokenising and decoding the prompt. Fall back to the
+        // stopwatch when the engine did not fill the stats array.
+        val latency = if (stats[2].isNaN() || stats[2] <= 0f) measuredMs else stats[2].toLong()
+        val meanLogprob = stats[1].takeIf { !it.isNaN() && !it.isInfinite() }
+        signal = TeacherSignal(
+            meanLogprob = meanLogprob,
+            tokens = if (stats[0].isNaN()) 0 else stats[0].toInt(),
+            latencyMs = latency,
+        )
+        if (raw.isBlank()) {
+            // A blank answer is a malformed one from the bridge's point of view;
+            // the reason is kept where the Lab can show it (empty answer, decode
+            // failure, context full, invalid grammar…).
+            health.noteAnswer(runtime.lastError().ifEmpty { "empty answer" })
+            return ""
+        }
+        return raw
+    }
+
+    @Synchronized
+    fun close() {
+        if (handle != 0L) {
+            runCatching { runtime.free(handle) }
+            handle = 0L
+            loadedPath = ""
+        }
+    }
+
+    /**
+     * The session for [file], loading it when it is not the file already loaded.
+     *
+     * `inspect` runs first: it reads 256 KB of the header and reports the
+     * architecture, so a truncated download or a saved HTML page fails here with
+     * a name (`NOT_GGUF`, `TRUNCATED`) instead of inside `llama_model_load`.
+     */
+    private fun ensureLoaded(file: File): Long? {
+        val path = file.absolutePath
+        if (handle != 0L && loadedPath == path) return handle
+        close()
+
+        val architecture = runtime.inspect(path)
+        if (architecture in MARKERS) {
+            health.markError(architecture, file)
+            return null
+        }
+
+        val loaded = runtime.load(path, contextSize, threads, DEFAULT_BATCH)
+        if (loaded == 0L) {
+            health.markError(runtime.lastError().ifEmpty { "MODEL_LOAD_FAILED" }, file)
+            return null
+        }
+        handle = loaded
+        loadedPath = path
+        health.markReady(file, architecture)
+        return handle
+    }
+
+    companion object {
+        /** A phone core count minus one, bounded: the UI thread still has to run. */
+        val DEFAULT_THREADS: Int = (Runtime.getRuntime().availableProcessors() - 1).coerceIn(2, 6)
+
+        /** 128 tokens is enough for a five-field object and bounds a runaway model. */
+        const val DEFAULT_MAX_TOKENS = 128
+
+        const val DEFAULT_BATCH = 256
+
+        /** Marker strings [LlamaRuntime.inspect] returns instead of an architecture. */
+        val MARKERS = setOf(
+            "ENGINE_MISSING",
+            "FILE_MISSING",
+            "FILE_EMPTY",
+            "NOT_GGUF",
+            "UNSUPPORTED_VERSION",
+            "TRUNCATED",
+        )
+    }
+}
+
+/**
+ * The engine the bridge actually holds: the model when it can answer, the
+ * deterministic teacher when it cannot.
+ *
+ * The fallback is never silent. [fallbacks] is counted (and reaches the
+ * telemetry), and [lastUsedPrimary] is what decides whether the calibration
+ * signal belongs to the answer the bridge is about to parse — a rule-based
+ * answer has no log-probability, and pretending it does would calibrate nothing
+ * while looking like it did.
+ */
+class FallbackTeacher(
+    private val primary: TeacherEngine?,
+    private val fallback: TeacherEngine = RuleBasedTeacher(),
+    private val health: TeacherHealth? = null,
+    private val onFallback: (() -> Unit)? = null,
+) : TeacherEngine {
+
+    /**
+     * What actually answered most recently: the model's name when its answer was
+     * used, `qwen-gguf→rule-based-device` when it fell back. The Lab shows this
+     * next to [TeacherHealth]'s state, so a reader never has to guess which engine
+     * a number came from.
+     */
+    override val name: String
+        get() {
+            val engine = primary ?: return fallback.name
+            return if (lastUsedPrimary) engine.name else "${engine.name}→${fallback.name}"
+        }
+
+    var fallbacks: Int = 0
+        private set
+
+    var lastUsedPrimary: Boolean = false
+        private set
+
+    override fun judge(case: TeacherCase): String {
+        val engine = primary
+        if (engine != null) {
+            val raw = runCatching { engine.judge(case) }.getOrNull().orEmpty()
+            if (raw.isNotBlank()) {
+                lastUsedPrimary = true
+                return raw
+            }
+        }
+        lastUsedPrimary = false
+        fallbacks++
+        onFallback?.invoke()
+        return fallback.judge(case)
+    }
+
+    override fun lastSignal(): TeacherSignal? =
+        if (lastUsedPrimary) primary?.lastSignal() else null
+}

@@ -1,0 +1,76 @@
+package com.corejbh.synapse.teacher
+
+/**
+ * The one JNI class of `libsynapse_llama.so`.
+ *
+ * Names match `app/src/main/cpp/llama_jni.cpp` exactly
+ * (`Java_com_corejbh_synapse_teacher_NativeLlama_*`). The library is Synapse's
+ * own copy of Coradian's llama.cpp v1.1.1 engine, built into its own `.so` so a
+ * phone without a model never loads it.
+ *
+ * Loading is guarded: an APK running on an ABI the library was not built for
+ * (or a build without the engine) must fall back to the rule-based teacher, not
+ * crash at startup. [loaded] is the answer the rest of the app reads.
+ */
+object NativeLlama {
+
+    val loaded: Boolean = try {
+        System.loadLibrary("synapse_llama")
+        true
+    } catch (t: Throwable) {
+        false
+    }
+
+    fun backendInit() {
+        if (loaded) nativeBackendInit()
+    }
+
+    /** `qwen2`, `qwen3`, `llama`, … or `FILE_MISSING` / `NOT_GGUF` / `TRUNCATED`. */
+    fun inspectModel(path: String): String = if (loaded) nativeInspectModel(path) else "ENGINE_MISSING"
+
+    fun load(path: String, contextSize: Int, threads: Int, batch: Int): Long =
+        if (loaded) nativeLoad(path, contextSize, threads, batch) else 0L
+
+    fun free(handle: Long) {
+        if (loaded && handle != 0L) nativeFree(handle)
+    }
+
+    fun lastError(): String = if (loaded) nativeLastError() else ""
+
+    /**
+     * One judging turn. `stats` receives `[generatedTokens, meanTokenLogprob,
+     * elapsedMs]`; the answer comes back as the first complete JSON object only.
+     */
+    fun judge(
+        handle: Long,
+        prompt: String,
+        prediction: String,
+        reference: String,
+        maxTokens: Int,
+        temperature: Float,
+        topP: Float,
+        grammar: String,
+        stats: FloatArray,
+    ): String = if (loaded) {
+        nativeJudge(handle, prompt, prediction, reference, maxTokens, temperature, topP, grammar, stats)
+    } else {
+        ""
+    }
+
+    private external fun nativeBackendInit()
+    private external fun nativeInspectModel(path: String): String
+    private external fun nativeLoad(path: String, contextSize: Int, threads: Int, batch: Int): Long
+    private external fun nativeFree(handle: Long)
+    private external fun nativeLastError(): String
+    private external fun nativeJudge(
+        handle: Long,
+        prompt: String,
+        prediction: String,
+        reference: String,
+        maxTokens: Int,
+        temperature: Float,
+        topP: Float,
+        grammar: String,
+        stats: FloatArray,
+    ): String
+}

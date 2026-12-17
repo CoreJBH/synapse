@@ -8,8 +8,17 @@ import com.corejbh.synapse.core.FileStateStore
 import com.corejbh.synapse.core.PrefsKV
 import com.corejbh.synapse.core.SynapseCore
 import com.corejbh.synapse.core.SynapseTeacherCore
+import com.corejbh.synapse.core.ConfidenceCalibrator
 import com.corejbh.synapse.core.TeacherBridge
+import com.corejbh.synapse.core.TeacherLog
+import com.corejbh.synapse.core.TeacherTelemetry
 import com.corejbh.synapse.core.ThermalSample
+import com.corejbh.synapse.teacher.FallbackTeacher
+import com.corejbh.synapse.teacher.JniLlamaRuntime
+import com.corejbh.synapse.teacher.LlamaTeacher
+import com.corejbh.synapse.teacher.TeacherHealth
+import com.corejbh.synapse.teacher.TeacherModelLibrary
+import android.os.Debug
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
@@ -51,19 +60,91 @@ class SynapseApplication : Application() {
     lateinit var autoRun: AutoRunHost
         private set
 
+    /**
+     * Stage B follow-up: where the teacher's `.gguf` lives and whether the engine
+     * is using it. The Lab card reads both; nothing here starts a load — the
+     * first queued case does, on the worker thread.
+     */
+    lateinit var teacherModels: TeacherModelLibrary
+        private set
+    lateinit var teacherHealth: TeacherHealth
+        private set
+
+    /** The teacher's measurement store (also read by the Lab card). */
+    lateinit var teacherTelemetry: TeacherTelemetry
+        private set
+
+    /** The engine itself, so the Lab can free the loaded model after an import. */
+    lateinit var teacherEngine: LlamaTeacher
+        private set
+
     override fun onCreate() {
         super.onCreate()
+        val kv = PrefsKV(this)
         core = SynapseCore(FileStateStore(this))
-        chat = ChatStore(PrefsKV(this))
+        chat = ChatStore(kv)
         worker = CoreWorker(core)
-        deviceIds = DeviceIds(PrefsKV(this))
-        teacher = TeacherBridge.forDevice(PrefsKV(this), SynapseTeacherCore(core))
+        deviceIds = DeviceIds(kv)
+
+        // The on-device teacher: Qwen 0.5B (a GGUF in files/models) judged through
+        // Synapse's own llama.cpp, with the deterministic teacher as the fallback
+        // when there is no model, the engine is missing, or a load fails.
+        teacherModels = TeacherModelLibrary(applicationContext, kv)
+        teacherHealth = TeacherHealth()
+        teacherTelemetry = TeacherTelemetry(kv)
+        val llama = LlamaTeacher(
+            runtime = JniLlamaRuntime,
+            modelFile = { teacherModels.resolve() },
+            health = teacherHealth,
+        )
+        teacherEngine = llama
+        val telemetry = teacherTelemetry
+        val engine = FallbackTeacher(
+            primary = llama,
+            health = teacherHealth,
+            onFallback = { telemetry.onFallback() },
+        )
+        teacher = TeacherBridge.forDevice(
+            kv = kv,
+            core = SynapseTeacherCore(core),
+            engine = engine,
+            telemetry = telemetry,
+            calibrator = ConfidenceCalibrator(),
+            thermal = { sampleThermal(this) },
+            memory = { heapFootprintBytes() },
+            health = teacherHealth,
+            logLine = { record -> TeacherLog.append(filesDir, System.currentTimeMillis(), record) },
+        )
         autoRun = AutoRunHost(this)
+    }
+
+    /**
+     * Frees the loaded model so the next queued case loads the file that is on
+     * disk now (after an import, or a model copied in by hand).
+     */
+    fun reloadTeacherModel() {
+        teacherEngine.close()
+        teacherHealth.markMissing("model freed — the next case loads it again")
     }
 
     companion object {
         fun of(context: Context): SynapseApplication =
             context.applicationContext as SynapseApplication
+
+        /**
+         * Java heap + native heap, in bytes.
+         *
+         * A teacher model is `mmap`'d outside the Java heap, so the Java number
+         * alone would report "no change" while the phone's memory went up by the
+         * model. The native allocated size is the part the teacher actually
+         * adds; both are reported together so the Lab's `mem a→b MB` moves.
+         */
+        fun heapFootprintBytes(): Long {
+            val rt = Runtime.getRuntime()
+            val java = rt.totalMemory() - rt.freeMemory()
+            val native = runCatching { Debug.getNativeHeapAllocatedSize() }.getOrDefault(0L)
+            return java + native
+        }
 
         /**
          * Thermal + battery sample, API guarded: < 29 returns thermal status -1.
