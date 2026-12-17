@@ -545,18 +545,27 @@ projection of 160 dots):
 | --- | --- | --- | --- |
 | scalar reference | host x86-64 | 26.9 ns | 4.3 µs |
 | `scalar-fallback` | host x86-64 | 26.9 ns | 4.3 µs |
-| scalar reference | qemu aarch64 | 1,901 ns | 304 µs |
-| `neon-vmull` | qemu aarch64 (generic) | 1,232 ns (1.54×) | 197 µs |
-| `neon-dotprod` | qemu aarch64 (cortex-a76) | 755 ns (2.55×) | 121 µs |
+| scalar reference | qemu aarch64 | 1,863 ns | 298 µs |
+| `neon-vmull` | qemu aarch64 (generic) | 1,237 ns (1.51×) | 197 µs |
+| `neon-dotprod` | qemu aarch64 (cortex-a76) | 771 ns (2.43×) | 121 µs |
+
+Run-to-run spread on the emulator is a few percent (1.51–1.54× vmull,
+2.43–2.55× dotprod over four runs).
 
 The aarch64 numbers are **emulated** (qemu-user 7.2, static binaries through the
 zig C++ cross target): they prove the NEON bodies execute and agree bit for bit,
 and they show the instruction-count direction (1.54× vmull, 2.55× vdotq_s32),
 but they are not phone timings. `Engine::setStimulus` on the same runs:
-350 µs → 248 µs (vmull), 384 µs → 167 µs (dotprod). The x86 host has no
+349 µs → 247 µs (vmull), 355 µs → 163 µs (dotprod). The x86 host has no
 hand-tuned body because its compiler already vectorises the plain loop
 (27 ns/call), so a hand-written SSE2 body measured *slower* and was removed —
 the honest statement is "accelerated on ARM, unchanged on x86".
+
+The same aarch64 build also passes the **whole** suite under qemu, so the NEON
+paths are not only parity-checked but gate-checked on ARM: `hdc_gate` 101 PASS,
+`snn_gate` 54, `res_gate` 55 (its parity row prints "vector body: arm_neon.h",
+514 array comparisons), `autorun_gate` 15, `accel_gate` 22, `golden_replay` 15 —
+262 PASS / 0 FAIL, same as the x86-64 full gate.
 
 How to reproduce the aarch64 side (needs a qemu-user binary and `zig`):
 
