@@ -1556,7 +1556,7 @@ clean install, and the settings round trip that re-posts a suppressed card.
 ## 6. Verified vs still owed
 
 **Verified here**
-- **Teacher engine (§2i): 27 JVM tests + 1 C++ gate** — `LlamaTeacherTest`
+- **Teacher engine (§2i): 40 JVM tests + 1 C++ gate (28 checks)** — `LlamaTeacherTest`
   (model missing / engine missing / not-a-GGUF / load failure all fall back with
   the right state and no crash, one load per file, a new file reloads once, the
   grammar passed to the sampler is the parser's, a weak-token 0.9 claim lands in
@@ -1569,7 +1569,7 @@ clean install, and the settings round trip that re-posts a suppressed card.
   literal, read out of the source). `teacher_gate` (C++) checks the prompt budget,
   UTF-8 clipping and the answer extractor. `testDebugUnitTest`: **213 tests, 0
   failures**; `./tools/run_cpp_tests.sh` and `./tools/fast_check.sh` pass;
-  `assembleDebug` builds a 15.0 MB arm64 debug APK with `libsynapse_llama.so`
+  `assembleDebug` builds a 15.6 MB arm64 debug APK with `libsynapse_llama.so`
   (4.8 MB stripped).
 - **Stage B (§2g + §2h): 41 JVM tests** — frozen `before`, the novel/uncertain/batch
   offer rules, queue bound + dedupe, 0.649 quarantined ⟂ 0.650 promoted, the
