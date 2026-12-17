@@ -215,6 +215,11 @@ class BgLearningService : Service() {
         }
         BgLearningSwitch.setEnabled(this, controller.userEnabled)
         stopping = false
+        // The user switched learning on (or off/on again) while an Auto Run owns
+        // the engine: remember the switch, keep the run's card, and let
+        // ACTION_RUN_END start the loop — a loop stepping between the run's
+        // `withCore` calls would corrupt its bench and recall numbers.
+        if (runHost) return START_STICKY
         startInForeground()
         startLoop()
         return START_STICKY
