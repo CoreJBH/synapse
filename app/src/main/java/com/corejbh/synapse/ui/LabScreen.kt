@@ -41,6 +41,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.corejbh.synapse.AutoRunHost
 import com.corejbh.synapse.R
 import com.corejbh.synapse.SynapseApplication
 import com.corejbh.synapse.core.BufferLayout
@@ -86,11 +87,12 @@ private class BenchUi {
 fun LabScreen(
     core: SynapseCore,
     worker: CoreWorker,
-    autoRun: AutoRunUi,
+    autoRun: AutoRunHost,
     teacher: TeacherBridge,
     deviceId: String,
     onAutoRun: () -> Unit,
     onOpenDrawer: () -> Unit,
+    onRequestNotifications: (onResult: (Boolean) -> Unit) -> Unit = {},
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -246,7 +248,7 @@ fun LabScreen(
                 subtitle = stringResource(R.string.auto_run_subtitle),
             ) {
                 AutoRunPanel(
-                    ui = autoRun,
+                    host = autoRun,
                     onRun = onAutoRun,
                     environment = stringResource(
                         R.string.auto_run_env,
@@ -254,6 +256,7 @@ fun LabScreen(
                         "${formatTempC(sample.batteryTempC)} °C",
                         sample.batteryLevelPct,
                     ),
+                    onRequestNotifications = onRequestNotifications,
                 )
                 Spacer(Modifier.height(14.dp))
                 TeacherBlock(teacher = teacher, worker = worker)

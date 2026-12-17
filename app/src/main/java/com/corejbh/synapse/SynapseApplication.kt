@@ -43,6 +43,14 @@ class SynapseApplication : Application() {
     private lateinit var deviceIds: DeviceIds
     val deviceId: String get() = deviceIds.deviceId()
 
+    /**
+     * The one-touch Auto Run. It lives on the application, not on a composition:
+     * the run is hosted by the foreground service and must survive the activity
+     * being swiped away.
+     */
+    lateinit var autoRun: AutoRunHost
+        private set
+
     override fun onCreate() {
         super.onCreate()
         core = SynapseCore(FileStateStore(this))
@@ -50,6 +58,7 @@ class SynapseApplication : Application() {
         worker = CoreWorker(core)
         deviceIds = DeviceIds(PrefsKV(this))
         teacher = TeacherBridge.forDevice(PrefsKV(this), SynapseTeacherCore(core))
+        autoRun = AutoRunHost(this)
     }
 
     companion object {

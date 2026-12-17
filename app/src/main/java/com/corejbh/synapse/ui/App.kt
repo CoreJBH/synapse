@@ -1,6 +1,5 @@
 package com.corejbh.synapse.ui
 
-import android.os.Build
 import android.widget.Toast
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -40,19 +39,13 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.corejbh.synapse.BuildConfig
 import com.corejbh.synapse.R
 import com.corejbh.synapse.SynapseApplication
-import com.corejbh.synapse.core.AutoRunMeta
-import com.corejbh.synapse.core.AutoRunRunner
 import com.corejbh.synapse.core.ChatStore
 import com.corejbh.synapse.core.Conversation
 import com.corejbh.synapse.core.CoreWorker
-import com.corejbh.synapse.core.Fixtures
 import com.corejbh.synapse.core.SynapseCore
-import com.corejbh.synapse.core.formatAutoRunLog
 import kotlinx.coroutines.launch
-import java.io.File
 
 /**
  * Exactly two top-level destinations. Brain, Bench and Auto Run are not screens
@@ -61,7 +54,15 @@ import java.io.File
 enum class Screen { Chat, Lab }
 
 @Composable
-fun SynapseApp(core: SynapseCore, chat: ChatStore) {
+fun SynapseApp(
+    core: SynapseCore,
+    chat: ChatStore,
+    /**
+     * Puts the real `POST_NOTIFICATIONS` dialog up (Android 13+) and reports the
+     * answer, so a caller can act **after** the user decided.
+     */
+    onRequestNotifications: (onResult: (Boolean) -> Unit) -> Unit = { onResult -> onResult(false) },
+) {
     var screen by remember { mutableStateOf(Screen.Chat) }
     var conversationId by remember {
         mutableStateOf(chat.conversations().firstOrNull()?.id ?: chat.newConversation().id)
@@ -73,67 +74,20 @@ fun SynapseApp(core: SynapseCore, chat: ChatStore) {
     val comingSoon = stringResource(R.string.coming_soon)
     val app = context.applicationContext as SynapseApplication
     val worker: CoreWorker = app.worker
-    val autoRun = remember { AutoRunUi() }
+    // The run lives on the application (and the foreground service), not on this
+    // composition: swiping the app away during a run must not cancel it.
+    val autoRun = app.autoRun
 
     fun unavailable() {
         Toast.makeText(context, comingSoon, Toast.LENGTH_SHORT).show()
     }
 
-    // One tap: teach → recall → native gates (Stage 0/1/2) → order separation →
-    // bench, then two log files. Runs on the single core worker, so the UI and
-    // the background loop stay responsive and cannot race it.
+    // One tap: ask for the notification permission if it is still askable, then
+    // teach → recall → native gates → bench under the foreground card. The ask
+    // comes first on purpose: the service started before the grant would post a
+    // card the system suppresses for good.
     fun startAutoRun() {
-        if (autoRun.running) return
-        autoRun.running = true
-        autoRun.copied = false
-        autoRun.log = ""
-        autoRun.logPath = ""
-        autoRun.report = null
-        autoRun.steps = emptyList()
-        scope.launch {
-            val meta = AutoRunMeta(
-                appId = context.packageName,
-                versionName = BuildConfig.VERSION_NAME,
-                versionCode = BuildConfig.VERSION_CODE.toLong(),
-                device = "${Build.MANUFACTURER} ${Build.MODEL}",
-                sdk = Build.VERSION.SDK_INT,
-                stateFileBytes = { File(context.filesDir, "snn_state.bin").length().toInt() },
-            )
-            val runner = AutoRunRunner(
-                worker = worker,
-                meta = meta,
-                thermalSample = { SynapseApplication.sampleThermal(context) },
-                // The run moves the engine; the bridge hears about it (§2h ⑥).
-                teacher = app.teacher,
-            )
-            val fixture = context.getString(R.string.lab_fixture)
-            val report = try {
-                runner.run(
-                    onStep = { step ->
-                        autoRun.steps = (autoRun.steps.filterNot { it.index == step.index } + step)
-                            .sortedBy { it.index }
-                    },
-                    fixture = fixture,
-                    cues = Fixtures.cues,
-                )
-            } catch (t: Throwable) {
-                null
-            }
-            if (report != null) {
-                val text = formatAutoRunLog(report)
-                val logFile = File(context.filesDir, "auto_run.log")
-                runCatching { logFile.writeText(text) }
-                runCatching {
-                    File(context.filesDir, "bench.log").writeText(
-                        text.substringAfter("[4] BENCH").substringBefore("[5]")
-                    )
-                }
-                autoRun.report = report
-                autoRun.log = text
-                autoRun.logPath = context.getString(R.string.auto_run_saved, logFile.absolutePath)
-            }
-            autoRun.running = false
-        }
+        onRequestNotifications { autoRun.start() }
     }
 
     ModalNavigationDrawer(
@@ -198,6 +152,7 @@ fun SynapseApp(core: SynapseCore, chat: ChatStore) {
                         deviceId = app.deviceId,
                         onAutoRun = { startAutoRun() },
                         onOpenDrawer = { scope.launch { drawerState.open() } },
+                        onRequestNotifications = onRequestNotifications,
                     )
                 }
             }

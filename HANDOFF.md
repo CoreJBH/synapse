@@ -1290,8 +1290,9 @@ keys.
 
 ### Background auto-learning + thermal/battery guard
 
-`BgLearningService` is a `foregroundServiceType="dataSync"` foreground service,
-started from the same Auto Run panel (toggle) in Lab and Bench. It shares the
+`BgLearningService` is a `foregroundServiceType="specialUse"` foreground service
+(§2f: `dataSync` is hard-capped at 6 h per 24 h on Android 15+), started from the
+same Auto Run panel (toggle) in Lab and Bench. It shares the
 **one** native engine through `SynapseApplication` and the **one** `CoreWorker`,
 so it can never step the core beside Chat, Brain, Lab or Auto Run.
 
@@ -1340,6 +1341,75 @@ NONE/LIGHT still bursts.
 
 ---
 
+### 5c. The card that was never shown (0.5.2-stageb)
+
+JBH's report on `v0.5.1-stageb`: **"자동실행을 했는데 알림이 안 뜬다. 포그라운드
+알림이 안 뜨면 백그라운드 유지도 의심된다."** Two separate faults, both real:
+
+1. **Auto Run had no card at all.** It ran as a `rememberCoroutineScope`
+   coroutine inside `SynapseApp`, so nothing was posted and a swipe of the task
+   cancelled the run halfway. The shade card belonged only to
+   `BgLearningService`, which the toggle starts.
+2. **The permission was asked at the wrong moment and the answer was thrown
+   away.** `setBackgroundLearning(context, true)` fired
+   `ActivityCompat.requestPermissions(...)`, then *immediately* called
+   `startForegroundService`. A freshly installed app targeting 33+ has
+   notifications **off by default**, so the service posted a card the system
+   suppressed; granting afterwards does not reveal a post that was already
+   dropped. Nothing in `Lab` said so — the switch simply read "on" over an empty
+   shade.
+
+The fix keeps every decision in one pure place and makes the phone's real state
+visible:
+
+| Module | Owns |
+| --- | --- |
+| `core/NotificationGate.judge` | API level + permission + rationale + asked-before + app switch + channel → `GRANTED` / `ASK` / `BLOCKED` |
+| `core/BgTogglePolicy.decide` | one tap on the toggle → `STOP` / `START` / `ASK_THEN_START` / `REFUSE`; `switchOn()` is true **only** for `START` |
+| `core/BgRunHandoff.afterRun` | run over → `RESUME_LEARNING` (user switch was on) or `REMOVE_CARD` |
+| `core/RunCardLease` | the foreground slot a run borrows: acquire before the first engine call, release in `finally`, never release a host it did not start |
+| `bg/NotificationStatus` | the Android queries behind those, a `StateFlow` for `Lab`, and `isCardPosted()` read from `NotificationManager.getActiveNotifications()` (real posts, not an app flag) |
+
+What changed on the phone:
+
+- **`MainActivity` asks properly**: `ActivityResultContracts.RequestPermission`,
+  one dialog at a time, and the caller's action runs **only after** the answer.
+  The toggle starts the service after a grant, and on a denial it stays **off**
+  with a toast plus the row's reason. `ASK` → dialog; `BLOCKED` (denied twice,
+  app notifications off, or channel at `IMPORTANCE_NONE`) → no fake dialog, the
+  row points at `ACTION_APP_NOTIFICATION_SETTINGS`. A grant made in settings is
+  picked up in `onResume`, and a card the system suppressed is re-posted
+  (`ACTION_RUN` / `ACTION_START`).
+- **`AutoRunHost`** owns the run on the **application** scope and borrows
+  `BgLearningService` through `ACTION_RUN` / `ACTION_RUN_END`. The service posts
+  the card as `Synapse · Auto Run` (active teal, **no Pause action** — pausing
+  learning is not a way to pause a run) and stops the learning loop, so the run's
+  bench and recall numbers are never measured against a loop stepping between its
+  `withCore` calls. `ACTION_RUN_END` hands the card back to learning only if the
+  user's switch was on, and otherwise removes the card and stops the service. A
+  run whose card is hidden (permission blocked) still runs — the foreground
+  service is what keeps a swipe from killing it — and the row says
+  "포그라운드 서비스" rather than claiming a visible card.
+- **`Lab`** now shows three facts instead of one: the persisted switch, the
+  notification access (`ASK`/`BLOCKED` row with Allow/Settings), and whether
+  card 4101 is really posted (`isCardPosted()` polled while learning is on). The
+  Auto Run subtitle and the running line say which surface owns the card.
+
+Proven on the JVM (`testDebugUnitTest`, 173 tests, 0 failures):
+`BgTogglePolicyTest` covers Kaya's three cases — ① lease/handoff (a failing run
+still releases; a refused host still runs the body; no double release; the card
+is taken away when the switch was off), ② a denial never leaves the switch on
+(every `NotificationAccess` × on/off), ③ channel off and app notifications off
+are `BLOCKED`/`REFUSE` on every API level — and `NotificationGateTest` pins the
+API-33 boundary, the first-ask vs denied-twice distinction and the precedence of
+the app switch and channel over the permission.
+
+**Still owed on the phone** (nobody should claim these from the JVM): swiping the
+app away mid-run and watching the card and the run finish, the real dialog on a
+clean install, and the settings round trip that re-posts a suppressed card.
+
+---
+
 ## 6. Verified vs still owed
 
 **Verified here**
@@ -1352,6 +1422,12 @@ NONE/LIGHT still bursts.
   PASS reinforcement, batch limit, grammar↔schema sync, encoder round trip,
   rule-based determinism and the 512-topic store bound.
   `testDebugUnitTest`: **150 tests, 0 failures**.
+- **Notification / Auto Run host (§5c): 17 JVM tests** — `BgTogglePolicyTest`
+  (lease + handoff for the Auto Run card, a denial never persisting the switch
+  on, channel/app-switch off refused on every API level) and
+  `NotificationGateTest` (API-33 boundary, first ask vs denied twice, app switch
+  and channel outranking the permission). `testDebugUnitTest`: **173 tests, 0
+  failures**; `assembleDebug` builds the 4-ABI debug APK.
 - All five Kaya gates above, on host g++ (CI) and via the Lab screen path.
 - **Two-phone sync (§2d): 18 JVM tests** — round trip, every hard block (checksum,
   truncation, magic, header, container, payload, newer schema), older-checkpoint

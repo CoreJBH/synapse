@@ -109,7 +109,7 @@
     <string name="bench_device">실기기 측정 남음</string>
     <string name="bench_device_note">턴당 p95 ≤ 500 ms, 피크 RAM ≤ 256 MB, 10분 크래시·발열·배터리: 아직 측정 전입니다.</string>
     <string name="bench_log_saved">로그 저장됨: %1$s</string>
-    <string name="auto_run_subtitle">가르치기 → 회상 → 게이트 → 벤치 → 로그까지 한 번에.</string>
+    <string name="auto_run_subtitle">가르치기 → 회상 → 게이트 → 벤치 → 로그까지 한 번에, 포그라운드 카드 아래에서. 아래 백그라운드 학습을 켜면 앱을 닫아도 그 카드가 남아요.</string>
     <string name="auto_run_start">자동 실행 시작</string>
     <string name="auto_run_running">실행 중…</string>
     <string name="auto_run_copy">로그 복사</string>
@@ -126,6 +126,16 @@
     <string name="bg_starting">시작하는 중</string>
     <string name="bg_start_failed">백그라운드 학습을 시작하지 못했어요</string>
     <string name="bg_pause">일시정지</string>
+    <string name="bg_run_detail">실행 중 — 단계는 앱에서 확인</string>
+    <string name="bg_run_hosted">포그라운드 서비스 · 앱을 밀어도 실행이 이어져요</string>
+    <string name="bg_run_unhosted">포그라운드 카드 없음 · 앱을 밀면 실행이 멈춰요</string>
+    <string name="bg_notif_missing">알림이 아직 허용되지 않아 카드가 뜰 수 없어요</string>
+    <string name="bg_notif_blocked">Synapse 알림이 꺼져 있어 카드가 뜰 수 없어요</string>
+    <string name="bg_notif_no_card">학습은 켜졌는데 알림 카드가 없어요</string>
+    <string name="bg_notif_card">알림 카드 4101 · 표시 중</string>
+    <string name="bg_notif_allow">허용</string>
+    <string name="bg_notif_settings">설정</string>
+    <string name="bg_notif_denied">알림이 없으면 백그라운드 학습 카드를 띄울 수 없어 학습을 켜지 않았어요. 설정에서 알림을 허용해 주세요.</string>
     <string name="brain_res_title">LSM 리저버 · Stage 2 (원시 값)</string>
     <string name="brain_res_neurons">뉴런</string>
     <string name="brain_res_active">직전 스텝 발화</string>

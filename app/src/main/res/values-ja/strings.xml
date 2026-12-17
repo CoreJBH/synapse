@@ -109,7 +109,7 @@
     <string name="bench_device">実機測定は未実施</string>
     <string name="bench_device_note">ターンあたり p95 ≤ 500 ms、ピーク RAM ≤ 256 MB、10分クラッシュ・発熱・バッテリー: 未測定です。</string>
     <string name="bench_log_saved">ログ保存: %1$s</string>
-    <string name="auto_run_subtitle">学習 → 想起 → ゲート → ベンチ → ログを一度に。</string>
+    <string name="auto_run_subtitle">学習 → 想起 → ゲート → ベンチ → ログを一度に、フォアグラウンドカードの下で。下のバックグラウンド学習をオンにするとアプリを閉じてもカードが残ります。</string>
     <string name="auto_run_start">自動実行を開始</string>
     <string name="auto_run_running">実行中…</string>
     <string name="auto_run_copy">ログをコピー</string>
@@ -126,6 +126,16 @@
     <string name="bg_starting">開始中</string>
     <string name="bg_start_failed">バックグラウンド学習を開始できませんでした</string>
     <string name="bg_pause">一時停止</string>
+    <string name="bg_run_detail">実行中 — 手順はアプリで確認</string>
+    <string name="bg_run_hosted">フォアグラウンドサービス · アプリをスワイプしても実行は続きます</string>
+    <string name="bg_run_unhosted">フォアグラウンドカードなし · アプリをスワイプすると実行が止まります</string>
+    <string name="bg_notif_missing">通知がまだ許可されていないためカードを出せません</string>
+    <string name="bg_notif_blocked">Synapse の通知がオフのためカードを出せません</string>
+    <string name="bg_notif_no_card">学習はオンですが通知カードがありません</string>
+    <string name="bg_notif_card">通知カード 4101 · 表示中</string>
+    <string name="bg_notif_allow">許可</string>
+    <string name="bg_notif_settings">設定</string>
+    <string name="bg_notif_denied">通知がないとバックグラウンド学習のカードを出せないため、学習をオンにしませんでした。設定で通知を許可してください。</string>
     <string name="brain_res_title">LSM リザバー · Stage 2（生値）</string>
     <string name="brain_res_neurons">ニューロン</string>
     <string name="brain_res_active">直前ステップ発火</string>

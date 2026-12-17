@@ -28,13 +28,19 @@ object NotificationPalette {
     const val STATE_COOLDOWN = "Cooldown"
 
     /**
+     * The card the service lends to a one-touch Auto Run: work is happening right
+     * now, so it lights up like Learning, but the word says which work.
+     */
+    const val STATE_AUTO_RUN = "Auto Run"
+
+    /**
      * The card colour for the state word that goes in the title. Only an actual
      * learning cycle lights the card up; anything else (idle, cooling down from
      * the guard) stays dark, so the shade reads "working" or "resting" without
      * opening the app. A pause by the user has no colour at all: the card is gone.
      */
     fun colorFor(state: String): Int = when (state) {
-        STATE_LEARNING -> COLOR_ACTIVE
+        STATE_LEARNING, STATE_AUTO_RUN -> COLOR_ACTIVE
         else -> COLOR_IDLE
     }
 }

@@ -109,7 +109,7 @@
     <string name="bench_device">device measurement still owed</string>
     <string name="bench_device_note">p95 ≤ 500 ms per turn, peak RAM ≤ 256 MB, 10-minute crash/thermal/battery run: not yet measured.</string>
     <string name="bench_log_saved">Log saved: %1$s</string>
-    <string name="auto_run_subtitle">Teach → recall → gates → bench → log, in one tap.</string>
+    <string name="auto_run_subtitle">Teach → recall → gates → bench → log in one tap, under the foreground card. Background learning below keeps that card while the app is closed.</string>
     <string name="auto_run_start">Start Auto Run</string>
     <string name="auto_run_running">running…</string>
     <string name="auto_run_copy">Copy log</string>
@@ -126,6 +126,16 @@
     <string name="bg_starting">starting</string>
     <string name="bg_start_failed">Background learning could not start</string>
     <string name="bg_pause">Pause</string>
+    <string name="bg_run_detail">run in progress — open Synapse for the steps</string>
+    <string name="bg_run_hosted">foreground service · the run keeps going if the app is swiped away</string>
+    <string name="bg_run_unhosted">no foreground card · swiping the app away stops the run</string>
+    <string name="bg_notif_missing">notifications are not allowed yet — the card cannot appear</string>
+    <string name="bg_notif_blocked">notifications are off for Synapse — the card cannot appear</string>
+    <string name="bg_notif_no_card">learning is on, but no card is posted</string>
+    <string name="bg_notif_card">card 4101 · posted in the shade</string>
+    <string name="bg_notif_allow">Allow</string>
+    <string name="bg_notif_settings">Settings</string>
+    <string name="bg_notif_denied">Without notifications the shade card cannot show, so background learning stays off. You can allow them in settings.</string>
     <string name="brain_res_title">LSM reservoir · Stage 2 (raw values)</string>
     <string name="brain_res_neurons">neurons</string>
     <string name="brain_res_active">active last step</string>

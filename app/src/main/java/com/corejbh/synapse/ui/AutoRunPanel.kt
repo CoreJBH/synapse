@@ -1,10 +1,7 @@
 package com.corejbh.synapse.ui
 
-import android.Manifest
 import android.app.Activity
 import android.content.Context
-import android.content.pm.PackageManager
-import android.os.Build
 import android.widget.Toast
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -26,9 +23,11 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
@@ -36,30 +35,36 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.core.app.ActivityCompat
-import androidx.core.content.ContextCompat
 import androidx.core.content.ContextCompat.startForegroundService
+import com.corejbh.synapse.AutoRunHost
 import com.corejbh.synapse.R
 import com.corejbh.synapse.bg.BgLearningService
 import com.corejbh.synapse.bg.BgLearningSwitch
-import com.corejbh.synapse.core.AutoRunReport
+import com.corejbh.synapse.bg.NotificationStatus
 import com.corejbh.synapse.core.AutoRunStep
-
-/** UI state of the one-touch Auto Run, shared by Lab and Bench. */
-class AutoRunUi {
-    var running by mutableStateOf(false)
-    var steps by mutableStateOf<List<AutoRunStep>>(emptyList())
-    var log by mutableStateOf("")
-    var logPath by mutableStateOf("")
-    var copied by mutableStateOf(false)
-    var report by mutableStateOf<AutoRunReport?>(null)
-}
+import com.corejbh.synapse.core.BgTogglePolicy
+import com.corejbh.synapse.core.NotificationAccess
+import com.corejbh.synapse.core.ToggleAction
+import kotlinx.coroutines.delay
 
 @Composable
-fun AutoRunPanel(ui: AutoRunUi, onRun: () -> Unit, environment: String) {
+fun AutoRunPanel(
+    host: AutoRunHost,
+    onRun: () -> Unit,
+    environment: String,
+    onRequestNotifications: (onResult: (Boolean) -> Unit) -> Unit,
+) {
     val clipboard = LocalClipboardManager.current
     val context = LocalContext.current
-    val report = ui.report
+    val running by host.running.collectAsState()
+    val steps by host.steps.collectAsState()
+    val log by host.log.collectAsState()
+    val logPath by host.logPath.collectAsState()
+    val report by host.report.collectAsState()
+    val hosted by host.hosted.collectAsState()
+    var copied by remember { mutableStateOf(false) }
+    // A new run clears the log, so the Copy label must not stay on "Copied".
+    LaunchedEffect(log) { if (log.isEmpty()) copied = false }
 
     // The Lab card already carries the title; this row carries the state of the
     // phone the run will happen on, and the one button.
@@ -74,22 +79,34 @@ fun AutoRunPanel(ui: AutoRunUi, onRun: () -> Unit, environment: String) {
         Box(
             Modifier
                 .background(
-                    if (ui.running) SynapsePanel else SynapseCyanDim.copy(alpha = 0.45f),
+                    if (running) SynapsePanel else SynapseCyanDim.copy(alpha = 0.45f),
                     RoundedCornerShape(10.dp),
                 )
-                .clickable(enabled = !ui.running) { onRun() }
+                .clickable(enabled = !running) { onRun() }
                 .padding(horizontal = 14.dp, vertical = 11.dp),
         ) {
             Text(
-                if (ui.running) stringResource(R.string.auto_run_running) else stringResource(R.string.auto_run_start),
-                color = if (ui.running) SynapseMuted else SynapseText,
+                if (running) stringResource(R.string.auto_run_running) else stringResource(R.string.auto_run_start),
+                color = if (running) SynapseMuted else SynapseText,
                 fontSize = 11.sp,
                 fontFamily = FontFamily.Monospace,
             )
         }
     }
 
-    if (ui.steps.isEmpty() && !ui.running) {
+    // The run is hosted by the foreground service, so the card in the shade is
+    // the promise that a swipe of the task cannot end it. Say which of the two
+    // states the phone is in instead of leaving it to be guessed.
+    if (running) {
+        Text(
+            stringResource(if (hosted) R.string.bg_run_hosted else R.string.bg_run_unhosted),
+            color = if (hosted) SynapseMuted else SynapseWarn,
+            fontSize = 9.sp,
+            modifier = Modifier.padding(top = 4.dp),
+        )
+    }
+
+    if (steps.isEmpty() && !running) {
         Text(
             stringResource(R.string.auto_run_idle),
             color = SynapseMuted,
@@ -99,7 +116,7 @@ fun AutoRunPanel(ui: AutoRunUi, onRun: () -> Unit, environment: String) {
         )
     }
 
-    ui.steps.forEach { step ->
+    steps.forEach { step ->
         val ok = step.state != AutoRunStep.State.FAILED
         Row(Modifier.fillMaxWidth().padding(vertical = 2.dp), verticalAlignment = Alignment.CenterVertically) {
             GlyphIcon(
@@ -132,7 +149,7 @@ fun AutoRunPanel(ui: AutoRunUi, onRun: () -> Unit, environment: String) {
         }
     }
 
-    if (ui.log.isNotEmpty()) {
+    if (log.isNotEmpty()) {
         Row(Modifier.fillMaxWidth().padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
             Text(
                 if (report?.pass == true) "RESULT: PASS" else "RESULT: FAIL",
@@ -145,21 +162,21 @@ fun AutoRunPanel(ui: AutoRunUi, onRun: () -> Unit, environment: String) {
                 Modifier
                     .background(SynapsePanel, RoundedCornerShape(8.dp))
                     .clickable {
-                        clipboard.setText(AnnotatedString(ui.log))
-                        ui.copied = true
+                        clipboard.setText(AnnotatedString(log))
+                        copied = true
                     }
                     .padding(horizontal = 10.dp, vertical = 7.dp),
             ) {
                 Text(
-                    if (ui.copied) stringResource(R.string.auto_run_copied) else stringResource(R.string.auto_run_copy),
+                    if (copied) stringResource(R.string.auto_run_copied) else stringResource(R.string.auto_run_copy),
                     color = SynapseCyan,
                     fontSize = 10.sp,
                     fontFamily = FontFamily.Monospace,
                 )
             }
         }
-        if (ui.logPath.isNotEmpty()) {
-            Text(ui.logPath, color = SynapseMuted, fontSize = 9.sp, fontFamily = FontFamily.Monospace)
+        if (logPath.isNotEmpty()) {
+            Text(logPath, color = SynapseMuted, fontSize = 9.sp, fontFamily = FontFamily.Monospace)
         }
         Column(
             Modifier
@@ -170,7 +187,7 @@ fun AutoRunPanel(ui: AutoRunUi, onRun: () -> Unit, environment: String) {
                 .horizontalScroll(rememberScrollState()),
         ) {
             Text(
-                ui.log,
+                log,
                 color = SynapseText,
                 fontSize = 9.sp,
                 fontFamily = FontFamily.Monospace,
@@ -179,63 +196,164 @@ fun AutoRunPanel(ui: AutoRunUi, onRun: () -> Unit, environment: String) {
     }
 
     Spacer(Modifier.height(10.dp))
-    BackgroundLearningRow(context = context)
+    BackgroundLearningRow(context = context, onRequestNotifications = onRequestNotifications)
 }
 
 @Composable
-private fun BackgroundLearningRow(context: Context) {
+private fun BackgroundLearningRow(
+    context: Context,
+    onRequestNotifications: (onResult: (Boolean) -> Unit) -> Unit,
+) {
     // One switch, shared with the service: the card's Pause button writes it too,
     // and Lab re-reads it whenever the card comes up.
     val on by BgLearningSwitch.enabled.collectAsState()
-    LaunchedEffect(context) { BgLearningSwitch.refresh(context) }
-    Row(Modifier.fillMaxWidth().padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-        Column(Modifier.weight(1f)) {
-            Text(
-                stringResource(R.string.bg_title),
-                color = SynapseCyan,
-                fontSize = 13.sp,
-                fontFamily = FontFamily.Monospace,
-            )
-            Text(
-                stringResource(
-                    R.string.bg_status,
-                    if (on) stringResource(R.string.bg_toggle_on) else stringResource(R.string.bg_toggle_off),
-                    "NORMAL 100/1000 ms · BURST 400/100 ms (charging / screen off) · " +
-                        "THROTTLE 20/800 ms · PAUSE ≤ 41 °C",
-                ),
-                color = SynapseMuted,
-                fontSize = 9.sp,
+    val access by NotificationStatus.access.collectAsState()
+    var posted by remember { mutableStateOf(false) }
+    LaunchedEffect(context) {
+        BgLearningSwitch.refresh(context)
+        NotificationStatus.refresh(context, context as? Activity)
+    }
+    // The card is a system object, not an app flag: read whether it is really
+    // posted, so "learning is on but there is no card" is shown as the fact it is.
+    LaunchedEffect(on) {
+        posted = NotificationStatus.isCardPosted(context)
+        while (on) {
+            delay(1000)
+            posted = NotificationStatus.isCardPosted(context)
+        }
+    }
+
+    Column(Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text(
+                    stringResource(R.string.bg_title),
+                    color = SynapseCyan,
+                    fontSize = 13.sp,
+                    fontFamily = FontFamily.Monospace,
+                )
+                Text(
+                    stringResource(
+                        R.string.bg_status,
+                        if (on) stringResource(R.string.bg_toggle_on) else stringResource(R.string.bg_toggle_off),
+                        "NORMAL 100/1000 ms · BURST 400/100 ms (charging / screen off) · " +
+                            "THROTTLE 20/800 ms · PAUSE ≤ 41 °C",
+                    ),
+                    color = SynapseMuted,
+                    fontSize = 9.sp,
+                )
+            }
+            Switch(
+                checked = on,
+                onCheckedChange = { next -> setBackgroundLearning(context, next, onRequestNotifications) },
             )
         }
-        Switch(
-            checked = on,
-            onCheckedChange = { next -> setBackgroundLearning(context, next) },
+        when (access) {
+            // Only the settings screen can put these back, so point there.
+            NotificationAccess.BLOCKED -> NotificationLine(
+                text = R.string.bg_notif_blocked,
+                color = SynapseBad,
+                action = R.string.bg_notif_settings,
+            ) { NotificationStatus.openSettings(context) }
+
+            NotificationAccess.ASK -> NotificationLine(
+                text = R.string.bg_notif_missing,
+                color = SynapseWarn,
+                action = R.string.bg_notif_allow,
+            ) { onRequestNotifications { } }
+
+            // Allowed: say whether the card is really in the shade while it should be.
+            NotificationAccess.GRANTED -> when {
+                on && !posted -> NotificationLine(R.string.bg_notif_no_card, SynapseWarn, null, null)
+                on -> Text(
+                    stringResource(R.string.bg_notif_card),
+                    color = SynapseMuted,
+                    fontSize = 9.sp,
+                    modifier = Modifier.padding(top = 6.dp),
+                )
+                else -> Unit
+            }
+        }
+    }
+}
+
+@Composable
+private fun NotificationLine(
+    text: Int,
+    color: Color,
+    action: Int?,
+    onAction: (() -> Unit)?,
+) {
+    Row(
+        Modifier.fillMaxWidth().padding(top = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            stringResource(text),
+            color = color,
+            fontSize = 9.sp,
+            modifier = Modifier.weight(1f),
         )
+        if (action != null && onAction != null) {
+            Box(
+                Modifier
+                    .background(SynapseCyanDim.copy(alpha = 0.45f), RoundedCornerShape(8.dp))
+                    .clickable(onClick = onAction)
+                    .padding(horizontal = 8.dp, vertical = 5.dp),
+            ) {
+                Text(
+                    stringResource(action),
+                    color = SynapseText,
+                    fontSize = 9.sp,
+                    fontFamily = FontFamily.Monospace,
+                )
+            }
+        }
     }
 }
 
 /**
- * Flip the one background-learning switch and start / stop the service with it.
+ * Flip the one background-learning switch, and never lie about it.
  *
- * Off is a real stop: the service removes its card, checkpoints and shuts down,
- * and the switch is persisted so neither a guard auto-resume nor a sticky
- * restart brings it back. On starts the foreground service again.
+ * [BgTogglePolicy] decides the plan, and only [ToggleAction.START] — a real grant
+ * — persists the switch on. A tap while the permission is still askable waits for
+ * the dialog's answer before any service is started, because a foreground service
+ * posted before the grant keeps a suppressed card for the whole session; a tap
+ * that cannot produce a card at all is refused outright and points at settings.
  */
-fun setBackgroundLearning(context: Context, on: Boolean) {
-    if (on && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-        val granted = ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) ==
-            PackageManager.PERMISSION_GRANTED
-        if (!granted) {
-            (context as? Activity)?.let {
-                ActivityCompat.requestPermissions(it, arrayOf(Manifest.permission.POST_NOTIFICATIONS), 41)
+fun setBackgroundLearning(
+    context: Context,
+    on: Boolean,
+    askNotifications: (onResult: (Boolean) -> Unit) -> Unit = { it(false) },
+) {
+    val access = NotificationStatus.read(context, context as? Activity)
+    when (BgTogglePolicy.decide(turnOn = on, access = access)) {
+        ToggleAction.STOP -> {
+            BgLearningSwitch.setEnabled(context, false)
+            runCatching { context.startService(BgLearningService.intent(context, BgLearningService.ACTION_STOP)) }
+        }
+
+        ToggleAction.START -> startLearning(context)
+
+        ToggleAction.ASK_THEN_START -> askNotifications { granted ->
+            NotificationStatus.refresh(context, context as? Activity)
+            if (granted) {
+                startLearning(context)
+            } else {
+                // Denied just now: the switch stays off and the row already says why.
+                Toast.makeText(context, R.string.bg_notif_denied, Toast.LENGTH_LONG).show()
             }
         }
+
+        ToggleAction.REFUSE -> {
+            Toast.makeText(context, R.string.bg_notif_denied, Toast.LENGTH_LONG).show()
+            NotificationStatus.openSettings(context)
+        }
     }
-    if (!on) {
-        BgLearningSwitch.setEnabled(context, false)
-        runCatching { context.startService(BgLearningService.intent(context, BgLearningService.ACTION_STOP)) }
-        return
-    }
+}
+
+/** Start the service and persist the switch as on. */
+private fun startLearning(context: Context) {
     BgLearningSwitch.setEnabled(context, true)
     val started = runCatching {
         startForegroundService(context, BgLearningService.intent(context, BgLearningService.ACTION_START))

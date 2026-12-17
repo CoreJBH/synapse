@@ -22,6 +22,8 @@ import com.corejbh.synapse.core.BgCommand
 import com.corejbh.synapse.core.BgCycle
 import com.corejbh.synapse.core.BgDuty
 import com.corejbh.synapse.core.BgLearningController
+import com.corejbh.synapse.core.BgRunHandoff
+import com.corejbh.synapse.core.RunHandoff
 import com.corejbh.synapse.core.BgSession
 import com.corejbh.synapse.core.BgSessionGate
 import com.corejbh.synapse.core.BgStep
@@ -76,6 +78,15 @@ import java.io.File
  * token is still the newest one. The service type is `specialUse`, not
  * `dataSync` (which Android 15+ hard-caps at 6 h per 24 h).
  *
+ * **The Auto Run host.** The one-touch run used to live only in the activity's
+ * coroutine, so it had no card and a swipe of the task killed it. `ACTION_RUN`
+ * lends this service's foreground slot and card to a run: the engine belongs to
+ * the run, so the learning loop is stopped (it must never step between the run's
+ * `withCore` calls and pollute its bench or recall numbers), and the card says
+ * "Auto Run" with no Pause action (pausing learning is not a way to pause a run).
+ * `ACTION_RUN_END` hands the card back to background learning if the user's
+ * switch is still on, and takes it away otherwise — see [BgRunHandoff].
+ *
  * Each cycle and each transition is appended to `filesDir/bg_learn.log` with app
  * version, seed, thermal status, battery temperature, pause reason and the
  * teach/recall result.
@@ -94,6 +105,13 @@ class BgLearningService : Service() {
     private var job: Job? = null
     /** True between `startForeground()` and the card being removed. */
     private var foreground = false
+
+    /**
+     * True while the card is lent to an Auto Run (`ACTION_RUN` .. `ACTION_RUN_END`).
+     * The learning loop stays stopped for the whole time, because the run owns the
+     * engine and its own numbers have to stay clean.
+     */
+    private var runHost = false
 
     /**
      * Set before the card is taken away, so the loop on its own thread cannot
@@ -127,11 +145,61 @@ class BgLearningService : Service() {
 
     override fun onBind(intent: Intent?): IBinder? = null
 
+    /**
+     * Lend the foreground slot to an Auto Run. The loop stays stopped: the run's
+     * own `withCore` calls are the only engine moves while the card says "Auto Run",
+     * or its bench and recall numbers would be measured against a loop stepping in
+     * between them.
+     */
+    private fun hostRun(): Int {
+        runHost = true
+        stopping = false
+        stopLoop()
+        startInForeground(
+            state = NotificationPalette.STATE_AUTO_RUN,
+            detail = getString(R.string.bg_run_detail),
+            pause = false,
+        )
+        return START_STICKY
+    }
+
+    /**
+     * The run is over. Hand the card back to background learning only when the
+     * user's own switch is on; a run started with the switch off must not leave a
+     * card — or a service — behind. [BgRunHandoff] is the rule, pinned by test.
+     */
+    private fun endRun(session: BgSession): Int {
+        runHost = false
+        val handoff = BgRunHandoff.afterRun(BgLearningSwitch.isEnabled(this))
+        if (handoff == RunHandoff.RESUME_LEARNING) {
+            // The user may have switched learning on while the run was hosting
+            // (or this instance was created by the run itself): the persisted
+            // switch is the truth now, so hand the controller the same value.
+            if (!controller.userEnabled) controller.apply(BgCommand.START)
+            stopping = false
+            publish(NotificationPalette.STATE_IDLE, getString(R.string.bg_starting))
+            startLoop()
+            return START_STICKY
+        }
+        stopping = true
+        stopLoop()
+        hideCard()
+        foreground = false
+        if (gate.claimStop(session)) stopSelf(session.startId)
+        return START_NOT_STICKY
+    }
+
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         // Every command opens a new session token. A slow OFF checkpoint from
         // an earlier session then cannot stop (or un-card) an ON that came after it.
         val opened = gate.begin(startId)
         session = opened
+        // The Auto Run host is not a learning command: it never touches the user's
+        // switch, so it is handled before [BgLearningController] is consulted.
+        when (intent?.action) {
+            ACTION_RUN -> return hostRun()
+            ACTION_RUN_END -> return endRun(opened)
+        }
         val command = when (intent?.action) {
             ACTION_START -> BgCommand.START
             ACTION_PAUSE -> BgCommand.PAUSE
@@ -396,7 +464,7 @@ class BgLearningService : Service() {
         nm.createNotificationChannel(ch)
     }
 
-    private fun buildNotification(state: String, detail: String): Notification {
+    private fun buildNotification(state: String, detail: String, pause: Boolean = true): Notification {
         val color = NotificationPalette.colorFor(state)
         val open = PendingIntent.getActivity(
             this, 0, Intent(this, MainActivity::class.java),
@@ -405,6 +473,8 @@ class BgLearningService : Service() {
         // One action, always Pause: pausing takes the card away, so a Resume
         // button could never be seen on it. Turning learning back on lives in
         // the Lab toggle (and in the app), which is what the brief asked for.
+        // The Auto Run host carries no action at all: its card is a promise that
+        // the run is alive, not a learning switch.
         val pauseIntent = PendingIntent.getService(
             this, 1, Intent(this, BgLearningService::class.java).setAction(ACTION_PAUSE),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
@@ -426,17 +496,24 @@ class BgLearningService : Service() {
             .setPriority(NotificationCompat.PRIORITY_LOW)
             .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
             .setContentIntent(open)
-            .addAction(0, getString(R.string.bg_pause), pauseIntent)
+            .apply { if (pause) addAction(0, getString(R.string.bg_pause), pauseIntent) }
             .build()
     }
 
     private fun publish(state: String, detail: String) {
+        // A learning cycle that was already in flight when the Auto Run took the
+        // card over must not paint "Learning" over the run's own card.
+        if (runHost) return
         val nm = getSystemService(NotificationManager::class.java)
         nm.notify(NOTIFICATION_ID, buildNotification(state, detail))
     }
 
-    private fun startInForeground() {
-        val n = buildNotification(NotificationPalette.STATE_IDLE, getString(R.string.bg_starting))
+    private fun startInForeground(
+        state: String = NotificationPalette.STATE_IDLE,
+        detail: String = getString(R.string.bg_starting),
+        pause: Boolean = true,
+    ) {
+        val n = buildNotification(state, detail, pause)
         // specialUse exists from API 34 (Android 14); below that the manifest
         // type is not enforced and the two-argument call uses the defaults.
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
@@ -515,6 +592,12 @@ class BgLearningService : Service() {
         const val ACTION_START = "com.corejbh.synapse.bg.START"
         const val ACTION_PAUSE = "com.corejbh.synapse.bg.PAUSE"
         const val ACTION_STOP = "com.corejbh.synapse.bg.STOP"
+
+        /** An Auto Run asks for the foreground slot and the card (see [hostRun]). */
+        const val ACTION_RUN = "com.corejbh.synapse.bg.RUN"
+
+        /** The Auto Run is over: hand the card back, or remove it (see [endRun]). */
+        const val ACTION_RUN_END = "com.corejbh.synapse.bg.RUN_END"
 
         /** The small corpus the background loop rehearses, one fact per cycle. */
         val FACTS = listOf(
