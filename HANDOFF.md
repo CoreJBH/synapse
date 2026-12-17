@@ -1385,7 +1385,9 @@ Strings: `auto_run_stop`, `auto_run_stopped`, `bg_exit`, `bg_exit_note`, `bg_cyc
 
 `./tools/run_cpp_tests.sh` (full gate), `./tools/fast_check.sh`,
 `./gradlew testDebugUnitTest assembleDebug --offline`: all pass; the debug APK is
-**15.3 MB** (15,254,865 B), `versionCode 15`, `versionName 0.6.2-teacher`.
+**15.8 MB** (15,811,521 B in this tree — debug multidex sharding makes an
+incremental build vary by a few hundred KB between runs; the CI artifact is the
+same `assembleDebug` task), `versionCode 15`, `versionName 0.6.2-teacher`.
 
 ---
 

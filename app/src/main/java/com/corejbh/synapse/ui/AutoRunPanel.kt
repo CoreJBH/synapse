@@ -370,7 +370,19 @@ private fun BackgroundLearningRow(
         // visible instead of hidden.
         if (on || progress.cycles > 0) {
             Text(
-                stringResource(R.string.bg_cycles, progress.cycles, agoLabel(now - progress.lastCycleAtMs), progress.duty()),
+                // Two wordings on purpose: "last — ago" is not a sentence, and a
+                // loop that has not finished a cycle yet is a different fact from
+                // one that finished its last one a while back.
+                if (progress.lastCycleAtMs > 0L) {
+                    stringResource(
+                        R.string.bg_cycles,
+                        progress.cycles,
+                        agoLabel(now - progress.lastCycleAtMs),
+                        progress.duty(),
+                    )
+                } else {
+                    stringResource(R.string.bg_cycles_none, progress.cycles, progress.duty())
+                },
                 color = if (progress.learning) SynapseCyan else SynapseMuted,
                 fontSize = 9.sp,
                 fontFamily = FontFamily.Monospace,
