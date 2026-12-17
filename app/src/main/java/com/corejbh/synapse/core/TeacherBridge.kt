@@ -600,15 +600,32 @@ data class TeacherRollbackResult(
     val entries: Int,
     val engineRestored: Boolean,
     val found: Boolean,
-)
+    /** Empty when the undo happened; otherwise the reason it was refused. */
+    val refused: String = "",
+) {
+    /** True only when something was actually undone. */
+    val ok: Boolean get() = found && refused.isEmpty()
+
+    companion object {
+        /**
+         * A teach happened after this batch (a chat turn, a background cycle or a
+         * later batch), so restoring the engine checkpoint would delete it. The
+         * store is left untouched as well: a half-undone batch would be exactly
+         * the store/engine mismatch this refusal exists to prevent.
+         */
+        const val REFUSED_NEWER_TEACH = "newer-teach"
+    }
+}
 
 /**
  * The bridge itself.
  *
- * Call order is the contract: [observe] captures the `before` snapshot **first**
- * and only then registers the user fact / synapse memory and queues the case.
- * [drain] calls the teacher, parses, gates and applies — in that order, never
- * more than [limit] cases at a time, and never at all while the teacher is off.
+ * Call order is the contract: a turn that teaches first calls [captureBefore]
+ * (freeze the prediction), then teaches, then calls [observe] with that frozen
+ * record; a turn that only observes calls [observe] and gets the record captured
+ * there. [drain] calls the teacher, parses, gates and applies — in that order,
+ * never more than [limit] cases at a time, and never at all while the teacher is
+ * off.
  */
 class TeacherBridge(
     private val store: TeacherMemoryStore,
@@ -623,11 +640,26 @@ class TeacherBridge(
         val batchId: Long,
         val engineState: ByteArray?,
         val entries: List<TeacherJournalEntry>,
+        /** Engine generation before this batch taught anything. */
+        val generationBefore: Long,
+        /** Engine generation once this batch had taught; a restore is safe only at this value. */
+        val generationAfter: Long,
     )
 
     private val batches = ArrayDeque<BatchRecord>()
     private var nextCaseId = 1L
     private var lastBatchId = 0L
+
+    /**
+     * How many times the engine was changed by a `teach` since the process
+     * started, counting every path: a drain's CORRECT, a chat turn's own teach and
+     * a background rehearsal (both announced by [markEngineMutation]).
+     *
+     * A whole-engine checkpoint may only be restored at the generation it was
+     * taken at; anything newer means the checkpoint would delete a fact the user
+     * has since taught (Kaya's fifth finding).
+     */
+    private var engineGeneration = 0L
 
     var teacherEnabled: Boolean
         get() = store.enabled
@@ -635,6 +667,20 @@ class TeacherBridge(
             store.setEnabled(value)
             store.save()
         }
+
+    /**
+     * Pin Synapse's answer **before** the caller teaches anything.
+     *
+     * This is the half Kaya's first finding was about: `observe()` recalls the
+     * prompt to snapshot the prediction, so calling it after `core.teach()`
+     * recorded the memory the same turn had just formed. A turn that teaches now
+     * calls this first and hands the record back to [observe] through `before`.
+     */
+    @Synchronized
+    fun captureBefore(prompt: String, topic: String? = null): BeforeSnapshot {
+        val key = TeacherKeys.of(topic ?: prompt)
+        return core.captureSnapshot(prompt, key).copy(topic = key, capturedAtMs = clock())
+    }
 
     /**
      * Record Synapse's prediction, then decide whether the teacher is worth
@@ -645,6 +691,8 @@ class TeacherBridge(
      * @param reason [OfferReason.AUTO] queues only a novel/uncertain case;
      *   the two batch reasons queue the case either way.
      * @param reference what the case is about, for the rule-based teacher.
+     * @param before a snapshot already pinned by [captureBefore] when the caller
+     *   had to teach first; null captures it now.
      * @return the queued case, or null when it was not worth queueing.
      */
     @Synchronized
@@ -654,6 +702,7 @@ class TeacherBridge(
         reason: OfferReason = OfferReason.AUTO,
         topic: String? = null,
         reference: String = "",
+        before: BeforeSnapshot? = null,
     ): TeacherCase? {
         val key = TeacherKeys.of(topic ?: prompt)
         val now = clock()
@@ -661,20 +710,21 @@ class TeacherBridge(
         // ① BEFORE: captured before the teacher exists in this flow, and never
         // recaptured at drain time. This record is what makes the teacher's
         // contribution measurable afterwards.
-        val captured = core.captureSnapshot(prompt, key)
-        val before = captured.copy(topic = key, capturedAtMs = now)
+        val captured = before ?: core.captureSnapshot(prompt, key)
+        val pinned = if (captured.topic == key) captured else captured.copy(topic = key)
+        val beforeRecord = pinned.copy(capturedAtMs = if (pinned.capturedAtMs > 0) pinned.capturedAtMs else now)
 
         store.counters.offered++
 
         // ② the authority record: the user's own words, or what Synapse recalled.
         if (userStated) {
             store.putUserExplicit(key, prompt, now)
-        } else if (before.serial > 0 && !before.uncertain) {
-            store.putSynapseMemory(key, before.prediction, now, before.scorePpm, before.serial)
+        } else if (beforeRecord.serial > 0 && !beforeRecord.uncertain) {
+            store.putSynapseMemory(key, beforeRecord.prediction, now, beforeRecord.scorePpm, beforeRecord.serial)
         }
 
         val worthAsking = when (reason) {
-            OfferReason.AUTO -> before.novel || before.uncertain
+            OfferReason.AUTO -> beforeRecord.novel || beforeRecord.uncertain
             OfferReason.POST_TURN, OfferReason.IDLE_CHARGING -> true
         }
         if (!worthAsking || !teacherEnabled) {
@@ -686,7 +736,7 @@ class TeacherBridge(
         val case = TeacherCase(
             id = nextCaseId++,
             reason = reason,
-            before = before,
+            before = beforeRecord,
             reference = reference,
             createdAtMs = now,
         )
@@ -702,6 +752,26 @@ class TeacherBridge(
         store.putUserExplicit(TeacherKeys.of(topic), text, clock())
         store.save()
     }
+
+    /**
+     * Announce that the engine learned something outside a drain — a chat turn's
+     * `teach`, a background rehearsal, an Auto Run that kept its state.
+     *
+     * Every such call moves the generation forward, which is what makes an older
+     * batch refuse to restore its checkpoint over the newer fact.
+     */
+    @Synchronized
+    fun markEngineMutation() {
+        engineGeneration++
+    }
+
+    /** Engine generation: the number of `teach` events this bridge knows about. */
+    @Synchronized
+    fun generation(): Long = engineGeneration
+
+    /** Cases waiting for the teacher, without building a whole [TeacherStatus]. */
+    @Synchronized
+    fun pendingCount(): Int = queue.size()
 
     /** What the bridge believes about a topic, whatever the teacher switch says. */
     @Synchronized
@@ -903,6 +973,13 @@ class TeacherBridge(
 
         if (mutated) core.flush()
 
+        // Every applied CORRECT called `applyCorrection` (= a teach), so the
+        // engine moved by exactly one generation this batch. A batch that taught
+        // nothing leaves the generation where it was.
+        val generationBefore = engineGeneration
+        if (applied > 0) engineGeneration++
+        val generationAfter = engineGeneration
+
         store.counters.applied += applied
         store.counters.quarantined += quarantined
         store.counters.blockedUser += blocked
@@ -911,7 +988,7 @@ class TeacherBridge(
         store.counters.parseFailures += parseFailures
         store.save()
 
-        batches.addLast(BatchRecord(batchId, engineState, entries))
+        batches.addLast(BatchRecord(batchId, engineState, entries, generationBefore, generationAfter))
         while (batches.size > BATCH_MEMORY) batches.removeFirst()
 
         return TeacherBatchResult(
@@ -929,16 +1006,37 @@ class TeacherBridge(
 
     /**
      * Undo one batch: the store goes back to the journal's `before` items and,
-     * when the engine checkpoint was captured, the engine state goes back too.
+     * when the engine checkpoint was captured **at this generation**, the engine
+     * state goes back too.
      *
      * Works with the teacher switched off — this is the escape hatch, not a
-     * teacher feature. A topic that changed *after* the batch is left alone:
-     * a rollback undoes its own batch, never newer facts.
+     * teacher feature. Two things it refuses, both to keep the store and the
+     * engine in step:
+     *
+     *  - a topic that changed *after* the batch (its journal entry is skipped),
+     *    so a rollback never undoes newer facts;
+     *  - the whole batch, when a `teach` happened after it (a chat turn, a
+     *    background cycle, or a later batch). Restoring that checkpoint would
+     *    delete the newer fact from the engine while [TeacherMemoryStore] kept it
+     *    — the mismatch Kaya's fifth finding described. Nothing is undone then,
+     *    and the result says so ([TeacherRollbackResult.REFUSED_NEWER_TEACH]);
+     *    undoing the newer batch first makes this one undoable again.
      */
     @Synchronized
     fun rollback(batchId: Long): TeacherRollbackResult {
         val batch = batches.firstOrNull { it.batchId == batchId }
             ?: return TeacherRollbackResult(batchId, 0, false, found = false)
+        if (engineGeneration != batch.generationAfter) {
+            // Deliberately kept in `batches`: once the batches taught after this
+            // one are undone, this record becomes the newest again.
+            return TeacherRollbackResult(
+                batchId = batchId,
+                entries = 0,
+                engineRestored = false,
+                found = true,
+                refused = TeacherRollbackResult.REFUSED_NEWER_TEACH,
+            )
+        }
         batches.remove(batch)
         var restoredEntries = 0
         for (entry in batch.entries.asReversed()) {
@@ -957,15 +1055,28 @@ class TeacherBridge(
             restoredEntries++
         }
         val engineRestored = batch.engineState?.let { core.restoreEngineState(it) } ?: false
-        if (engineRestored) core.flush()
+        if (engineRestored) {
+            core.flush()
+            // The engine is back at the state this batch started from, so that is
+            // the generation again — which is what lets the previous batch be
+            // undone next.
+            engineGeneration = batch.generationBefore
+        }
+        // When the checkpoint could not be applied, the engine still holds this
+        // batch's teaching, so the generation stays where it is and says so.
         store.counters.rolledBack++
         store.save()
         return TeacherRollbackResult(batchId, restoredEntries, engineRestored, found = true)
     }
 
+    /**
+     * Undo the newest batch that can still be undone at the current engine
+     * generation — never an older one whose checkpoint would erase a newer teach.
+     */
     @Synchronized
     fun rollbackLast(): TeacherRollbackResult {
-        val last = batches.lastOrNull() ?: return TeacherRollbackResult(0, 0, false, found = false)
+        val last = batches.lastOrNull { it.generationAfter == engineGeneration }
+            ?: return TeacherRollbackResult(0, 0, false, found = false)
         return rollback(last.batchId)
     }
 

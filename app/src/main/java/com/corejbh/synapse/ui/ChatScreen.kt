@@ -43,6 +43,7 @@ import com.corejbh.synapse.core.ChatStore
 import com.corejbh.synapse.core.CoreWorker
 import com.corejbh.synapse.core.SynapseCore
 import com.corejbh.synapse.core.TeacherBridge
+import com.corejbh.synapse.core.TeacherTurnFlow
 import kotlinx.coroutines.launch
 
 @Composable
@@ -82,6 +83,10 @@ fun ChatScreen(
             else -> {
                 val serial = core.teach(text)
                 core.save()
+                // `matched`/`score` are from the recall `TeacherTurnFlow` pinned
+                // immediately before this teach — what the engine matched for this
+                // cue *before* learning it. (Read after `teach`, they used to be
+                // whatever some earlier recall had left behind.)
                 val matched = core.lastSerial()
                 val score = core.lastRecallScorePpm()
                 val builder = StringBuilder()
@@ -142,17 +147,19 @@ fun ChatScreen(
             // One worker for the whole turn: the native engine is stepped and
             // taught here, never on the UI thread and never beside the
             // background learner.
+            //
+            // Stage B (fix pass): the teacher bridge is driven by
+            // [TeacherTurnFlow], which pins the `before` snapshot *before* this
+            // turn teaches and only then queues the case. Taking the snapshot
+            // after `core.teach` recorded the answer the turn itself had just
+            // taught, which made every `before` a copy of the fact (Kaya's
+            // finding ①). The same call classifies the turn, so a question no
+            // longer becomes a `USER_EXPLICIT` fact and a plain statement still
+            // gives the teacher a reference to judge (finding ②).
             val reply: ChatMessage = worker.withCore { core ->
-                val message = replyFor(core, text, now)
-                // Stage B: the turn is now a fact (USER_EXPLICIT) and, if it was
-                // novel or uncertain, a teacher case. The `before` snapshot is
-                // taken inside observe, before any teacher exists in this flow.
-                try {
-                    if (modeSnn) teacher?.observe(text)
-                } catch (t: Throwable) {
-                    // The teacher bridge must never break a chat turn.
+                TeacherTurnFlow.chatTurn(teacher.takeIf { modeSnn }, text) {
+                    replyFor(core, text, now)
                 }
-                message
             }
             chat.append(conversationId, reply)
             messages = chat.conversation(conversationId)?.messages ?: messages

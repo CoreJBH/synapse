@@ -222,4 +222,5 @@
     <string name="teacher_note_off">teacher is off — the queue is held</string>
     <string name="teacher_note_none">nothing queued</string>
     <string name="teacher_note_rollback">rolled back %1$d · engine restored %2$s</string>
+    <string name="teacher_note_refused">nothing rolled back — a newer fact was taught after this batch, so its checkpoint would delete it</string>
 </resources>

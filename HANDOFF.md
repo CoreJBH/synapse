@@ -1,4 +1,4 @@
-# HANDOFF — Synapse MVP + Stage 1 + Stage 2 + Stage A + Stage B + two-phone sync (C++17 SNN · LifeHD 2-tier HDC · LSM reservoir · NEON int8 dot · burst learning · fast-check · on-device teacher bridge · Chat + Lab (2 destinations, 4 cards) · Auto Run · Background learning · SYNSYNC1 · approved splash)
+# HANDOFF — Synapse MVP + Stage 1 + Stage 2 + Stage A + Stage B (+ fix pass) + two-phone sync (C++17 SNN · LifeHD 2-tier HDC · LSM reservoir · NEON int8 dot · burst learning · fast-check · on-device teacher bridge · Chat + Lab (2 destinations, 4 cards) · Auto Run · Background learning · SYNSYNC1 · approved splash)
 
 For Kaya and Iris. Everything below is in `CoreJBH/synapse@main`.
 No release was published and `CoreJBH.github.io` was not touched.
@@ -688,11 +688,14 @@ value the grammar could not. The parser is deliberately narrower than JSON:
 | wrong type | `schema:<field>-not-a-string` / `-not-a-number` |
 | bad literal | `schema:verdict-not-allowed:<v>`, `schema:origin-not-allowed:<v>` |
 | outside the range | `schema:reward-out-of-range`, `schema:confidence-out-of-range` |
+| more than 6 fraction digits | `schema:reward-precision`, `schema:confidence-precision` |
 
 Every failure returns `TeacherParse.Rejected` — never a partially trusted
 verdict — and the bridge quarantines the raw text with that reason. Decimals are
 converted by digit arithmetic, not `Double`: `0.649` is exactly 649,000 ppm and
 `0.650` is exactly 650,000 ppm, so the gate is decided identically on every phone.
+Six fraction digits is exactly ppm, and a seventh is **refused, never rounded**
+(§2h finding ④): `0.6499999` is below the gate and used to round up to `0.650`.
 
 ### 2. `before` is pinned before the teacher exists
 
@@ -704,6 +707,12 @@ score and the `SYNAPSE_MEMORY` item in the journal's `before` field. The snapsho
 carries `prediction`, `serial`, `scorePpm`, tier, `novel`, `uncertain` and a
 timestamp.
 
+A caller that has to **teach** in the same turn cannot use `observe()` alone —
+`observe()` recalls the prompt, and by then the recall already contains the fact
+the turn just taught. Such a caller uses `captureBefore(prompt, topic)` first and
+passes the record back through `observe(..., before = snapshot)`. Both app paths
+do this through `TeacherTurnFlow` (§2h finding ①).
+
 ### 3. Only novel / uncertain cases, or a batch
 
 `OfferReason.AUTO` queues only `novel || uncertain`; a confident prediction costs
@@ -712,6 +721,13 @@ background learner's Wake-Sleep pass) queue the case either way. The queue is a
 bounded FIFO (64) deduplicated by topic: a duplicate keeps the **earlier** case,
 because its `before` is the oldest honest record. A full queue drops the *new*
 case and counts `droppedFull` — a queued case is never silently evicted.
+
+What a chat turn **is** is decided before it is offered (`ChatTurnPolicy`, §2h
+finding ②): a question asserts nothing and is offered with an empty `reference`
+(so the teacher may PASS or say UNCERTAIN, never invent); a copula declaration or
+an explicit correction is `USER_EXPLICIT` and absolute; anything else is context,
+offered with the turn itself as the `reference`, which is what lets a `CORRECT`
+reach `applied` from a chat turn at all.
 
 ### 4. The three gates (Kaya)
 
@@ -738,7 +754,7 @@ Two more refusals fall out of the same place, and both are deliberate:
 | `TeacherMemoryStore` | one item per topic (`USER_EXPLICIT` > `SYNAPSE_MEMORY` > `TEACHER_HINT`); persisted in the `synapse` prefs (`synapse.teacher.v1`) with the switch and every counter; refuses a teacher write over a user fact even if the bridge asks |
 | `QuarantineStore` | 32 entries, deduplicated by topic+reason (`confidence-below-gate`, `uncertain`, `verdict-reject`, `claimed-authority`, `blank-correction`, `engine-refused`, `user-explicit`, or a `schema:*` reason), persisted (`synapse.teacher.quarantine.v1`); never recalled as a fact |
 | journal | every applied mutation with the item before it (256 entries, in memory) |
-| `rollback(batchId)` | restores the journal's `before` items **and** the whole-engine checkpoint taken at drain start (`nativeSerialize`/`nativeDeserialize`), then reports what was actually restored; it skips a topic that changed after the batch, so it cannot undo newer facts. Works with the teacher off. |
+| `rollback(batchId)` | restores the journal's `before` items **and** the whole-engine checkpoint taken at drain start (`nativeSerialize`/`nativeDeserialize`), then reports what was actually restored; it skips a topic that changed after the batch, and it refuses the whole batch when a `teach` happened after it (§2h finding ⑤), so it cannot undo newer facts. Works with the teacher off. |
 
 A rollback is the deliberate undo of one batch: the engine checkpoint also undoes
 anything the engine learned after that point in the session, which is the honest
@@ -747,14 +763,15 @@ leaves the facts and counters, not the ability to undo an old batch.
 
 ### 6. Where it is connected
 
-- **Chat** (`ui/ChatScreen.kt`): after each SNN turn, `teacher.observe(text)` — the
-  user's own words become a `USER_EXPLICIT` fact, and a novel/uncertain turn
-  becomes one queued case. The `before` snapshot is taken inside that call, after
-  the reply was already built; a throw is swallowed so the bridge can never break
-  a turn.
-- **Background learner** (`bg/BgLearningService.kt`): on each teach cycle the
-  rehearsed fact is offered as an `IDLE_CHARGING` batch case — the loop already
-  only runs while the phone is calm.
+- **Chat** (`ui/ChatScreen.kt`): the turn runs through `TeacherTurnFlow.chatTurn`
+  (§2h): `captureBefore` → `replyFor` (which teaches) → `markEngineMutation` →
+  `observe(before = pinned)`. `ChatTurnPolicy` decides whether the turn is a
+  question, a declaration (`USER_EXPLICIT`) or context (a teacher reference), and
+  a throw anywhere in the bridge is swallowed so it can never break a turn.
+- **Background learner** (`bg/BgLearningService.kt`): each teach cycle runs
+  through `TeacherTurnFlow.rehearsal` (pin → teach → `IDLE_CHARGING` case), and
+  the same cycle then drains the queue on Wake-Sleep conditions (`WakeSleep`,
+  §2h finding ③) inside the `CoreWorker` lock.
 - **Lab, card ①** (`ui/LabScreen.kt`, `TeacherBlock`): teacher ON/OFF, `Judge
   queue`, `Rollback last batch`, and the counters — pending, quarantined, applied
   corrections, reinforced (PASS), blocked user facts, engine name. Still four
@@ -762,16 +779,18 @@ leaves the facts and counters, not the ability to undo an old batch.
 
 ### 7. Tests
 
-`./gradlew testDebugUnitTest`: **134 tests, 0 failures** — 108 before Stage B,
-**25 new in `TeacherBridgeTest`**, and 1 new in `BurstGuardTest` for the unknown
-thermal status (steering below). The 25 cover: the frozen `before`, the AUTO /
-POST_TURN / IDLE_CHARGING rules, queue bound + dedupe, the 0.649/0.650 boundary
-and the exact decimal gate, user-fact protection (both directions), forged
-`originTag` refusal, tag separation + journal, teacher OFF, restart persistence,
-rollback (own batch only, engine restored, works while off), malformed JSON (12
-shapes), range violations, blank/refused corrections, PASS reinforcement, batch
-limit, grammar↔schema sync, encoder round trip, the rule-based teacher's
-determinism and the 512-topic store bound.
+`./gradlew testDebugUnitTest`: **150 tests, 0 failures** — 108 before Stage B,
+**30 in `TeacherBridgeTest`** (25 from the first pass + 5 from §2h), **11 in
+`TeacherWiringTest`** (§2h), and 1 new in `BurstGuardTest` for the unknown
+thermal status (steering below). The bridge tests cover: the frozen `before`, the
+AUTO / POST_TURN / IDLE_CHARGING rules, queue bound + dedupe, the 0.649/0.650
+boundary and the exact decimal gate, user-fact protection (both directions),
+forged `originTag` refusal, tag separation + journal, teacher OFF, restart
+persistence, rollback (engine restored, works while off, refused over a newer
+teach), malformed JSON (12 shapes), range and precision violations, blank/refused
+corrections, PASS reinforcement, batch limit, grammar↔schema sync, encoder round
+trip, the rule-based teacher's determinism and the 512-topic store bound. The
+wiring tests cover §2h findings ①②③.
 
 ### 8. Limits (Stage B)
 
@@ -785,7 +804,16 @@ determinism and the 512-topic store bound.
 - The queue is in memory: a restart keeps every fact, tag and counter but drops
   pending cases (they will be offered again by the next turn/rehearsal).
 - Rollback needs the batch in memory; it cannot undo a batch from a previous
-  process, and the engine checkpoint is not written to disk.
+  process, and the engine checkpoint is not written to disk. It is also only
+  possible while **nothing has been taught since** the batch: the generation
+  check refuses the undo (and says so on the Lab card) instead of restoring a
+  checkpoint over a newer fact. Undo the newer batch first and the older one
+  becomes undoable again.
+- The chat classifier is a marker list, not a parser: a Korean sentence that is
+  neither a question nor a copula declaration nor an explicit correction is
+  treated as context. Both mistakes lean the safe way — an unrecognised question
+  is never locked as a fact, and an unrecognised statement is still replaceable by
+  the user.
 - The user-fact key is a normalised topic (`TeacherKeys.of`: trimmed, lowercased,
   whitespace collapsed, 96 chars). Two different wordings of one fact do not meet
   unless the caller passes an explicit `topic`; that is a limitation of topic
@@ -794,6 +822,141 @@ determinism and the 512-topic store bound.
   first, oldest user fact only if the store is all user facts). A long history of
   chats therefore keeps its most recent authority records, not every one it ever
   wrote.
+
+## 2h. Stage B fix pass — Kaya's five findings (0.5.1-stageb)
+
+Kaya reviewed the shipped paths, not the bridge in isolation, and found five
+things that made the Stage B guarantees true in `TeacherBridgeTest` and false on
+the phone. All five are fixed, each with its own JVM test. The bridge is still
+pure Kotlin; the app-side order and policy now live in `core/TeacherWiring.kt`
+(also pure, so the JVM drives exactly what the app calls).
+
+### ① `before` is now captured *before* `teach`, in both real paths
+
+`ChatScreen` and `BgLearningService` used to call `core.teach()` first and
+`teacher.observe()` second. `observe()` snapshots the prediction by **recalling**
+the prompt — and after a teach the recall returns the memory that same turn had
+just formed, so `before.prediction`/`serial`/`uncertain` were already the
+*after*. Every gated quantity (novel, uncertain, the journal's `before`, the
+teacher's view of what it improved) was therefore measured against a polluted
+record.
+
+| | before | now |
+| --- | --- | --- |
+| bridge | `observe()` captures | `captureBefore(prompt, topic)` pins; `observe(..., before = pinned)` uses it unchanged and never recaptures |
+| Chat | `replyFor()` then `observe(text)` | `TeacherTurnFlow.chatTurn` — pin → teach → mark → queue |
+| Background | `core.teach(fact)` then `observe(fact)` | `TeacherTurnFlow.rehearsal` — pin → teach → queue (`IDLE_CHARGING`) |
+
+Tests: `TeacherBridgeTest.aSnapshotPinnedByTheCallerIsUsedAsItIsAndNeverRecaptured`,
+`TeacherWiringTest.theChatPathPinsTheBeforeSnapshotBeforeItTeaches`,
+`TeacherWiringTest.theBackgroundPathPinsBeforeItTeachesTooAndMarksTheEngineMove`
+(these assert the recorded call order `["snapshot", "teach"]`, with a core whose
+prediction changes on `teach` exactly like the engine's does).
+
+A side effect worth knowing: `matched` / `score` in the reply bubble are read
+after `teach`, so they used to be whatever some *earlier* recall had left behind.
+They are now the pinned pre-teach recall — what the engine matched for this cue
+before it learned it, which is the honest reading of that line.
+
+### ② A chat turn is classified before it is allowed to lock a topic
+
+`Chat` called `observe(text)` with its default `userStated = true`, so **every**
+prompt — a question, "ㅋㅋ", a greeting — was registered as a `USER_EXPLICIT` fact
+on its own topic. Two consequences: the fact store filled with small talk, and
+since the queued case shares that topic, the user-fact gate blocked every
+teacher `PASS`/`CORRECT` for the turn — with an empty `reference`, so `applied`
+was unreachable from chat.
+
+`ChatTurnPolicy.plan(text)` now returns one of three answers, which the bridge
+turns into authority:
+
+| turn | example | intent | store | teacher |
+| --- | --- | --- | --- | --- |
+| question | `강아지 이름이 뭐야?`, `회의 몇 시야` | `QUESTION` | nothing locked (a confident recall may still be recorded as `SYNAPSE_MEMORY`) | reference empty → PASS or UNCERTAIN, never an invention |
+| declaration / correction | `내 강아지 이름은 콩이야`, `회의실은 3층이에요`, `정정: 나비야`, `틀렸어 …`, `기억해 …` | `DECLARATION` | `USER_EXPLICIT` on the fact (the `정정:` prefix is stripped) | offered, and **refused** by the user-fact gate |
+| anything else | `오늘 회의는 네 시에 시작해` | `UTTERANCE` | not locked | the turn is the `reference` → a real `CORRECT` can be applied as `TEACHER_HINT` |
+
+Tests: `TeacherWiringTest.aQuestionIsNeverATopicALockedFactOrAReference`,
+`anExplicitDeclarationOrCorrectionIsUserExplicit`,
+`everythingElseIsContextNotAuthority`, `aChatQuestionQueuesNothingAsAUserFact`,
+`aChatUtteranceCanReachAppliedBecauseItsTopicIsNotLocked` (end-to-end `applied`
+from a chat turn) and `aChatDeclarationIsStillAbsoluteThroughTheChatPath` (the
+same path still blocks, `USER_EXPLICIT` intact).
+
+### ③ Wake-Sleep drains the queue by itself
+
+The queue was filled (`POST_TURN`, `IDLE_CHARGING`) and never worked off: only
+the Lab `Judge queue` button ever called `drain()`. `WakeSleep.shouldDrain(mode,
+cycleIndex, pending, teacherEnabled)` now decides, and the background cycle calls
+`teacher.drain(WakeSleep.BATCH)` **inside the `CoreWorker` lock** (so it can never
+run beside a chat turn):
+
+| guard mode | drain |
+| --- | --- |
+| `BURST` (charging or screen off, cool) | every cycle that has work |
+| `NORMAL` / `THROTTLE` | every `IDLE_EVERY` (6) cycles — ≈ 6 s at NORMAL |
+| `PAUSE`, teacher OFF, empty queue | never |
+
+A drain that judged something writes one `bg_learn.log` line
+(`event=teacher reason="drain judged=N applied=N quarantined=N"`), so Wake-Sleep
+is visible on the device and not only in the Lab counters. Chat itself does not
+drain (a turn stays a turn); the case waits for the next background pass or the
+Lab button.
+
+Tests: `TeacherWiringTest.wakeSleepDrainsOnBurstAndPeriodicallyOtherwise` (the
+whole table, including PAUSE and teacher OFF) and
+`aWakeSleepPassJudgesTheQueueTheLoopFilled`.
+
+### ④ A seventh decimal is refused, never rounded into the gate
+
+`numberToPpm` rounded the 7th fraction digit, so `0.6499999` became `650000` ppm
+(= `0.650`) and was **promoted** — a teacher that was not confident enough got
+past the 0.65 gate by rounding. Six digits is exactly ppm, so more is now
+refused: `numberToPpm` returns null, the parser answers `schema:confidence-precision`
+/ `schema:reward-precision`, and the bridge quarantines the raw text.
+`TEACHER_VERDICT_GBNF` was narrowed to the same bound
+(`number ::= "-"? ( "0" | [1-9] [0-9]* ) ( "." [0-9]{1,6} )?`) so a local model
+that follows the grammar can never produce a value the parser refuses.
+
+Tests: `TeacherBridgeTest.aSeventhDecimalIsRefusedInsteadOfRounded`,
+`aCaseAboutToBePromotedByARoundedDecimalIsQuarantinedInstead` (`0.6499999` in a
+real verdict → quarantined, `applied 0`, engine untouched), and the grammar↔schema
+test now asserts the 6-digit bound.
+
+### ⑤ A rollback never restores an engine checkpoint over a newer teach
+
+`rollback(batchId)` restored the whole-engine snapshot unconditionally. After the
+batch, a chat turn or a background cycle may have taught the engine something new;
+the store kept that fact (the journal check only covered the batch's own topics)
+while the restore deleted it from the engine — the store and the engine then
+disagreed about what Synapse knew.
+
+The bridge now keeps an **engine generation**: a counter of every `teach` it knows
+about — each applied `CORRECT`, plus every chat/background teach announced through
+`markEngineMutation()` (called by `TeacherTurnFlow`, i.e. by both real paths). A
+batch records the generation it started at and the one it ended at, and
+`rollback` refuses (nothing undone, engine and store untouched) when the current
+generation is not the batch's end:
+
+    refused = "newer-teach"   → found = true, entries = 0, engineRestored = false
+
+Nothing is half-undone, so no mismatch is created; the Lab card says so
+(`teacher_note_refused`). The refusal is not permanent: undoing the newer batch
+first brings the generation back to this batch's end, and then it can be undone
+(`rollbackLast()` already picks the newest batch that is undoable, never a stale
+one).
+
+Tests: `TeacherBridgeTest.aRollbackRefusesItsEngineCheckpointWhenANewerTeachExists`
+(newer teach → `core.restores == 0`, the newer state survives, the store entry is
+kept), `aRollbackAfterTheNewerBatchIsUndoneSucceeds` (refused → newer batch undone
+→ older batch undone), `rollbackLastReportsNothingWhenEveryBatchIsStale`.
+
+### What the pass did not change
+
+No C++ and no native surface: `./tools/run_cpp_tests.sh` (full gate, 262 PASS)
+and `./tools/fast_check.sh` still match the golden replay byte for byte. No
+release, no version published, `CoreJBH.github.io` untouched. Version moved to
+`0.5.1-stageb` (code 11) so the debug APK installs over the previous one.
 
 ## 3. JNI (`core/SynapseNative.kt` ↔ `jni_bridge.cpp`)
 
@@ -1109,7 +1272,7 @@ NONE/LIGHT still bursts.
 ## 6. Verified vs still owed
 
 **Verified here**
-- **Stage B (§2g): 25 JVM tests** — frozen `before`, the novel/uncertain/batch
+- **Stage B (§2g + §2h): 41 JVM tests** — frozen `before`, the novel/uncertain/batch
   offer rules, queue bound + dedupe, 0.649 quarantined ⟂ 0.650 promoted, the
   exact-decimal gate, `USER_EXPLICIT` protection in both directions, forged
   `originTag` refusal, tag separation + journal, teacher OFF, restart
@@ -1117,7 +1280,7 @@ NONE/LIGHT still bursts.
   malformed-JSON shapes, range violations, blank/engine-refused corrections,
   PASS reinforcement, batch limit, grammar↔schema sync, encoder round trip,
   rule-based determinism and the 512-topic store bound.
-  `testDebugUnitTest`: **134 tests, 0 failures**.
+  `testDebugUnitTest`: **150 tests, 0 failures**.
 - All five Kaya gates above, on host g++ (CI) and via the Lab screen path.
 - **Two-phone sync (§2d): 18 JVM tests** — round trip, every hard block (checksum,
   truncation, magic, header, container, payload, newer schema), older-checkpoint

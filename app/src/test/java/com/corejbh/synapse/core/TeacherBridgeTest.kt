@@ -44,8 +44,12 @@ class TeacherBridgeTest {
         var restores = 0
         var flushes = 0
 
+        /** Call order, so "snapshot before teach" can be asserted, not assumed. */
+        val events = mutableListOf<String>()
+
         override fun captureSnapshot(prompt: String, topic: String): BeforeSnapshot {
             snapshotCount++
+            events += "snapshot"
             return BeforeSnapshot(
                 prompt = prompt,
                 topic = topic,
@@ -60,6 +64,7 @@ class TeacherBridgeTest {
         }
 
         override fun applyCorrection(text: String): Int {
+            events += "teach"
             if (refuseTeach) return -1
             taught += text
             state = state + byteArrayOf(text.length.toByte())
@@ -164,6 +169,34 @@ class TeacherBridgeTest {
     }
 
     @Test
+    fun aSnapshotPinnedByTheCallerIsUsedAsItIsAndNeverRecaptured() {
+        val core = FakeCore().apply {
+            prediction = "내 강아지 이름은 콩이야"
+            serial = 1
+            scorePpm = 800_000
+        }
+        val b = bridge(core, ScriptedTeacher(verdict(TeacherVerdictKind.PASS)))
+
+        val pinned = b.captureBefore("강아지 이름")
+        // Between the pin and the queue the caller teaches: the engine now answers
+        // the same prompt with the text it just learned.
+        core.prediction = "내 강아지 이름은 나비야"
+        core.serial = 2
+        core.scorePpm = 900_000
+
+        val case = b.observe(
+            "강아지 이름", userStated = false, reason = OfferReason.POST_TURN,
+            reference = "내 강아지 이름은 콩이야", before = pinned,
+        )
+
+        assertEquals("captureBefore is the only capture", 1, core.snapshotCount)
+        assertNotNull(case)
+        assertEquals("내 강아지 이름은 콩이야", case!!.before.prediction)
+        assertEquals(800_000, case.before.scorePpm)
+        assertEquals("강아지 이름", case.before.topic)
+    }
+
+    @Test
     fun onlyNovelOrUncertainCasesAreOfferedAutomatically() {
         val core = FakeCore()
         val b = bridge(core, ScriptedTeacher(verdict(TeacherVerdictKind.PASS)))
@@ -263,6 +296,55 @@ class TeacherBridgeTest {
         assertEquals(650_001, TeacherVerdictParser.numberToPpm("0.650001"))
         assertEquals(1_000_000, TeacherVerdictParser.numberToPpm("1"))
         assertEquals(-1_000_000, TeacherVerdictParser.numberToPpm("-1.0"))
+    }
+
+    // ------------------ ④ a seventh decimal is refused, never rounded up
+
+    @Test
+    fun aSeventhDecimalIsRefusedInsteadOfRounded() {
+        // 0.6499999 is BELOW the 0.65 gate. Rounding the seventh digit used to
+        // promote it to exactly 650_000 ppm — a promotion the teacher never asked
+        // for. Six digits is ppm and is the only precision the gate can decide.
+        assertNull(TeacherVerdictParser.numberToPpm("0.6499999"))
+        assertNull(TeacherVerdictParser.numberToPpm("0.64999999"))
+        assertNull(TeacherVerdictParser.numberToPpm("-0.2500001"))
+        assertEquals("6 fraction digits is exact", 649_999, TeacherVerdictParser.numberToPpm("0.649999"))
+        assertEquals(7, TeacherVerdictParser.fractionDigits("0.6499999"))
+
+        fun body(reward: String, confidence: String) =
+            "{\"verdict\":\"CORRECT\",\"correction\":\"x\",\"reward\":$reward," +
+                "\"confidence\":$confidence,\"originTag\":\"TEACHER_HINT\"}"
+
+        assertEquals(
+            "schema:confidence-precision",
+            (TeacherVerdictParser.parse(body("0", "0.6499999")) as TeacherParse.Rejected).reason,
+        )
+        assertEquals(
+            "schema:reward-precision",
+            (TeacherVerdictParser.parse(body("0.2000001", "0.9")) as TeacherParse.Rejected).reason,
+        )
+    }
+
+    @Test
+    fun aCaseAboutToBePromotedByARoundedDecimalIsQuarantinedInstead() {
+        val core = FakeCore()
+        val b = bridge(
+            core,
+            ScriptedTeacher(
+                "{\"verdict\":\"CORRECT\",\"correction\":\"나비\",\"reward\":0.2," +
+                    "\"confidence\":0.6499999,\"originTag\":\"TEACHER_HINT\"}"
+            ),
+        )
+        b.observe("강아지 이름", userStated = false, reason = OfferReason.POST_TURN)
+
+        val r = b.drain()
+
+        assertEquals(0, r.applied)
+        assertEquals(1, r.rejected)
+        assertEquals(1, r.parseFailures)
+        assertTrue("a rounded promotion is still no promotion", core.taught.isEmpty())
+        assertNull(b.memory("강아지 이름"))
+        assertEquals(listOf("schema:confidence-precision"), b.quarantined().map { it.reason })
     }
 
     // -------------------------------------------- ③ USER_EXPLICIT wins always
@@ -434,7 +516,39 @@ class TeacherBridgeTest {
     }
 
     @Test
-    fun rollbackUndoesOnlyItsOwnBatch() {
+    fun aRollbackRefusesItsEngineCheckpointWhenANewerTeachExists() {
+        val core = FakeCore().apply {
+            prediction = "콩이"
+            serial = 1
+            scorePpm = 800_000
+        }
+        val b = bridge(core, ScriptedTeacher(verdict(TeacherVerdictKind.CORRECT, "나비")))
+        b.observe("강아지 이름", userStated = false, reason = OfferReason.POST_TURN)
+        val r = b.drain()
+        assertEquals(listOf("나비"), core.taught)
+
+        // A later teach — a chat turn, a background cycle, or another batch — moved
+        // the engine on. Restoring this batch's checkpoint would delete it from the
+        // engine while the store kept it: the mismatch Kaya's fifth finding named.
+        core.applyCorrection("오늘 회의는 네 시에 시작해")
+        b.markEngineMutation()
+        val newerState = core.state.copyOf()
+
+        val undo = b.rollback(r.batchId)
+
+        assertTrue("the batch was found", undo.found)
+        assertFalse(undo.ok)
+        assertEquals(TeacherRollbackResult.REFUSED_NEWER_TEACH, undo.refused)
+        assertEquals(0, undo.entries)
+        assertFalse(undo.engineRestored)
+        assertEquals(0, core.restores)
+        assertTrue("the newer fact survives on the engine", core.state.contentEquals(newerState))
+        assertEquals("nothing was half-undone", "나비", b.memory("강아지 이름")?.text)
+        assertEquals(0, b.status().rolledBack)
+    }
+
+    @Test
+    fun aRollbackAfterTheNewerBatchIsUndoneSucceeds() {
         val core = FakeCore()
         val b = bridge(core, ScriptedTeacher(verdict(TeacherVerdictKind.CORRECT, "교정")))
         b.observe("주제 A", userStated = false, reason = OfferReason.POST_TURN)
@@ -442,14 +556,41 @@ class TeacherBridgeTest {
         b.observe("주제 B", userStated = false, reason = OfferReason.POST_TURN)
         val second = b.drain()
 
-        val undo = b.rollback(first.batchId)
-
-        assertTrue(undo.found)
-        assertNull(b.memory("주제 A"))
+        // The older batch is still there, but it cannot be undone over the newer one.
+        val refused = b.rollback(first.batchId)
+        assertEquals(TeacherRollbackResult.REFUSED_NEWER_TEACH, refused.refused)
+        assertEquals("교정", b.memory("주제 A")?.text)
         assertEquals("교정", b.memory("주제 B")?.text)
-        assertTrue(b.rollback(second.batchId).found)
+
+        // `Rollback last batch` picks the newest batch it can actually undo.
+        val undo = b.rollbackLast()
+        assertTrue(undo.ok)
+        assertEquals(second.batchId, undo.batchId)
         assertNull(b.memory("주제 B"))
+        assertEquals(1, core.restores)
+        assertTrue(undo.engineRestored)
+
+        // Now the older batch is the newest generation again, so it can be undone.
+        val again = b.rollback(first.batchId)
+        assertTrue(again.ok)
+        assertNull(b.memory("주제 A"))
         assertFalse("a batch can only be undone once", b.rollback(first.batchId).found)
+    }
+
+    @Test
+    fun rollbackLastReportsNothingWhenEveryBatchIsStale() {
+        val core = FakeCore()
+        val b = bridge(core, ScriptedTeacher(verdict(TeacherVerdictKind.CORRECT, "교정")))
+        b.observe("주제 A", userStated = false, reason = OfferReason.POST_TURN)
+        val r = b.drain()
+        core.applyCorrection("채팅으로 배운 새 사실")
+        b.markEngineMutation()
+
+        val undo = b.rollbackLast()
+
+        assertFalse(undo.found)
+        assertEquals("교정", b.memory("주제 A")?.text)
+        assertTrue("a stale batch was not silently rolled back", b.rollback(r.batchId).refused.isNotEmpty())
     }
 
     // ------------------------------------- ⑤ malformed JSON / schema defence
@@ -604,6 +745,13 @@ class TeacherBridgeTest {
         assertEquals(TeacherVerdictSchema.GBNF, TEACHER_VERDICT_GBNF)
         assertTrue(TEACHER_VERDICT_GBNF.startsWith("root ::="))
         assertTrue(TEACHER_VERDICT_GBNF.contains("number ::= \"-\"? ( \"0\" | [1-9] [0-9]* )"))
+        // The grammar must not offer a seventh decimal the parser now refuses:
+        // a model that followed a wider grammar would be rejected every time.
+        assertTrue(
+            "grammar bounds the fraction to ppm digits",
+            TEACHER_VERDICT_GBNF.contains("( \".\" [0-9]{1,${TeacherVerdictSchema.DECIMAL_DIGITS}} )?"),
+        )
+        assertEquals(6, TeacherVerdictSchema.DECIMAL_DIGITS)
         assertTrue(TEACHER_VERDICT_GBNF.contains("ws ::= [ \\t\\n\\r]*"))
     }
 

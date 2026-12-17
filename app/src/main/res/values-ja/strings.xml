@@ -222,4 +222,5 @@
     <string name="teacher_note_off">教師はオフです — キューは保持します</string>
     <string name="teacher_note_none">待機中の項目なし</string>
     <string name="teacher_note_rollback">ロールバック %1$d件 · エンジン復元 %2$s</string>
+    <string name="teacher_note_refused">ロールバックしませんでした — このバッチの後に新しい事実を学習したため、チェックポイントを復元するとそれが消えます</string>
 </resources>

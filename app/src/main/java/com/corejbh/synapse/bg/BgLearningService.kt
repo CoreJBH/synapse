@@ -30,8 +30,9 @@ import com.corejbh.synapse.core.GuardDecision
 import com.corejbh.synapse.core.GuardMode
 import com.corejbh.synapse.core.GuardStateMachine
 import com.corejbh.synapse.core.NotificationPalette
-import com.corejbh.synapse.core.OfferReason
+import com.corejbh.synapse.core.TeacherTurnFlow
 import com.corejbh.synapse.core.ThermalSample
+import com.corejbh.synapse.core.WakeSleep
 import com.corejbh.synapse.core.formatBgLearnLine
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -319,6 +320,9 @@ class BgLearningService : Service() {
         var total = 0
         val teachNow = BgDuty.teachesOn(cycleIndex)
         val teacher = SynapseApplication.of(this).teacher
+        var drainedApplied = 0
+        var drainedQuarantined = 0
+        var drainedJudged = 0
         worker.withCore { core ->
             val budgetNs = decision.runMs * 1_000_000L
             var t0 = System.nanoTime()
@@ -327,26 +331,38 @@ class BgLearningService : Service() {
                 core.step(BG_STEP_CHUNK)
             }
             if (teachNow) {
-                serial = core.teach(FACTS[cycleIndex % FACTS.size])
+                val fact = FACTS[cycleIndex % FACTS.size]
+                // Stage B (fix pass ①): `TeacherTurnFlow` pins the `before`
+                // snapshot *before* this cycle teaches (Kaya's finding: the
+                // snapshot used to be taken after the teach, so it already
+                // contained the fact the cycle had just formed), then queues the
+                // rehearsed fact as an IDLE_CHARGING case.
+                TeacherTurnFlow.rehearsal(teacher, fact) {
+                    serial = core.teach(fact)
+                }
                 for (cue in CUES) {
                     total++
                     core.recall(cue)
                     if (core.lastSerial() == serial) hits++
                 }
                 core.save()
-                // Stage B: the fact this cycle just rehearsed goes into the
-                // teacher's Wake-Sleep batch. This loop only runs while the
-                // phone is calm, which is exactly when a batch is allowed.
-                try {
-                    val fact = FACTS[cycleIndex % FACTS.size]
-                    teacher.observe(
-                        prompt = fact,
-                        userStated = false,
-                        reason = OfferReason.IDLE_CHARGING,
-                        reference = fact,
-                    )
-                } catch (t: Throwable) {
-                    // The teacher bridge must never take the learner down.
+            }
+            // Stage B (fix pass ③): Wake-Sleep. The queue used to be filled and
+            // never drained — only the Lab button judged anything. The loop runs
+            // only while the phone is calm, which is exactly when a batch is
+            // allowed; [WakeSleep] says how often, and stays silent on PAUSE and
+            // while the teacher is off. This is inside the worker lock, so a
+            // chat turn can never run beside it.
+            if (WakeSleep.shouldDrain(
+                    decision.mode, cycleIndex,
+                    teacher.pendingCount(), teacher.teacherEnabled,
+                )
+            ) {
+                val batch = runCatching { teacher.drain(WakeSleep.BATCH) }.getOrNull()
+                if (batch != null) {
+                    drainedJudged = batch.judged
+                    drainedApplied = batch.applied
+                    drainedQuarantined = batch.quarantined
                 }
             }
         }
@@ -354,6 +370,15 @@ class BgLearningService : Service() {
         lastCycle = cycle ?: lastCycle
         val sample = SynapseApplication.sampleThermal(app)
         appendLog(worker, sample, decision, "", "", 0, cycle, started)
+        if (drainedJudged > 0) {
+            // One line per drain that actually judged something: the Wake-Sleep
+            // pass is visible in `bg_learn.log` instead of only in the Lab
+            // counters.
+            appendLog(
+                worker, sample, decision, "teacher",
+                "drain judged=$drainedJudged applied=$drainedApplied quarantined=$drainedQuarantined",
+            )
+        }
         cycleIndex++
     }
 

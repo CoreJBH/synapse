@@ -80,6 +80,15 @@ object TeacherVerdictSchema {
     const val CONFIDENCE_MAX_PPM = 1_000_000
     const val REWARD_LIMIT_PPM = 1_000_000
 
+    /**
+     * Decimal places a teacher may write. Six is exactly ppm, so every digit the
+     * wire format offers is a digit the gate can decide; a seventh digit would
+     * have to be rounded away, and rounding is how `0.6499999` used to become
+     * `0.650` (= 650,000 ppm) and pass the 0.65 gate. More digits than this are
+     * refused instead of rounded down or up.
+     */
+    const val DECIMAL_DIGITS = 6
+
     /** A correction longer than this is refused rather than stored. */
     const val CORRECTION_MAX_CHARS = 512
 
@@ -106,15 +115,15 @@ object TeacherVerdictSchema {
  *
  * It constrains **shape**: one flat object, the five fields in this order, the
  * four verdict literals, the four origin literals, a JSON string and a plain
- * decimal. Range (`-1.0..+1.0`, `0.0..1.0`) and cross-field rules cannot be
- * expressed in GBNF, so [TeacherVerdictParser] re-checks everything the grammar
- * could not.
+ * decimal of at most six fraction digits (ppm). Range (`-1.0..+1.0`, `0.0..1.0`)
+ * and cross-field rules cannot be expressed in GBNF, so [TeacherVerdictParser]
+ * re-checks everything the grammar could not.
  */
 const val TEACHER_VERDICT_GBNF = """root ::= "{" ws "\"verdict\"" ws ":" ws verdict ws "," ws "\"correction\"" ws ":" ws string ws "," ws "\"reward\"" ws ":" ws number ws "," ws "\"confidence\"" ws ":" ws number ws "," ws "\"originTag\"" ws ":" ws origin ws "}"
 verdict ::= "\"PASS\"" | "\"CORRECT\"" | "\"UNCERTAIN\"" | "\"REJECT\""
 origin ::= "\"USER_EXPLICIT\"" | "\"SYNAPSE_MEMORY\"" | "\"TEACHER_HINT\"" | "\"TEACHER_QUARANTINE\""
 string ::= "\"" ( [^"\\] | "\\" . )* "\""
-number ::= "-"? ( "0" | [1-9] [0-9]* ) ( "." [0-9]+ )?
+number ::= "-"? ( "0" | [1-9] [0-9]* ) ( "." [0-9]{1,6} )?
 ws ::= [ \t\n\r]*"""
 
 /** Encoder used by the rule-based teacher and by the tests — never hand-built JSON. */
@@ -244,14 +253,23 @@ object TeacherVerdictParser {
         }
 
         if ("reward" !in numbers) return TeacherParse.Rejected("schema:reward-not-a-number")
-        val reward = numberToPpm(values["reward"] as String)
+        val rewardText = values["reward"] as String
+        if (fractionDigits(rewardText) > TeacherVerdictSchema.DECIMAL_DIGITS) {
+            // 0.6499999 must never be rounded up to the 0.65 gate.
+            return TeacherParse.Rejected("schema:reward-precision")
+        }
+        val reward = numberToPpm(rewardText)
             ?: return TeacherParse.Rejected("schema:reward-format")
         if (reward < -TeacherVerdictSchema.REWARD_LIMIT_PPM || reward > TeacherVerdictSchema.REWARD_LIMIT_PPM) {
             return TeacherParse.Rejected("schema:reward-out-of-range")
         }
 
         if ("confidence" !in numbers) return TeacherParse.Rejected("schema:confidence-not-a-number")
-        val confidence = numberToPpm(values["confidence"] as String)
+        val confidenceText = values["confidence"] as String
+        if (fractionDigits(confidenceText) > TeacherVerdictSchema.DECIMAL_DIGITS) {
+            return TeacherParse.Rejected("schema:confidence-precision")
+        }
+        val confidence = numberToPpm(confidenceText)
             ?: return TeacherParse.Rejected("schema:confidence-format")
         if (confidence < 0 || confidence > TeacherVerdictSchema.CONFIDENCE_MAX_PPM) {
             return TeacherParse.Rejected("schema:confidence-out-of-range")
@@ -280,6 +298,10 @@ object TeacherVerdictParser {
      * Exact decimal -> ppm. No `Double` anywhere: the decision must not depend
      * on the platform's floating-point parser, and `0.649` must be exactly
      * 649,000 so the 0.65 gate is decided the same way on every phone.
+     *
+     * At most six fraction digits are accepted. More than that is refused
+     * (`null`) rather than rounded: `0.6499999` is *below* the gate, and rounding
+     * it to `0.650` used to promote a case the teacher was not confident about.
      */
     fun numberToPpm(text: String): Int? {
         if (!NUMBER.matches(text)) return null
@@ -289,14 +311,20 @@ object TeacherVerdictParser {
         val intText = if (dot < 0) body else body.substring(0, dot)
         val fracText = if (dot < 0) "" else body.substring(dot + 1)
         if (intText.length > 7) return null // can never be inside any field's range
+        if (fracText.length > TeacherVerdictSchema.DECIMAL_DIGITS) return null // no rounding
         var ppm = intText.toLong() * 1_000_000L
         if (fracText.isNotEmpty()) {
-            ppm += fracText.take(6).padEnd(6, '0').toLong()
-            if (fracText.length > 6 && fracText[6] >= '5') ppm += 1
+            ppm += fracText.padEnd(TeacherVerdictSchema.DECIMAL_DIGITS, '0').toLong()
         }
         val signed = if (negative) -ppm else ppm
         if (signed > Int.MAX_VALUE || signed < Int.MIN_VALUE) return null
         return signed.toInt()
+    }
+
+    /** Digits after the decimal point, 0 when there is none. */
+    fun fractionDigits(text: String): Int {
+        val dot = text.indexOf('.')
+        return if (dot < 0) 0 else text.length - dot - 1
     }
 
     // ---------------------------------------------------------------- reader

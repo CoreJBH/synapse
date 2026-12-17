@@ -605,6 +605,7 @@ private fun TeacherBlock(teacher: TeacherBridge, worker: CoreWorker) {
     val offNote = stringResource(R.string.teacher_note_off)
     val noneNote = stringResource(R.string.teacher_note_none)
     val rollbackTemplate = stringResource(R.string.teacher_note_rollback)
+    val refusedNote = stringResource(R.string.teacher_note_refused)
 
     SectionLabel(stringResource(R.string.teacher_title))
     Text(
@@ -643,10 +644,12 @@ private fun TeacherBlock(teacher: TeacherBridge, worker: CoreWorker) {
             scope.launch {
                 val r = worker.withCore { teacher.rollbackLast() }
                 status = teacher.status()
-                note = if (r.found) {
-                    rollbackTemplate.format(r.entries, if (r.engineRestored) "✔" else "—")
-                } else {
-                    noneNote
+                note = when {
+                    r.ok -> rollbackTemplate.format(r.entries, if (r.engineRestored) "✔" else "—")
+                    // A newer fact was taught after the batch: restoring the
+                    // checkpoint would delete it, so nothing was undone.
+                    r.refused.isNotEmpty() -> refusedNote
+                    else -> noneNote
                 }
                 busy = false
             }
