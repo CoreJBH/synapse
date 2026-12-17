@@ -147,6 +147,15 @@ data class GateResult(
  * back field by field: no snapshot is ever copied into a Kotlin object. Writes
  * are guarded by an even/odd version counter (seqlock) so a read that raced a
  * step is retried instead of showing a torn value.
+ *
+ * **Which calls move the engine.** [teach], [reset], [resetTransient],
+ * [reloadFromDisk], [restoreState], [runGate] and [overflowTest] change the state
+ * a checkpoint would bring back; [step], [setStimulus] and the flag setters do
+ * not. Outside a chat turn, every caller of a moving call announces it with
+ * [EngineMutations.announce], so the teacher bridge refuses to restore an older
+ * batch over it (HANDOFF §2h ⑥). `ChatScreen`, `BgLearningService`, `LabScreen`,
+ * `BrainSection`, `SyncSection` and `AutoRunRunner` are the call sites; a new one
+ * belongs on that list.
  */
 class SynapseCore(private val store: StateStore? = null) : RecallProbe {
 

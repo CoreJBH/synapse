@@ -305,3 +305,56 @@ object WakeSleep {
         }
     }
 }
+
+// ------------------------------------- ⑥ every other engine move (Kaya, round two)
+
+/**
+ * The engine-mutating paths that are **not** a chat turn.
+ *
+ * [TeacherTurnFlow] covers Chat and the background learner, and
+ * [TeacherBridge.drain] covers its own applied corrections. The engine also
+ * moves from everywhere else, and none of those paths used to say so:
+ *
+ * | surface | what moves the engine |
+ * | --- | --- |
+ * | Lab ③ `Teach` | `teach(fixture)` (×1) |
+ * | Lab ③ `Reset` | `reset()` |
+ * | Lab ③ restart | `reloadFromDisk()` — reset + `nativeDeserialize` |
+ * | Lab ③ `Bench run` | `reset()` + `teach()` ×3 + 500 steps |
+ * | Lab ③ `Run gate` | `runGate()` — the native suite resets and teaches on its own |
+ * | Lab ③ overflow probe | `overflowTest()` — pushes past the event queue |
+ * | Lab ② Brain `Reset` | `reset()` |
+ * | Lab ① `Auto Run` | `resetTransient`, 3× teach, the gates, a bench |
+ * | Lab ④ `SYNSYNC1 import` | `restoreState()` — the file replaces the state |
+ *
+ * Each of them left the bridge's generation where it was, so a batch stayed
+ * "restorable" while the engine under it had already changed, and
+ * `Rollback last batch` would restore that checkpoint over the change — exactly
+ * the store/engine mismatch §2h ⑤ exists to prevent. Every call site above now
+ * runs its mutation through [EngineMutations.announce].
+ *
+ * The rule is deliberately conservative: the generation moves **even when the
+ * mutation failed or was undone** (a refused import puts the old state back, Auto
+ * Run restores the user's blob at the end). Refusing an undo that would have been
+ * safe costs one button press; restoring a checkpoint over a fact Synapse has
+ * since learned costs the fact.
+ */
+object EngineMutations {
+
+    /**
+     * Run one engine mutation and move the bridge's generation, so a checkpoint
+     * taken before it can never be restored over it.
+     *
+     * The mark is in a `finally`: a bench that threw halfway through its resets,
+     * or an import that failed after `nativeDeserialize`, has still moved the
+     * engine — the caller must not be told "that batch is still undoable" just
+     * because the block threw.
+     */
+    inline fun <T> announce(teacher: TeacherBridge?, block: () -> T): T {
+        try {
+            return block()
+        } finally {
+            teacher?.markEngineMutation()
+        }
+    }
+}

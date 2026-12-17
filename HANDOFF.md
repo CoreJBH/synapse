@@ -776,13 +776,18 @@ leaves the facts and counters, not the ability to undo an old batch.
   queue`, `Rollback last batch`, and the counters — pending, quarantined, applied
   corrections, reinforced (PASS), blocked user facts, engine name. Still four
   cards and two destinations; nothing was added to the bottom bar or the drawer.
+- **Every other engine move** (§2h ⑥) goes through `EngineMutations.announce`:
+  Lab card ③ `Teach` / `Reset` / restart / `Bench run` / `Run gate` / overflow
+  probe, Lab card ② `Brain` `Reset`, Lab card ① `Auto Run` (`AutoRunRunner`), and
+  Lab card ④ `SYNSYNC1 import` (`SyncApplier.apply`). Reads — recall, snapshot,
+  the Brain telemetry, the sync preview — announce nothing.
 
 ### 7. Tests
 
-`./gradlew testDebugUnitTest`: **150 tests, 0 failures** — 108 before Stage B,
-**30 in `TeacherBridgeTest`** (25 from the first pass + 5 from §2h), **11 in
-`TeacherWiringTest`** (§2h), and 1 new in `BurstGuardTest` for the unknown
-thermal status (steering below). The bridge tests cover: the frozen `before`, the
+`./gradlew testDebugUnitTest`: **154 tests, 0 failures** — 108 before Stage B,
+**31 in `TeacherBridgeTest`** (25 from the first pass, 5 from §2h, 1 for `rollbackLast`'s
+refusal reason), **14 in `TeacherWiringTest`** (§2h ①②③ plus 3 for ⑥), and 1 new in
+`BurstGuardTest` for the unknown thermal status (steering below). The bridge tests cover: the frozen `before`, the
 AUTO / POST_TURN / IDLE_CHARGING rules, queue bound + dedupe, the 0.649/0.650
 boundary and the exact decimal gate, user-fact protection (both directions),
 forged `originTag` refusal, tag separation + journal, teacher OFF, restart
@@ -805,8 +810,9 @@ wiring tests cover §2h findings ①②③.
   pending cases (they will be offered again by the next turn/rehearsal).
 - Rollback needs the batch in memory; it cannot undo a batch from a previous
   process, and the engine checkpoint is not written to disk. It is also only
-  possible while **nothing has been taught since** the batch: the generation
-  check refuses the undo (and says so on the Lab card) instead of restoring a
+  possible while **the engine has not moved since** the batch — a teach, a reset,
+  a reload, an import or an Auto Run all count (§2h ⑥): the generation check
+  refuses the undo (and says so on the Lab card) instead of restoring a
   checkpoint over a newer fact. Undo the newer batch first and the older one
   becomes undoable again.
 - The chat classifier is a marker list, not a parser: a Korean sentence that is
@@ -950,6 +956,71 @@ Tests: `TeacherBridgeTest.aRollbackRefusesItsEngineCheckpointWhenANewerTeachExis
 (newer teach → `core.restores == 0`, the newer state survives, the store entry is
 kept), `aRollbackAfterTheNewerBatchIsUndoneSucceeds` (refused → newer batch undone
 → older batch undone), `rollbackLastReportsNothingWhenEveryBatchIsStale`.
+
+### ⑥ Every remaining engine move is announced
+
+⑤ covered the paths a chat turn and the background learner take. Kaya's second
+review listed the rest: the engine also moves from the Lab card, the Brain card,
+a one-touch Auto Run and a `SYNSYNC1` import, and **none of them called
+`markEngineMutation()`**. A batch stayed `generationAfter == engineGeneration`, so
+`Rollback last batch` would restore its whole-engine checkpoint over whatever the
+reset, bench, gate suite or import had just done to the engine.
+
+| surface | call | what moves the engine |
+| --- | --- | --- |
+| Lab ③ `Teach` | `LabScreen` | `teach(fixture)` ×1 |
+| Lab ③ `Reset` | `LabScreen` | `reset()` |
+| Lab ③ restart | `LabScreen` | `save()` → `reloadFromDisk()` (reset + `nativeDeserialize`) |
+| Lab ③ `Bench run` | `LabScreen` | `reset()` + `teach()` ×3 + 500 steps |
+| Lab ③ `Run gate` | `LabScreen` | `runGate()` — the native suite resets and teaches on its own |
+| Lab ③ overflow probe | `LabScreen` | `overflowTest()` — pushes past the 1024-event ring |
+| Lab ② `Brain` `Reset` | `BrainSection` | `reset(seed)` |
+| Lab ① `Auto Run` | `core/AutoRun.kt` | `resetTransient`, 3× teach, the gates, a bench |
+| Lab ④ `SYNSYNC1 import` | `ui/SyncSection.kt` | `restoreState()` — the file replaces the state |
+
+Each site now wraps its work in `EngineMutations.announce(teacher) { … }`
+(`core/TeacherWiring.kt`, pure Kotlin so the JVM drives it):
+
+    EngineMutations.announce(teacher) { core.runGate() }        // Lab ③
+    EngineMutations.announce(teacher) { …SyncApplier(…).apply(e) }  // Lab ④
+    teacher?.markEngineMutation()                               // Auto Run, once per run
+
+Three rules keep it honest:
+
+- **the mark is in a `finally`** — a bench that threw halfway through its resets or
+  an import that failed after `nativeDeserialize` has still moved the engine, so
+  the caller is never told "that batch is still undoable" because a block threw;
+- **it is deliberately conservative** — the generation moves even when the move
+  was undone (a refused import puts the old state back; Auto Run restores the
+  user's blob in step 6). Refusing a safe undo costs one button press; restoring a
+  checkpoint over a fact Synapse has learned costs the fact;
+- **reads announce nothing** — recall, `captureSnapshot`, `captureEngineState`,
+  the Brain telemetry and the sync preview leave the generation alone, which is
+  what keeps the undo button usable during ordinary use.
+
+`rollbackLast()` now also **names** the reason: when every batch in memory was
+overtaken by an engine move it used to answer `found = false` (the Lab card said
+"nothing queued"); it now answers `found = true, refused = "newer-teach"`, so the
+card says the engine moved after the batch and nothing was undone. With no batch
+at all it still reports `found = false`.
+
+The Lab card's refusal line (en / ko / ja) was widened from "a newer fact was
+taught" to "the engine moved after this batch (a teach, reset, reload or import)",
+because that is now the honest reason.
+
+`SynapseCore`'s class doc names which of its calls move the engine (`teach`,
+`reset`, `resetTransient`, `reloadFromDisk`, `restoreState`, `runGate`,
+`overflowTest`) and which do not (`step`, `setStimulus`, the flags), so a new
+call site has one list to check.
+
+Tests: `TeacherWiringTest.everyEngineMoveOutsideAChatTurnRefusesTheRollbackOfAnOlderBatch`
+(one iteration per row of the table — the batch applied, the move announced, then
+`rollbackLast()` **and** `rollback(batchId)` refused with `"newer-teach"`,
+`entries 0`, `core.restores 0`, the fact kept and the engine still holding the
+move), `announceCountsOneMoveEvenWhenTheBlockThrowsAndRunsWithoutABridge`,
+`aBatchNothingMovedAfterIsStillUndoable` (reads never refuse an undo),
+`TeacherBridgeTest.rollbackLastNamesTheNewerTeachWhenEveryBatchIsStale` and
+`rollbackLastStillReportsNothingWhenThereIsNoBatchAtAll`.
 
 ### What the pass did not change
 

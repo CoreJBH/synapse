@@ -222,5 +222,5 @@
     <string name="teacher_note_off">교사가 꺼져 있습니다 — 대기열은 그대로 둡니다</string>
     <string name="teacher_note_none">대기 중인 항목 없음</string>
     <string name="teacher_note_rollback">되돌림 %1$d건 · 엔진 복원 %2$s</string>
-    <string name="teacher_note_refused">되돌리지 않았습니다 — 이 배치 이후에 새 사실을 배웠기 때문에 체크포인트를 복원하면 그것까지 지워집니다</string>
+    <string name="teacher_note_refused">되돌리지 않았습니다 — 이 배치 이후 엔진이 바뀌었기 때문에(가르치기·초기화·재로드·가져오기) 체크포인트를 복원하면 그 변경까지 지워집니다</string>
 </resources>

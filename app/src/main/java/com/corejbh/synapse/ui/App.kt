@@ -103,6 +103,8 @@ fun SynapseApp(core: SynapseCore, chat: ChatStore) {
                 worker = worker,
                 meta = meta,
                 thermalSample = { SynapseApplication.sampleThermal(context) },
+                // The run moves the engine; the bridge hears about it (§2h ⑥).
+                teacher = app.teacher,
             )
             val fixture = context.getString(R.string.lab_fixture)
             val report = try {

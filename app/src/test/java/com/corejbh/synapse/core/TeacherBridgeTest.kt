@@ -578,19 +578,36 @@ class TeacherBridgeTest {
     }
 
     @Test
-    fun rollbackLastReportsNothingWhenEveryBatchIsStale() {
+    fun rollbackLastNamesTheNewerTeachWhenEveryBatchIsStale() {
         val core = FakeCore()
         val b = bridge(core, ScriptedTeacher(verdict(TeacherVerdictKind.CORRECT, "교정")))
         b.observe("주제 A", userStated = false, reason = OfferReason.POST_TURN)
         val r = b.drain()
+        val stateAfterBatch = core.state.copyOf()
         core.applyCorrection("채팅으로 배운 새 사실")
         b.markEngineMutation()
 
         val undo = b.rollbackLast()
 
-        assertFalse(undo.found)
+        // Nothing was undone, and the answer says *why* instead of "nothing to
+        // roll back": a teach (or a reset / reload / import, §2h ⑤) came after
+        // the batch, so its checkpoint is no longer the engine.
+        assertEquals(TeacherRollbackResult.REFUSED_NEWER_TEACH, undo.refused)
+        assertFalse(undo.ok)
+        assertEquals(0, undo.entries)
+        assertEquals(0, core.restores)
+        assertTrue("the engine keeps the newer teach", !stateAfterBatch.contentEquals(core.state))
         assertEquals("교정", b.memory("주제 A")?.text)
         assertTrue("a stale batch was not silently rolled back", b.rollback(r.batchId).refused.isNotEmpty())
+    }
+
+    @Test
+    fun rollbackLastStillReportsNothingWhenThereIsNoBatchAtAll() {
+        val core = FakeCore()
+        val b = bridge(core, ScriptedTeacher(verdict(TeacherVerdictKind.CORRECT, "교정")))
+        val undo = b.rollbackLast()
+        assertFalse("no batch, nothing to name", undo.found)
+        assertTrue(undo.refused.isEmpty())
     }
 
     // ------------------------------------- ⑤ malformed JSON / schema defence

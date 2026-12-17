@@ -45,6 +45,7 @@ import com.corejbh.synapse.R
 import com.corejbh.synapse.SynapseApplication
 import com.corejbh.synapse.core.BufferLayout
 import com.corejbh.synapse.core.CoreWorker
+import com.corejbh.synapse.core.EngineMutations
 import com.corejbh.synapse.core.FileStateStore
 import com.corejbh.synapse.core.Fixtures
 import com.corejbh.synapse.core.GateResult
@@ -125,7 +126,10 @@ fun LabScreen(
         if (busy) return
         busy = true
         scope.launch {
-            val g = worker.withCore { it.runGate() }
+            // The native suite resets and teaches on its own: an engine move the
+            // teacher bridge has to hear about (HANDOFF §2h ⑥), or an older batch
+            // could restore its checkpoint over it.
+            val g = worker.withCore { c -> EngineMutations.announce(teacher) { c.runGate() } }
             worker.withCore { it.setLearningEnabled(learning) }
             gate = g
             note = context.getString(R.string.lab_gate_done)
@@ -141,23 +145,27 @@ fun LabScreen(
         scope.launch {
             val fixture = context.getString(R.string.lab_fixture)
             val result = worker.withCore { c ->
-                c.setStimulus("benchmark input vector")
-                val samples = LongArray(100)
-                for (i in 0 until 100) {
-                    val t0 = System.nanoTime()
-                    c.step(100)
-                    samples[i] = System.nanoTime() - t0
+                // Bench resets the engine and teaches the fixture three times, so
+                // the bridge is told once, around the whole measurement.
+                EngineMutations.announce(teacher) {
+                    c.setStimulus("benchmark input vector")
+                    val samples = LongArray(100)
+                    for (i in 0 until 100) {
+                        val t0 = System.nanoTime()
+                        c.step(100)
+                        samples[i] = System.nanoTime() - t0
+                    }
+                    samples.sort()
+                    val h = StringBuilder()
+                    for (i in 0 until 3) {
+                        c.reset()
+                        c.teach(fixture)
+                        c.step(500)
+                        h.append(java.lang.Long.toHexString(c.stateHash()))
+                            .append(if (i < 2) " · " else "")
+                    }
+                    Triple(samples[49] / 1000, samples[94] / 1000, h.toString())
                 }
-                samples.sort()
-                val h = StringBuilder()
-                for (i in 0 until 3) {
-                    c.reset()
-                    c.teach(fixture)
-                    c.step(500)
-                    h.append(java.lang.Long.toHexString(c.stateHash()))
-                        .append(if (i < 2) " · " else "")
-                }
-                Triple(samples[49] / 1000, samples[94] / 1000, h.toString())
             }
             bench.p50 = result.first
             bench.p95 = result.second
@@ -260,6 +268,7 @@ fun LabScreen(
                 BrainSection(
                     core = core,
                     worker = worker,
+                    teacher = teacher,
                     expanded = brainExpanded,
                     onToggleExpanded = { brainExpanded = !brainExpanded },
                     pulse = pulse,
@@ -316,7 +325,11 @@ fun LabScreen(
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     LabButton(stringResource(R.string.bench_overflow_run)) {
                         scope.launch {
-                            val coreDropped = worker.withCore { c -> c.overflowTest(1024 + 777) }
+                            // The probe pushes past the event ring, so the engine
+                            // counters moved even though nothing was learned.
+                            val coreDropped = worker.withCore { c ->
+                                EngineMutations.announce(teacher) { c.overflowTest(1024 + 777) }
+                            }
                             val bufferDropped = core.droppedEvents()
                             bench.note = "core=$coreDropped buffer=$bufferDropped"
                         }
@@ -346,7 +359,10 @@ fun LabScreen(
                         busy = true
                         scope.launch {
                             worker.withCore { it.save() }
-                            worker.withCore { it.reloadFromDisk() }
+                            // restart = reset + nativeDeserialize: an engine move.
+                            worker.withCore { c ->
+                                EngineMutations.announce(teacher) { c.reloadFromDisk() }
+                            }
                             refreshStateBytes()
                             note = context.getString(R.string.lab_reloaded, stateBytes)
                             gate = null
@@ -361,14 +377,16 @@ fun LabScreen(
                         scope.launch {
                             val fixture = context.getString(R.string.lab_fixture)
                             val result = worker.withCore { c ->
-                                val serial = c.teach(fixture)
-                                c.save()
-                                var hits = 0
-                                for (i in 0 until 10) {
-                                    c.recall(Fixtures.cues[i])
-                                    if (c.lastSerial() > 0 && c.lastSerial() == serial) hits++
+                                EngineMutations.announce(teacher) {
+                                    val serial = c.teach(fixture)
+                                    c.save()
+                                    var hits = 0
+                                    for (i in 0 until 10) {
+                                        c.recall(Fixtures.cues[i])
+                                        if (c.lastSerial() > 0 && c.lastSerial() == serial) hits++
+                                    }
+                                    serial to hits
                                 }
-                                serial to hits
                             }
                             refreshStateBytes()
                             note = context.getString(R.string.lab_teach_result, result.first, result.second)
@@ -378,7 +396,7 @@ fun LabScreen(
                     LabButton(stringResource(R.string.lab_reset), !busy) {
                         busy = true
                         scope.launch {
-                            worker.withCore { it.reset() }
+                            worker.withCore { c -> EngineMutations.announce(teacher) { c.reset() } }
                             gate = null
                             note = context.getString(R.string.lab_reset_done)
                             busy = false
@@ -575,7 +593,13 @@ fun LabScreen(
                 // explanation, so the card header keeps only the title.
                 subtitle = null,
             ) {
-                SyncSection(core = core, worker = worker, deviceId = deviceId, fileStore = store)
+                SyncSection(
+                    core = core,
+                    worker = worker,
+                    teacher = teacher,
+                    deviceId = deviceId,
+                    fileStore = store,
+                )
             }
 
             Spacer(Modifier.height(24.dp))

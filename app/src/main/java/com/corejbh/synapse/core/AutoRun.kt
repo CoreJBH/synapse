@@ -279,6 +279,7 @@ class AutoRunRunner(
     private val worker: CoreWorker,
     private val meta: AutoRunMeta,
     private val thermalSample: () -> ThermalSample,
+    private val teacher: TeacherBridge? = null,
     private val clock: () -> Long = { System.currentTimeMillis() },
     private val cueCount: Int = 10,
 ) {
@@ -407,6 +408,14 @@ class AutoRunRunner(
             core.save()
         }
         emit(6, "restore engine state", AutoRunStep.State.DONE, "user state untouched")
+
+        // One run reset the engine, taught the fixture three times, ran the
+        // native gate suite and benched it — an engine move the teacher bridge
+        // has to know about (HANDOFF §2h ⑥), even though step 6 put the user's
+        // blob back. Conservative on purpose: if that restore ever failed, the
+        // engine is left in the run's state and an older batch must not restore
+        // its checkpoint over it.
+        teacher?.markEngineMutation()
 
         val reservoir = worker.withCore { core ->
             ReservoirSnapshot(

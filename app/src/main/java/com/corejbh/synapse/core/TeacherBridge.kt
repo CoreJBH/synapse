@@ -1072,11 +1072,28 @@ class TeacherBridge(
     /**
      * Undo the newest batch that can still be undone at the current engine
      * generation — never an older one whose checkpoint would erase a newer teach.
+     *
+     * When every batch has been overtaken by an engine move (a teach, a reset, a
+     * reload, an import — see [EngineMutations]), this answers with the refusal
+     * reason instead of "nothing to roll back", so the Lab card can say *why* the
+     * button did nothing.
      */
     @Synchronized
     fun rollbackLast(): TeacherRollbackResult {
         val last = batches.lastOrNull { it.generationAfter == engineGeneration }
-            ?: return TeacherRollbackResult(0, 0, false, found = false)
+        if (last == null) {
+            // The batches are kept: undoing nothing is reversible by a restart of
+            // the app, but silently dropping the record would not be.
+            val stale = batches.lastOrNull()
+                ?: return TeacherRollbackResult(0, 0, false, found = false)
+            return TeacherRollbackResult(
+                batchId = stale.batchId,
+                entries = 0,
+                engineRestored = false,
+                found = true,
+                refused = TeacherRollbackResult.REFUSED_NEWER_TEACH,
+            )
+        }
         return rollback(last.batchId)
     }
 

@@ -19,6 +19,13 @@ import org.junit.Test
  *      `reference`, so a teacher `PASS` / `CORRECT` could never be applied;
  *   ③ nothing ever drained the queue, so Wake-Sleep never happened.
  *
+ * A second round added a fourth: the engine also moves from the Lab card (teach,
+ * reset, restart, bench, the native gate suite, the overflow probe), from the
+ * Brain card's reset, from a one-touch Auto Run and from a `SYNSYNC1` import, and
+ * none of them told the bridge — so an older batch stayed "undoable" while the
+ * engine under it had changed. [EngineMutations] is the wrapper those call sites
+ * now use, and the tests below walk every one of them.
+ *
  * [TeacherTurnFlow] and [ChatTurnPolicy] are the pure objects the app calls, so
  * these tests drive exactly the production order.
  */
@@ -39,6 +46,10 @@ class TeacherWiringTest {
         var novel = false
         val taught = mutableListOf<String>()
         val events = mutableListOf<String>()
+
+        /** The engine blob a batch checkpoint would restore, and how often it was. */
+        var state = byteArrayOf(1)
+        var restores = 0
 
         override fun captureSnapshot(prompt: String, topic: String): BeforeSnapshot {
             events += "snapshot"
@@ -67,12 +78,36 @@ class TeacherWiringTest {
             serial = taught.size
             scorePpm = 900_000
             novel = false
+            state = state + byteArrayOf(text.length.toByte())
             return taught.size
         }
 
-        override fun captureEngineState(): ByteArray? = null
-        override fun restoreEngineState(bytes: ByteArray): Boolean = false
+        override fun captureEngineState(): ByteArray? = state.copyOf()
+
+        override fun restoreEngineState(bytes: ByteArray): Boolean {
+            state = bytes.copyOf()
+            restores++
+            return true
+        }
+
         override fun flush() {}
+
+        /**
+         * One engine move, as the non-chat call sites perform it on the real
+         * core: each leaves a different state behind, so a checkpoint taken
+         * before it is visibly not the current engine any more.
+         */
+        fun moveEngine(path: String) {
+            when (path) {
+                "Lab reset", "Brain reset" -> { events += "reset"; state = byteArrayOf(0) }
+                "Lab reload" -> { events += "reload"; state = byteArrayOf(7) }
+                "Lab gates" -> { events += "gate"; state = state + byteArrayOf(2) }
+                "Lab overflow" -> { events += "overflow"; state = state + byteArrayOf(3) }
+                "SYNSYNC import" -> { events += "import"; state = byteArrayOf(9, 9) }
+                // Teach, bench and Auto Run all teach the engine.
+                else -> applyCorrection(path)
+            }
+        }
     }
 
     private class ScriptedTeacher(private var raw: String) : TeacherEngine {
@@ -346,5 +381,115 @@ class TeacherWiringTest {
         assertTrue(batch.judged > 0)
         assertEquals("the queue was worked off in one pass", 0, b.pendingCount())
         assertEquals(3, batch.judged)
+    }
+
+    // ---------------------------- ④ every engine move that is not a chat turn
+
+    /**
+     * One entry per call site in `app/src/main` that moves the engine outside a
+     * chat turn. The list is the audit trail: a path added to the app without an
+     * entry here is a path nobody announced.
+     */
+    private val engineMovePaths = listOf(
+        "Lab teach",       // ui/LabScreen.kt — Teach button
+        "Lab reset",       // ui/LabScreen.kt — Reset button
+        "Lab reload",      // ui/LabScreen.kt — restart (save → reloadFromDisk)
+        "Lab bench",       // ui/LabScreen.kt — Bench run (reset + 3× teach)
+        "Lab gates",       // ui/LabScreen.kt — Run gate (nativeRunGate)
+        "Lab overflow",    // ui/LabScreen.kt — overflow probe
+        "Brain reset",     // ui/BrainSection.kt — Brain Reset
+        "SYNSYNC import",  // ui/SyncSection.kt — SyncApplier.apply
+        "Auto Run",        // core/AutoRun.kt — AutoRunRunner
+    )
+
+    @Test
+    fun everyEngineMoveOutsideAChatTurnRefusesTheRollbackOfAnOlderBatch() {
+        for (path in engineMovePaths) {
+            val core = FakeCore()
+            val b = bridge(core, ScriptedTeacher(verdict(TeacherVerdictKind.CORRECT, "교정")))
+            b.observe("주제 A", userStated = false, reason = OfferReason.POST_TURN)
+            val batch = b.drain()
+            assertEquals("$path: the batch taught", 1, batch.applied)
+            val stateAfterBatch = core.state.copyOf()
+
+            // Exactly what the call site now does:
+            //   EngineMutations.announce(teacher) { <the engine work> }
+            EngineMutations.announce(b) { core.moveEngine(path) }
+            assertFalse(
+                "$path: the engine really moved",
+                stateAfterBatch.contentEquals(core.state),
+            )
+
+            // `Rollback last batch` names the reason instead of doing nothing.
+            val last = b.rollbackLast()
+            assertEquals(
+                "$path: rollbackLast refuses the stale batch",
+                TeacherRollbackResult.REFUSED_NEWER_TEACH,
+                last.refused,
+            )
+            assertFalse("$path: rollbackLast undid nothing", last.ok)
+
+            // And the batch itself cannot be forced through either.
+            val refused = b.rollback(batch.batchId)
+            assertEquals(
+                "$path: rollback refuses the stale batch",
+                TeacherRollbackResult.REFUSED_NEWER_TEACH,
+                refused.refused,
+            )
+            assertEquals("$path: no journal entry was undone", 0, refused.entries)
+            assertEquals("$path: the checkpoint was not restored", 0, core.restores)
+            assertEquals("$path: the batch's fact survives", "교정", b.memory("주제 A")?.text)
+            assertEquals(
+                "$path: the engine keeps its move",
+                false,
+                stateAfterBatch.contentEquals(core.state),
+            )
+        }
+    }
+
+    @Test
+    fun announceCountsOneMoveEvenWhenTheBlockThrowsAndRunsWithoutABridge() {
+        val core = FakeCore()
+        val b = bridge(core, RuleBasedTeacher())
+        val before = b.generation()
+
+        EngineMutations.announce(b) { core.moveEngine("Lab reset") }
+        assertEquals(before + 1, b.generation())
+
+        // A bench that died midway, an import that failed after the deserialize:
+        // the engine moved anyway, so the batch must not be called undoable.
+        runCatching {
+            EngineMutations.announce(b) {
+                core.moveEngine("SYNSYNC import")
+                error("half-applied")
+            }
+        }
+        assertEquals(before + 2, b.generation())
+
+        // No bridge (echo mode, or a path reused by a JVM test): the block still runs.
+        var ran = false
+        EngineMutations.announce(null as TeacherBridge?) { ran = true }
+        assertTrue("the engine work still happened", ran)
+        assertEquals(before + 2, b.generation())
+    }
+
+    @Test
+    fun aBatchNothingMovedAfterIsStillUndoable() {
+        val core = FakeCore()
+        val b = bridge(core, ScriptedTeacher(verdict(TeacherVerdictKind.CORRECT, "교정")))
+        b.observe("주제 A", userStated = false, reason = OfferReason.POST_TURN)
+        val batch = b.drain()
+
+        // Reading the engine is not a move: the Brain card, the drawer footer and
+        // the sync preview recall and snapshot all day without announcing anything.
+        core.captureSnapshot("주제 A", "주제 a")
+        b.captureBefore("주제 A")
+
+        val undo = b.rollbackLast()
+        assertTrue("the batch is still undoable", undo.ok)
+        assertEquals(batch.batchId, undo.batchId)
+        assertEquals(1, undo.entries)
+        assertEquals(1, core.restores)
+        assertNull(b.memory("주제 A"))
     }
 }

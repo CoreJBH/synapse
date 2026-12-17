@@ -40,8 +40,10 @@ import com.corejbh.synapse.R
 import com.corejbh.synapse.core.BufferLayout
 import com.corejbh.synapse.core.CoreWorker
 import com.corejbh.synapse.core.DwDelta
+import com.corejbh.synapse.core.EngineMutations
 import com.corejbh.synapse.core.SpikeEvent
 import com.corejbh.synapse.core.SynapseCore
+import com.corejbh.synapse.core.TeacherBridge
 import com.corejbh.synapse.core.logicalStep
 import com.corejbh.synapse.core.orderClassLabel
 import kotlinx.coroutines.delay
@@ -61,6 +63,7 @@ import kotlin.math.abs
 fun BrainSection(
     core: SynapseCore,
     worker: CoreWorker,
+    teacher: TeacherBridge?,
     expanded: Boolean,
     onToggleExpanded: () -> Unit,
     pulse: Int,
@@ -259,7 +262,11 @@ fun BrainSection(
         ControlButton(stringResource(R.string.brain_reset)) {
             running = false
             scope.launch {
-                worker.withCore { it.reset(it.seed()) }
+                // Reset wipes the learned state: the teacher bridge must hear
+                // about it, so no older batch restores a checkpoint over it.
+                worker.withCore { c ->
+                    EngineMutations.announce(teacher) { c.reset(c.seed()) }
+                }
                 trace.clear()
                 refresh()
             }

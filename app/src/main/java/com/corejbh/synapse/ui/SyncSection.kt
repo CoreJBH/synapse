@@ -34,6 +34,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.corejbh.synapse.R
 import com.corejbh.synapse.core.CoreWorker
+import com.corejbh.synapse.core.EngineMutations
 import com.corejbh.synapse.core.FileStateStore
 import com.corejbh.synapse.core.SyncApplyResult
 import com.corejbh.synapse.core.SyncApplier
@@ -44,6 +45,7 @@ import com.corejbh.synapse.core.SyncFormat
 import com.corejbh.synapse.core.SyncNode
 import com.corejbh.synapse.core.SyncPreview
 import com.corejbh.synapse.core.SynapseCore
+import com.corejbh.synapse.core.TeacherBridge
 import com.corejbh.synapse.core.exportEnvelope
 import com.corejbh.synapse.core.isoUtc
 import com.corejbh.synapse.core.localNode
@@ -64,6 +66,7 @@ import kotlinx.coroutines.withContext
 fun SyncSection(
     core: SynapseCore,
     worker: CoreWorker,
+    teacher: TeacherBridge?,
     deviceId: String,
     fileStore: FileStateStore,
 ) {
@@ -146,7 +149,14 @@ fun SyncSection(
         busy = true
         scope.launch {
             val result = worker.withCore { core ->
-                SyncApplier(core.syncPort(), filePort).apply(envelope)
+                // An applied import replaces the whole engine state
+                // (`nativeDeserialize`), so it is announced like any other
+                // engine move: a batch from before it must not be restorable.
+                // A refused import that rolled back is announced too — the
+                // cheap mistake is refusing an undo, not deleting a fact.
+                EngineMutations.announce(teacher) {
+                    SyncApplier(core.syncPort(), filePort).apply(envelope)
+                }
             }
             busy = false
             failed = result !is SyncApplyResult.Applied
