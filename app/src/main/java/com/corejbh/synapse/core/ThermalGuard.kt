@@ -73,6 +73,7 @@ object ThermalGuard {
     const val PAUSE_TEMP_C = 41f
     const val PAUSE_BATTERY_PCT = 20
     const val THERMAL_MODERATE = 2
+    const val THERMAL_LIGHT = 1
     const val THERMAL_SEVERE = 3
 
     // Burst: only while calm (charging or screen off) and comfortably cool.
@@ -115,7 +116,10 @@ object ThermalGuard {
      *  - the battery temperature must be known and below 37 °C — an unreadable
      *    sensor counts as "not safe", because burst is the one mode that raises
      *    the phone's own heat;
-     *  - the thermal service must be NONE / LIGHT (MODERATE already throttled);
+     *  - the thermal service must be a **known** NONE / LIGHT — MODERATE already
+     *    throttled, and an unknown status (`-1`: no thermal service, or below
+     *    API 29) is treated as "not verified cool" because burst is exactly the
+     *    mode that raises the phone's own heat;
      *  - at least 30 % battery unless it is charging (a long burst on a low
      *    battery is a phone that dies in a bag).
      */
@@ -123,7 +127,7 @@ object ThermalGuard {
         if (!(s.charging || !s.screenOn)) return false
         if (s.batteryTempC.isNaN()) return false
         if (s.batteryTempC >= BURST_TEMP_C) return false
-        if (s.thermalStatus >= THERMAL_MODERATE) return false
+        if (s.thermalStatus !in 0..THERMAL_LIGHT) return false
         if (!s.charging && s.batteryLevelPct < BURST_BATTERY_PCT) return false
         return true
     }

@@ -130,6 +130,22 @@ class BurstGuardTest {
     }
 
     @Test
+    fun unknownThermalStatusNeverUnlocksBurst() {
+        // thermalStatus -1 means "no reading" (below API 29, or the thermal
+        // service has no answer). Not verified cool is not cool: burst is the
+        // one mode that raises the phone's own heat, so an unknown status must
+        // fall back to NORMAL on the charger and with the screen off alike.
+        assertEquals(GuardMode.NORMAL, ThermalGuard.decide(sample(status = -1, charging = true)).mode)
+        assertFalse(ThermalGuard.burstAllowed(sample(status = -1, charging = true)))
+        assertEquals(GuardMode.NORMAL, ThermalGuard.decide(sample(status = -1, screenOn = false)).mode)
+        assertFalse(ThermalGuard.burstAllowed(sample(status = -1, screenOn = false)))
+
+        // A known NONE / LIGHT is still allowed: only the unknown case is blocked.
+        assertTrue(ThermalGuard.burstAllowed(sample(status = 0, charging = true)))
+        assertTrue(ThermalGuard.burstAllowed(sample(status = 1, screenOn = false)))
+    }
+
+    @Test
     fun enteringAndLeavingBurstIsVisibleInTheStateMachine() {
         var now = 1_000L
         val m = GuardStateMachine { now }
