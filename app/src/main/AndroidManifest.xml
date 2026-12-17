@@ -14,6 +14,11 @@
          local SNN/HDC learning and writes a checkpoint to filesDir. -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <!-- v0.6.3: PARTIAL_WAKE_LOCK (tag Synapse:BgLearning) keeps the CPU awake only
+         while the background learning loop is active (NORMAL/BURST/THROTTLE). Deep
+         sleep otherwise stalls the loop in a pocket; the lock is released at once on
+         guard Cooldown, user pause/stop, onTimeout, onDestroy and the loop's finally. -->
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
 
     <application
         android:name=".SynapseApplication"

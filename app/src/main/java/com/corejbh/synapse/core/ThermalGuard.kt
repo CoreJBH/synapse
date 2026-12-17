@@ -232,6 +232,7 @@ fun formatBgLearnLine(
     cycle: BgCycle?,
     event: String = "",
     resumedAtMs: Long = 0,
+    wakeHeld: Boolean = false,
 ): String {
     val sb = StringBuilder()
     sb.append(isoUtc(atMs))
@@ -244,6 +245,9 @@ fun formatBgLearnLine(
     // Why the duty cycle is what it is: burst needs charging or a dark screen.
     sb.append(" charge=").append(if (sample.charging) 1 else 0)
     sb.append(" screen=").append(if (sample.screenOn) 1 else 0)
+    // v0.6.3: whether PARTIAL_WAKE_LOCK (Synapse:BgLearning) was held for this line —
+    // Kaya's battery-guard QA reads `wake=0` on Cooldown and `wake=1` while learning.
+    sb.append(" wake=").append(if (wakeHeld) 1 else 0)
     sb.append(" run=").append(decision.runMs)
     sb.append(" rest=").append(decision.restMs)
     sb.append(" cycle=").append(cycleIndex)

@@ -652,8 +652,15 @@ private fun TeacherBlock(teacher: TeacherBridge, worker: CoreWorker, pulse: Int)
     // what makes these rows live: the background learner rehearses and drains on
     // the service's own thread, so nothing on this screen recomposes by itself.
     LaunchedEffect(pulse) {
-        live.refresh()
-        engineState = app.teacherHealth.label()
+        // v0.6.3 ANR fix: never read teacher state on the main thread. status() is
+        // lock-free now (it reads an atomic snapshot), but the refresh also touches
+        // the store/queue/telemetry locks for an instant — on Dispatchers.Default
+        // the frame loop stays clear even while a Qwen judge runs in the background.
+        val label = withContext(Dispatchers.Default) {
+            live.refresh()
+            app.teacherHealth.label()
+        }
+        engineState = label
     }
     val drainTemplate = stringResource(R.string.teacher_note_drain)
     val offNote = stringResource(R.string.teacher_note_off)
@@ -897,6 +904,7 @@ private fun TeacherBlock(teacher: TeacherBridge, worker: CoreWorker, pulse: Int)
         }
         LabButton(stringResource(R.string.teacher_metrics_reset), !busy) {
             app.teacherTelemetry.reset()
+            teacher.refreshStatus()
             live.refresh()
             note = ""
         }

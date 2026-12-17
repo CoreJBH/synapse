@@ -1,4 +1,4 @@
-# HANDOFF — Synapse MVP + Stage 1 + Stage 2 + Stage A + Stage B (+ fix pass) + two-phone sync + the Qwen 0.5B teacher + the in-app model download + the v0.6.2 stop/exit pass (C++17 SNN · LifeHD 2-tier HDC · LSM reservoir · NEON int8 dot · burst learning · fast-check · on-device teacher bridge · **llama.cpp teacher engine with GBNF and telemetry** · **one-button, checksum-verified Qwen download** · Chat + Lab (2 destinations, 4 cards) · Auto Run · Background learning · SYNSYNC1 · approved splash · **live teacher rows · background cycle counter · Stop / Exit from the running state**)
+# HANDOFF — Synapse MVP + Stage 1 + Stage 2 + Stage A + Stage B (+ fix pass) + two-phone sync + the Qwen 0.5B teacher + the in-app model download + the v0.6.2 stop/exit pass + the v0.6.3 wake lock / teacher-ANR pass (C++17 SNN · LifeHD 2-tier HDC · LSM reservoir · NEON int8 dot · burst learning · fast-check · on-device teacher bridge · **llama.cpp teacher engine with GBNF and telemetry** · **one-button, checksum-verified Qwen download** · Chat + Lab (2 destinations, 4 cards) · Auto Run · Background learning · SYNSYNC1 · approved splash · **live teacher rows · background cycle counter · Stop / Exit from the running state** · **PARTIAL_WAKE_LOCK `Synapse:BgLearning` · lock-free teacher status / drain**)
 
 For Kaya and Iris. Everything below is in `CoreJBH/synapse@main`.
 No release was published and `CoreJBH.github.io` was not touched.
@@ -24,6 +24,7 @@ No release was published and `CoreJBH.github.io` was not touched.
 | Single core worker (all native calls serialized) |  `core/AutoRun.kt` (`CoreWorker`) | done |
 | **In-app model download** (one pinned artifact: `.part` → `GGUF` magic + SHA-256 → atomic rename; retry, cancel, progress, `MODEL_READY` on completion) | `teacher/TeacherModelDownload.kt`, Lab ① `TeacherBlock`, `teacher/LlamaTeacher.preload()`, `SynapseApplication.reloadTeacherModel(warmUp)` | done, 21 JVM tests (§2j, v0.6.1) |
 | **v0.6.2 stop / exit + live rows** (Stop a run in flight, Exit from the shade card **and** Lab, live teacher rows, a background cycle counter on the card) | `core/ExitPlan.kt`, `core/BgProgress.kt`, `core/BgCycleGuard.kt`, `core/TeacherLiveStatus.kt`, `ExitApp.kt`, `ui/AutoRunPanel.kt`, `ui/LabScreen.kt`, `bg/BgLearningService.kt`, `MainActivity.kt` | done, 26 JVM tests (§5f) |
+| **v0.6.3 wake lock + teacher ANR fix** (`PARTIAL_WAKE_LOCK` `Synapse:BgLearning` held only while learning and released at once on Cooldown / pause / stop / timeout / destroy / loop `finally`; `TeacherBridge.status()` lock-free via atomic snapshot and `drain()` no longer holds the bridge monitor during `engine.judge(...)`; Lab pulse reads off the main thread) | `core/WakeLockPolicy.kt`, `bg/AndroidWakeLock.kt`, `bg/BgLearningService.kt`, `core/ThermalGuard.kt`, `core/TeacherBridge.kt`, `ui/LabScreen.kt`, `AndroidManifest.xml` | done, 17 JVM tests (§5g) |
 | App | `app/src/main/java/com/corejbh/synapse/**` | **Chat / Lab only** (v0.4.2: Lab holds 4 cards — Auto Run · Brain state · Bench & gates · Sync) |
 | Strings | `res/values`, `res/values-ko`, `res/values-ja` | en / ko / ja, system locale (download states included) |
 | Icon | `res/drawable/ic_launcher_foreground.xml` + background, `mipmap-anydpi-v26/` | black + `#00E5FF` chip + neuron tail |
@@ -1391,6 +1392,84 @@ same `assembleDebug` task), `versionCode 15`, `versionName 0.6.2-teacher`.
 
 ---
 
+## 5g. v0.6.3 — PARTIAL_WAKE_LOCK for background learning, and the teacher ANR fix (0.6.3-teacher)
+
+Two changes in one version, both from JBH's device session on `v0.6.2-teacher`.
+
+### ① Background learning keeps the CPU awake — and only while it learns
+
+A pocketed phone deep-sleeps within seconds and Doze freezes the learning loop.
+JBH's decision: hold `PowerManager.PARTIAL_WAKE_LOCK` (tag `Synapse:BgLearning`)
+while the loop is actually learning, and release it the moment the guard backs
+off. Kaya QAs it next to the battery guard.
+
+| Piece | Where | What it does |
+| --- | --- | --- |
+| permission | `AndroidManifest.xml` | `<uses-permission android:name="android.permission.WAKE_LOCK" />` |
+| pure policy + lease | `core/WakeLockPolicy.kt` (`WakeLockPolicy`, `WakeLockDriver`, `BgWakeLockLease`) | the whole hold/release rules, no Android import, JVM-tested |
+| real driver | `bg/AndroidWakeLock.kt` (`AndroidWakeLockDriver`) | one non-reference-counted `PARTIAL_WAKE_LOCK`, tag `WakeLockPolicy.TAG` = `Synapse:BgLearning`, every acquire with timeout |
+| wiring | `bg/BgLearningService.kt` | `wakeLock.apply(step, decision.mode)` right after `controller.onGuard(...)`, `releaseWakeLock()` in `stopLoop()`, `recordCycleError()`, and the loop coroutine's `finally` |
+
+The rule, in one table:
+
+| State | Lock |
+| --- | --- |
+| `NORMAL`, `BURST`, `THROTTLE` (card `LEARNING`) | **held** — first cycle acquires with the 10-minute timeout, every following cycle re-arms it (`BgWakeLockLease.renew`) |
+| guard `PAUSE` → card `COOLDOWN` (thermal SEVERE+ / ≥ 41 °C / battery < 20 %) | **released in the same cycle**, before the checkpoint write and the 5 s poll; re-acquired when the guard resumes (`NORMAL`/`BURST`/`THROTTLE`) |
+| `ACTION_PAUSE` / `ACTION_STOP` / switch off (`BgCard.NONE`) | **released at once** in `stopForUser` → `stopLoop()` |
+| `onTimeout`, `onDestroy`, Auto Run host (`ACTION_RUN`), run end without resume | **released at once** in `stopLoop()`; the loop's `finally` releases again (idempotent) |
+| a cycle threw (`BgCycleGuard` caught it) | **released** in `recordCycleError` and after the failed attempt, before `ERROR_REST_MS`; the next healthy cycle re-acquires |
+| process killed without `onDestroy` | the 10-minute `acquire(timeout)` timeout lets the system drop it on its own |
+
+`BgWakeLockLease` is idempotent: a second `acquire()` while held calls the driver
+zero times, a `release()` of a lock that is not held calls the driver zero times,
+and a driver that still reports held while the lease flag is clear is released
+too. If the system timeout ever fired under a live lease, the next active cycle
+notices `held == false` and acquires again.
+
+`bg_learn.log` gains one field: `wake=1` while the lock is held, `wake=0` on a
+Cooldown / pause / error line (`formatBgLearnLine(..., wakeHeld = ...)`).
+
+### ② The `v0.6.2` device ANR — the teacher bridge held its monitor across inference
+
+JBH's device: Auto Run PASS, background ON, then **ANR** (app frozen). Root cause
+confirmed in code:
+
+- `TeacherBridge.drain()` was `@Synchronized` and called `engine.judge(...)`
+  (Qwen 0.5B through llama.cpp — seconds to tens of seconds) while holding the
+  `TeacherBridge` monitor;
+- `TeacherBlock`'s `LaunchedEffect(pulse)` called `live.refresh()` →
+  `teacher.status()` **on the main thread every second**, and `status()` was also
+  `@Synchronized` — so the UI thread waited on the judge and Android raised an ANR.
+
+| Fix | Where |
+| --- | --- |
+| `status()` is **lock-free**: `AtomicReference<TeacherStatus>` snapshot, plain read; the engine label is overlaid live from the volatile `TeacherHealth` | `core/TeacherBridge.kt` |
+| `refreshStatus()` rebuilds/publishes the snapshot; called at every state change: `teacherEnabled` setter, `observe`, `recordUserFact`, batch take / each `settleCase` / batch close, `rollback` | `core/TeacherBridge.kt` |
+| `drain()` is no longer `@Synchronized`: a private `drainGate` serializes drains **with each other**; `engine.judge(...)` runs with **no bridge monitor held**; the verdict handling moved into `@Synchronized settleCase(...)` (milliseconds), which only takes the monitor for the parse/calibrate/gate/store/journal step | `core/TeacherBridge.kt` |
+| `observe()`, `pendingCount()`, `rollbackLast()` therefore never wait on an inference | `core/TeacherBridge.kt` |
+| the 1 s Lab tick reads off the main thread: `withContext(Dispatchers.Default) { live.refresh(); app.teacherHealth.label() }`; the telemetry-reset button calls `teacher.refreshStatus()` | `ui/LabScreen.kt` |
+
+### Tests (17 new, `testDebugUnitTest` = 293, 0 failures)
+
+| Test | Pins |
+| --- | --- |
+| `WakeLockPolicyTest` (15) | tag `Synapse:BgLearning` + 10-min timeout + active modes only; NORMAL / BURST / THROTTLE acquire with the timeout; guard Cooldown (thermal and battery) releases in the same cycle and resume re-acquires; user PAUSE / STOP and switch-off release at once; onDestroy / loop `finally` release; a throwing cycle still releases in `finally`; duplicate acquire/release are idempotent; a drifted driver is still released; each cycle renews the timeout instead of re-acquiring; a system timeout is recovered on the next active cycle; `bg_learn.log` carries `wake=1/0`; not held while the loop is stopped or the switch is off |
+| `TeacherBridgeTest.statusReturnsWithin50MsWhileASlowJudgeIsRunning` | a judge blocked on a latch (held > 500 ms) on another thread: `status()` from a second thread returns in **< 50 ms** and reports the engine even before the drain returns |
+| `TeacherBridgeTest.observePendingCountAndRollbackDoNotWaitForASlowJudge` | `observe()` still queues, `pendingCount()` and `rollbackLast()` return in **< 50 ms** while the judge is blocked; the case queued mid-judge is still pending afterwards |
+
+`./tools/run_cpp_tests.sh` (full gate), `./tools/fast_check.sh`,
+`./gradlew testDebugUnitTest assembleDebug --offline`: all pass; debug APK
+**15.1 MB** (15,092,353 B), `versionCode 16`, `versionName 0.6.3-teacher`.
+
+**Owed on the phone** (nobody should claim these from the JVM): a real pocket /
+screen-off run with `dumpsys power | grep Synapse` showing `Synapse:BgLearning`
+held in NORMAL/BURST and gone in Cooldown, pause, stop and after process death;
+the battery cost per hour; and a real Qwen 0.5B background drain while the Lab
+card is open, with no ANR and live rows moving.
+
+---
+
 ## 3. JNI (`core/SynapseNative.kt` ↔ `jni_bridge.cpp`)
 
 One global engine for the process; `SynapseCore` wraps it.
@@ -1870,6 +1949,17 @@ and the fixed order makes all 14 pass.
 ## 6. Verified vs still owed
 
 **Verified here**
+- **v0.6.3 wake lock + teacher ANR fix (§5g): 17 JVM tests** — `WakeLockPolicyTest`
+  (15) pins the `PARTIAL_WAKE_LOCK` contract over the exact policy/lease/guard/
+  controller classes the service runs (active modes only, same-cycle release on
+  guard Cooldown, user pause/stop, onDestroy, `finally` after a throw, idempotency,
+  10-minute renew per cycle, system-timeout recovery, `wake=1/0` log field), and
+  `TeacherBridgeTest` adds two concurrency regressions: `status()` returns in
+  < 50 ms while `engine.judge(...)` is blocked > 500 ms, and `observe()` /
+  `pendingCount()` / `rollbackLast()` do not wait for the judge either.
+  `testDebugUnitTest`: **293 tests, 0 failures**; `./tools/run_cpp_tests.sh` (full
+  gate) and `./tools/fast_check.sh` pass; `assembleDebug` builds a 15.1 MB arm64
+  debug APK at `versionCode 16` / `0.6.3-teacher`.
 - **In-app model download (§2j): 21 JVM tests** — the published digest and size
   as constants, a clean download (progress monotone, 100 % at the end, `.part`
   gone, one request), an intact copy adopted with zero requests, a damaged copy

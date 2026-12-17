@@ -2,6 +2,7 @@ package com.corejbh.synapse.core
 
 import java.util.ArrayDeque
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicReference
 
 /**
  * Stage B — on-device teacher bridge.
@@ -685,6 +686,40 @@ class TeacherBridge(
     private var lastBatchId = 0L
 
     /**
+     * v0.6.3 ANR fix: `status()` is read from the Lab UI thread every second.
+     * It used to be `@Synchronized`, so it waited on the bridge monitor that
+     * [drain] held for the whole of `engine.judge(...)` (a Qwen 0.5B inference:
+     * seconds to tens of seconds) — the main thread blocked and Android raised
+     * an ANR. The numbers now live in this atomic snapshot: [status] is a plain
+     * lock-free read, and [refreshStatus] publishes a new snapshot after every
+     * state change.
+     */
+    private val statusSnapshot = AtomicReference<TeacherStatus>()
+
+    /**
+     * Serializes drains **with each other** only. The bridge monitor (`this`)
+     * guards short state mutations; this gate is held across `engine.judge(...)`
+     * so two drains cannot judge the same queue at once, while status(),
+     * observe(), pendingCount() and rollbackLast() stay free.
+     */
+    private val drainGate = Any()
+
+    /** Per-batch tallies collected by [settleCase] under the bridge monitor. */
+    private class BatchTally {
+        var applied = 0
+        var quarantined = 0
+        var blocked = 0
+        var rejected = 0
+        var reinforced = 0
+        var parseFailures = 0
+        var mutated = false
+    }
+
+    init {
+        statusSnapshot.set(buildStatus())
+    }
+
+    /**
      * How many times the engine was changed by a `teach` since the process
      * started, counting every path: a drain's CORRECT, a chat turn's own teach and
      * a background rehearsal (both announced by [markEngineMutation]).
@@ -700,6 +735,7 @@ class TeacherBridge(
         set(value) {
             store.setEnabled(value)
             store.save()
+            refreshStatus()
         }
 
     /**
@@ -764,6 +800,7 @@ class TeacherBridge(
         if (!worthAsking || !teacherEnabled) {
             store.counters.skipped++
             store.save()
+            refreshStatus()
             return null
         }
 
@@ -777,6 +814,7 @@ class TeacherBridge(
         val accepted = queue.offer(case)
         if (accepted) store.counters.enqueued++ else store.counters.skipped++
         store.save()
+        refreshStatus()
         return if (accepted) case else null
     }
 
@@ -785,6 +823,7 @@ class TeacherBridge(
     fun recordUserFact(topic: String, text: String) {
         store.putUserExplicit(TeacherKeys.of(topic), text, clock())
         store.save()
+        refreshStatus()
     }
 
     /**
@@ -817,8 +856,31 @@ class TeacherBridge(
     @Synchronized
     fun journalFor(batchId: Long): List<TeacherJournalEntry> = store.journalFor(batchId)
 
+    /**
+     * What the bridge believes right now, **without taking any lock**.
+     *
+     * v0.6.3 (ANR fix): this used to be `@Synchronized` — and therefore waited
+     * on [drain]'s `engine.judge(...)`, blocking the Lab UI thread for seconds to
+     * tens of seconds. It is now a plain read of the atomic snapshot that
+     * [refreshStatus] keeps current; only the engine label is overlaid live (the
+     * health fields are volatile) so a model load or reload shows on the next tick.
+     */
+    fun status(): TeacherStatus {
+        val snap = statusSnapshot.get()
+        val currentEngine = health?.stateLabel ?: engine.name
+        return if (snap.engineState == currentEngine) snap else snap.copy(engineState = currentEngine)
+    }
+
+    /** Recompute and publish the lock-free [status] snapshot. Call after any state change. */
     @Synchronized
-    fun status(): TeacherStatus = TeacherStatus(
+    fun refreshStatus(): TeacherStatus {
+        val next = buildStatus()
+        statusSnapshot.set(next)
+        return next
+    }
+
+    /** Called with the bridge monitor held (or at construction). */
+    private fun buildStatus(): TeacherStatus = TeacherStatus(
         enabled = teacherEnabled,
         pending = queue.size(),
         quarantine = quarantine.size(),
@@ -849,237 +911,281 @@ class TeacherBridge(
      *
      * With the teacher off this is a no-op that leaves the queue untouched — the
      * queue is the teacher's work list, not the engine's.
+     *
+     * v0.6.3 ANR fix: this is no longer `@Synchronized`. `engine.judge(...)` — a
+     * Qwen 0.5B inference that takes seconds to tens of seconds — runs with
+     * **no TeacherBridge monitor held**; only the short bookkeeping around it
+     * takes the monitor ([settleCase], the batch close) and [drainGate] keeps two
+     * drains from overlapping. So status(), observe(), pendingCount() and
+     * rollbackLast() from other threads never wait for an inference.
      */
-    @Synchronized
     fun drain(limit: Int = 8): TeacherBatchResult {
         if (limit <= 0) return TeacherBatchResult(0, !teacherEnabled, 0, 0, 0, 0, 0, 0, 0)
-        if (!teacherEnabled) return TeacherBatchResult(0, true, 0, 0, 0, 0, 0, 0, 0)
-        val cases = queue.take(limit)
-        if (cases.isEmpty()) return TeacherBatchResult(0, false, 0, 0, 0, 0, 0, 0, 0)
+        synchronized(drainGate) {
+            if (!teacherEnabled) return TeacherBatchResult(0, true, 0, 0, 0, 0, 0, 0, 0)
 
-        val batchId = maxOf(clock(), lastBatchId + 1)
-        lastBatchId = batchId
-        // ③ thermal & memory: the phone's state the teacher starts this batch from.
-        telemetry.onBatchStart(thermal(), memory())
-        val engineState = core.captureEngineState()
-        val entries = ArrayList<TeacherJournalEntry>()
+            // Short monitor section: take the batch and number it.
+            val taken = takeBatch(limit)
+            if (taken == null) {
+                refreshStatus()
+                return TeacherBatchResult(0, false, 0, 0, 0, 0, 0, 0, 0)
+            }
+            val cases = taken.first
+            val batchId = taken.second
 
-        var applied = 0
-        var quarantined = 0
-        var blocked = 0
-        var rejected = 0
-        var reinforced = 0
-        var parseFailures = 0
-        var mutated = false
+            // ③ thermal & memory: the phone's state the teacher starts this batch from.
+            telemetry.onBatchStart(thermal(), memory())
+            val engineState = core.captureEngineState()
+            val entries = ArrayList<TeacherJournalEntry>()
+            val tally = BatchTally()
+            refreshStatus()
 
-        for (case in cases) {
-            store.counters.judged++
-            val startedNs = System.nanoTime()
-            val raw = runCatching { engine.judge(case) }.getOrElse { "" }
-            val latencyMs = (System.nanoTime() - startedNs) / 1_000_000
-            val signal = runCatching { engine.lastSignal() }.getOrNull()
-            val rawForAudit = if (raw.length <= RAW_CAP) raw else raw.take(RAW_CAP)
+            for (case in cases) {
+                val startedNs = System.nanoTime()
+                // NO bridge monitor here: this is the seconds-long llama.cpp call
+                // that used to freeze the Lab UI thread through status().
+                val raw = runCatching { engine.judge(case) }.getOrElse { "" }
+                val latencyMs = (System.nanoTime() - startedNs) / 1_000_000
+                val signal = runCatching { engine.lastSignal() }.getOrNull()
+                val rawForAudit = if (raw.length <= RAW_CAP) raw else raw.take(RAW_CAP)
 
-            val parsed = TeacherVerdictParser.parse(raw)
-            if (parsed is TeacherParse.Rejected) {
-                parseFailures++
-                rejected++
-                telemetry.onCall(
-                    TeacherCallRecord(
-                        engine = engine.name,
-                        latencyMs = signal?.latencyMs?.takeIf { it > 0 } ?: latencyMs,
-                        generatedTokens = signal?.tokens ?: 0,
-                        meanLogprob = signal?.meanLogprob,
-                        rawPpm = 0,
-                        calibratedPpm = 0,
-                        kind = null,
-                        malformed = true,
-                    )
-                )
-                quarantine.add(
-                    TeacherQuarantineEntry(
-                        topic = case.before.topic,
-                        text = "",
-                        reason = parsed.reason,
-                        confidencePpm = 0,
-                        rewardPpm = 0,
-                        atMs = clock(),
-                        raw = rawForAudit,
-                    )
-                )
-                continue
+                settleCase(case, raw, rawForAudit, latencyMs, signal, batchId, entries, tally)
+                refreshStatus()
             }
 
-            val parsedVerdict = (parsed as TeacherParse.Accepted).verdict
-            // ① confidence calibration: what the teacher claimed vs what the gate
-            // will see. The gate itself keeps comparing with 0.65 ppm.
-            val confidencePpm = calibrator.calibrate(parsedVerdict, case, signal)
-            val verdict = parsedVerdict.copy(confidencePpm = confidencePpm)
-            fun keep(reason: String) = quarantine.add(
-                TeacherQuarantineEntry(
-                    topic = case.before.topic,
-                    text = verdict.correction,
-                    reason = reason,
-                    confidencePpm = verdict.confidencePpm,
-                    rewardPpm = verdict.rewardPpm,
-                    atMs = clock(),
-                    raw = rawForAudit,
-                )
-            )
+            if (tally.mutated) core.flush()
 
+            // Every applied CORRECT called `applyCorrection` (= a teach), so the
+            // engine moved by exactly one generation this batch. A batch that taught
+            // nothing leaves the generation where it was.
+            val result = synchronized(this) {
+                val generationBefore = engineGeneration
+                if (tally.applied > 0) engineGeneration++
+                val generationAfter = engineGeneration
+
+                store.counters.applied += tally.applied
+                store.counters.quarantined += tally.quarantined
+                store.counters.blockedUser += tally.blocked
+                store.counters.rejected += tally.rejected
+                store.counters.reinforced += tally.reinforced
+                store.counters.parseFailures += tally.parseFailures
+                store.save()
+
+                batches.addLast(BatchRecord(batchId, engineState, entries, generationBefore, generationAfter))
+                while (batches.size > BATCH_MEMORY) batches.removeFirst()
+
+                TeacherBatchResult(
+                    batchId = batchId,
+                    disabled = false,
+                    judged = cases.size,
+                    applied = tally.applied,
+                    quarantined = tally.quarantined,
+                    blockedUser = tally.blocked,
+                    rejected = tally.rejected,
+                    reinforced = tally.reinforced,
+                    parseFailures = tally.parseFailures,
+                )
+            }
+
+            // ③ what the batch cost the phone: thermal after, footprint after.
+            telemetry.onBatchEnd(thermal(), memory())
+            refreshStatus()
+            logLine?.invoke(
+                "engine=${engine.name} state=${health?.stateLabel ?: "-"} batch=$batchId " +
+                    "judged=${cases.size} applied=${result.applied} quarantined=${result.quarantined} " +
+                    "rejected=${result.rejected} parse=${result.parseFailures} " + telemetry.report()
+            )
+            return result
+        }
+    }
+
+    /** Take up to [limit] cases and give the batch its id, under the bridge monitor. */
+    @Synchronized
+    private fun takeBatch(limit: Int): Pair<List<TeacherCase>, Long>? {
+        val cases = queue.take(limit)
+        if (cases.isEmpty()) return null
+        val id = maxOf(clock(), lastBatchId + 1)
+        lastBatchId = id
+        return cases to id
+    }
+
+    /**
+     * Settle one judged case under the bridge monitor — parse, calibrate, gate,
+     * store, journal, tally. Never calls `engine.judge`; the caller has already
+     * done that with the monitor clear. Runs in milliseconds, so a concurrent
+     * observe()/rollbackLast() only waits for this, never for an inference.
+     */
+    @Synchronized
+    private fun settleCase(
+        case: TeacherCase,
+        raw: String,
+        rawForAudit: String,
+        latencyMs: Long,
+        signal: TeacherSignal?,
+        batchId: Long,
+        entries: MutableList<TeacherJournalEntry>,
+        tally: BatchTally,
+    ) {
+        store.counters.judged++
+        val parsed = TeacherVerdictParser.parse(raw)
+        if (parsed is TeacherParse.Rejected) {
+            tally.parseFailures++
+            tally.rejected++
             telemetry.onCall(
                 TeacherCallRecord(
                     engine = engine.name,
                     latencyMs = signal?.latencyMs?.takeIf { it > 0 } ?: latencyMs,
                     generatedTokens = signal?.tokens ?: 0,
                     meanLogprob = signal?.meanLogprob,
-                    rawPpm = parsedVerdict.confidencePpm,
-                    calibratedPpm = confidencePpm,
-                    kind = verdict.kind,
-                    malformed = false,
+                    rawPpm = 0,
+                    calibratedPpm = 0,
+                    kind = null,
+                    malformed = true,
                 )
             )
+            quarantine.add(
+                TeacherQuarantineEntry(
+                    topic = case.before.topic,
+                    text = "",
+                    reason = parsed.reason,
+                    confidencePpm = 0,
+                    rewardPpm = 0,
+                    atMs = clock(),
+                    raw = rawForAudit,
+                )
+            )
+            return
+        }
 
-            // A teacher may never hand itself an authority it does not have. Both
-            // USER_EXPLICIT and SYNAPSE_MEMORY are claims about *facts*; the
-            // teacher's only legitimate tag for its own text is TEACHER_HINT.
-            if (verdict.originTag !in TeacherVerdictSchema.APPLICABLE_TAGS) {
-                rejected++
-                keep("claimed-authority")
-                continue
+        val parsedVerdict = (parsed as TeacherParse.Accepted).verdict
+        // ① confidence calibration: what the teacher claimed vs what the gate
+        // will see. The gate itself keeps comparing with 0.65 ppm.
+        val confidencePpm = calibrator.calibrate(parsedVerdict, case, signal)
+        val verdict = parsedVerdict.copy(confidencePpm = confidencePpm)
+        fun keep(reason: String) = quarantine.add(
+            TeacherQuarantineEntry(
+                topic = case.before.topic,
+                text = verdict.correction,
+                reason = reason,
+                confidencePpm = verdict.confidencePpm,
+                rewardPpm = verdict.rewardPpm,
+                atMs = clock(),
+                raw = rawForAudit,
+            )
+        )
+
+        telemetry.onCall(
+            TeacherCallRecord(
+                engine = engine.name,
+                latencyMs = signal?.latencyMs?.takeIf { it > 0 } ?: latencyMs,
+                generatedTokens = signal?.tokens ?: 0,
+                meanLogprob = signal?.meanLogprob,
+                rawPpm = parsedVerdict.confidencePpm,
+                calibratedPpm = confidencePpm,
+                kind = verdict.kind,
+                malformed = false,
+            )
+        )
+
+        // A teacher may never hand itself an authority it does not have. Both
+        // USER_EXPLICIT and SYNAPSE_MEMORY are claims about *facts*; the
+        // teacher's only legitimate tag for its own text is TEACHER_HINT.
+        if (verdict.originTag !in TeacherVerdictSchema.APPLICABLE_TAGS) {
+            tally.rejected++
+            keep("claimed-authority")
+            return
+        }
+
+        when (verdict.kind) {
+            TeacherVerdictKind.REJECT -> {
+                tally.rejected++
+                keep("verdict-reject")
             }
 
-            when (verdict.kind) {
-                TeacherVerdictKind.REJECT -> {
-                    rejected++
-                    keep("verdict-reject")
-                }
+            TeacherVerdictKind.UNCERTAIN -> {
+                tally.quarantined++
+                keep("uncertain")
+            }
 
-                TeacherVerdictKind.UNCERTAIN -> {
-                    quarantined++
-                    keep("uncertain")
-                }
-
-                TeacherVerdictKind.PASS -> {
-                    if (verdict.confidencePpm < TeacherVerdictSchema.CONFIDENCE_GATE_PPM) {
-                        quarantined++
-                        keep("confidence-below-gate")
+            TeacherVerdictKind.PASS -> {
+                if (verdict.confidencePpm < TeacherVerdictSchema.CONFIDENCE_GATE_PPM) {
+                    tally.quarantined++
+                    keep("confidence-below-gate")
+                } else {
+                    val current = store.get(case.before.topic)
+                    if (current != null && current.originTag == OriginTag.USER_EXPLICIT) {
+                        tally.blocked++
+                        keep("user-explicit")
+                    } else if (current != null) {
+                        val next = current.copy(
+                            confidencePpm = maxOf(current.confidencePpm, verdict.confidencePpm),
+                            rewardPpm = clampReward(current.rewardPpm, verdict.rewardPpm),
+                            updatedAtMs = clock(),
+                        )
+                        store.put(next)
+                        val entry = TeacherJournalEntry(batchId, next.topic, current, next)
+                        store.addJournal(entry)
+                        entries += entry
+                        tally.reinforced++
+                        tally.mutated = true
                     } else {
-                        val current = store.get(case.before.topic)
-                        if (current != null && current.originTag == OriginTag.USER_EXPLICIT) {
-                            blocked++
-                            keep("user-explicit")
-                        } else if (current != null) {
-                            val next = current.copy(
-                                confidencePpm = maxOf(current.confidencePpm, verdict.confidencePpm),
-                                rewardPpm = clampReward(current.rewardPpm, verdict.rewardPpm),
-                                updatedAtMs = clock(),
-                            )
-                            store.put(next)
-                            val entry = TeacherJournalEntry(batchId, next.topic, current, next)
-                            store.addJournal(entry)
-                            entries += entry
-                            reinforced++
-                            mutated = true
-                        } else {
-                            // Nothing stored to reward: the PASS is honest but inert.
-                            reinforced++
-                        }
+                        // Nothing stored to reward: the PASS is honest but inert.
+                        tally.reinforced++
                     }
                 }
+            }
 
-                TeacherVerdictKind.CORRECT -> {
-                    when {
-                        // Kaya's gate: < 0.65 is quarantined, promotions stay 0.
-                        verdict.confidencePpm < TeacherVerdictSchema.CONFIDENCE_GATE_PPM -> {
-                            quarantined++
-                            keep("confidence-below-gate")
-                        }
+            TeacherVerdictKind.CORRECT -> {
+                when {
+                    // Kaya's gate: < 0.65 is quarantined, promotions stay 0.
+                    verdict.confidencePpm < TeacherVerdictSchema.CONFIDENCE_GATE_PPM -> {
+                        tally.quarantined++
+                        keep("confidence-below-gate")
+                    }
 
-                        verdict.correction.isBlank() -> {
-                            rejected++
-                            keep("blank-correction")
-                        }
+                    verdict.correction.isBlank() -> {
+                        tally.rejected++
+                        keep("blank-correction")
+                    }
 
-                        else -> {
-                            val current = store.get(case.before.topic)
-                            if (current != null && current.originTag == OriginTag.USER_EXPLICIT) {
-                                blocked++
-                                keep("user-explicit")
+                    else -> {
+                        val current = store.get(case.before.topic)
+                        if (current != null && current.originTag == OriginTag.USER_EXPLICIT) {
+                            tally.blocked++
+                            keep("user-explicit")
+                        } else {
+                            val serial = core.applyCorrection(verdict.correction)
+                            if (serial < 0) {
+                                // The engine refused (learning off): nothing was promoted.
+                                tally.rejected++
+                                keep("engine-refused")
+                                return
+                            }
+                            val next = TeacherMemory(
+                                topic = case.before.topic,
+                                text = verdict.correction,
+                                originTag = OriginTag.TEACHER_HINT,
+                                confidencePpm = verdict.confidencePpm,
+                                rewardPpm = verdict.rewardPpm,
+                                updatedAtMs = clock(),
+                                serial = serial,
+                            )
+                            val put = store.put(next)
+                            if (put.stored) {
+                                val entry = TeacherJournalEntry(batchId, next.topic, put.previous, next)
+                                store.addJournal(entry)
+                                entries += entry
+                                tally.applied++
+                                tally.mutated = true
                             } else {
-                                val serial = core.applyCorrection(verdict.correction)
-                                if (serial < 0) {
-                                    // The engine refused (learning off): nothing was promoted.
-                                    rejected++
-                                    keep("engine-refused")
-                                    continue
-                                }
-                                val next = TeacherMemory(
-                                    topic = case.before.topic,
-                                    text = verdict.correction,
-                                    originTag = OriginTag.TEACHER_HINT,
-                                    confidencePpm = verdict.confidencePpm,
-                                    rewardPpm = verdict.rewardPpm,
-                                    updatedAtMs = clock(),
-                                    serial = serial,
-                                )
-                                val put = store.put(next)
-                                if (put.stored) {
-                                    val entry = TeacherJournalEntry(batchId, next.topic, put.previous, next)
-                                    store.addJournal(entry)
-                                    entries += entry
-                                    applied++
-                                    mutated = true
-                                } else {
-                                    blocked++
-                                    keep("user-explicit")
-                                }
+                                tally.blocked++
+                                keep("user-explicit")
                             }
                         }
                     }
                 }
             }
         }
-
-        if (mutated) core.flush()
-
-        // Every applied CORRECT called `applyCorrection` (= a teach), so the
-        // engine moved by exactly one generation this batch. A batch that taught
-        // nothing leaves the generation where it was.
-        val generationBefore = engineGeneration
-        if (applied > 0) engineGeneration++
-        val generationAfter = engineGeneration
-
-        store.counters.applied += applied
-        store.counters.quarantined += quarantined
-        store.counters.blockedUser += blocked
-        store.counters.rejected += rejected
-        store.counters.reinforced += reinforced
-        store.counters.parseFailures += parseFailures
-        store.save()
-
-        batches.addLast(BatchRecord(batchId, engineState, entries, generationBefore, generationAfter))
-        while (batches.size > BATCH_MEMORY) batches.removeFirst()
-
-        // ③ what the batch cost the phone: thermal after, footprint after.
-        telemetry.onBatchEnd(thermal(), memory())
-        logLine?.invoke(
-            "engine=${engine.name} state=${health?.stateLabel ?: "-"} batch=$batchId " +
-                "judged=${cases.size} applied=$applied quarantined=$quarantined " +
-                "rejected=$rejected parse=$parseFailures " + telemetry.report()
-        )
-
-        return TeacherBatchResult(
-            batchId = batchId,
-            disabled = false,
-            judged = cases.size,
-            applied = applied,
-            quarantined = quarantined,
-            blockedUser = blocked,
-            rejected = rejected,
-            reinforced = reinforced,
-            parseFailures = parseFailures,
-        )
     }
 
     /**
@@ -1144,6 +1250,7 @@ class TeacherBridge(
         // batch's teaching, so the generation stays where it is and says so.
         store.counters.rolledBack++
         store.save()
+        refreshStatus()
         return TeacherRollbackResult(batchId, restoredEntries, engineRestored, found = true)
     }
 

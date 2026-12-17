@@ -31,6 +31,7 @@ import com.corejbh.synapse.core.RunHandoff
 import com.corejbh.synapse.core.BgSession
 import com.corejbh.synapse.core.BgSessionGate
 import com.corejbh.synapse.core.BgStep
+import com.corejbh.synapse.core.BgWakeLockLease
 import com.corejbh.synapse.core.CoreWorker
 import com.corejbh.synapse.core.GuardDecision
 import com.corejbh.synapse.core.GuardMode
@@ -98,6 +99,15 @@ import java.io.File
  * Each cycle and each transition is appended to `filesDir/bg_learn.log` with app
  * version, seed, thermal status, battery temperature, pause reason and the
  * teach/recall result.
+ *
+ * **v0.6.3 — the wake lock.** A phone in a pocket deep-sleeps within seconds and
+ * freezes this loop with it, so while the loop is actually learning
+ * (NORMAL / BURST / THROTTLE) the service holds a `PARTIAL_WAKE_LOCK` named
+ * `Synapse:BgLearning` through [BgWakeLockLease]. It is released in the same
+ * cycle the guard returns Cooldown (thermal / battery), on a user pause or stop,
+ * on `onTimeout`, on `onDestroy`, after a cycle that threw, and in the loop's
+ * `finally` — and re-acquired when the loop resumes. Every acquire carries a
+ * 10-minute timeout, re-armed each cycle, so a killed process cannot leak it.
  */
 class BgLearningService : Service() {
 
@@ -139,6 +149,9 @@ class BgLearningService : Service() {
     private var pendingUserPause = false
     private val machine = GuardStateMachine()
     private lateinit var controller: BgLearningController
+
+    /** v0.6.3: the one PARTIAL_WAKE_LOCK (Synapse:BgLearning), held only while learning. */
+    private lateinit var wakeLock: BgWakeLockLease
     private var cycleIndex = 0
     private var lastCycle: BgCycle? = null
 
@@ -158,7 +171,17 @@ class BgLearningService : Service() {
         // The persisted switch is the only memory that survives process death,
         // and it is what tells a sticky restart apart from a user pause.
         controller = BgLearningController(BgLearningSwitch.isEnabled(this))
+        wakeLock = BgWakeLockLease(AndroidWakeLockDriver(this))
     }
+
+    /** Release the wake lock now; safe before `onCreate` finished and on any thread. */
+    private fun releaseWakeLock() {
+        if (!::wakeLock.isInitialized) return
+        runCatching { wakeLock.release() }
+    }
+
+    private fun wakeLockHeld(): Boolean =
+        ::wakeLock.isInitialized && runCatching { wakeLock.held }.getOrDefault(false)
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -328,18 +351,29 @@ class BgLearningService : Service() {
         // that has not counted a cycle yet reads `#0` instead of nothing.
         BgProgressBoard.onStart()
         job = scope.launch {
-            while (isActive && !stopping) {
-                // v0.6.2: any throw inside one cycle used to end this coroutine,
-                // leaving the service alive with a "Learning" card over a loop
-                // that had died — JBH's "실행 중만 뜨고 안 돌아감". A failed pass is
-                // recorded (card, Lab, `bg_learn.log`) and the next one runs.
-                val finished = BgCycleGuard.attempt(
-                    cycle = cycleIndex,
-                    body = { cycleOnce() },
-                    onFail = { cycle, t -> recordCycleError(cycle, t) },
-                )
-                // A failing cycle must never become a hot loop.
-                if (!finished) delay(ERROR_REST_MS)
+            try {
+                while (isActive && !stopping) {
+                    // v0.6.2: any throw inside one cycle used to end this coroutine,
+                    // leaving the service alive with a "Learning" card over a loop
+                    // that had died — JBH's "실행 중만 뜨고 안 돌아감". A failed pass is
+                    // recorded (card, Lab, `bg_learn.log`) and the next one runs.
+                    val finished = BgCycleGuard.attempt(
+                        cycle = cycleIndex,
+                        body = { cycleOnce() },
+                        onFail = { cycle, t -> recordCycleError(cycle, t) },
+                    )
+                    // A failing cycle must never become a hot loop — and it must not
+                    // leave the CPU awake while the loop only sits in ERROR_REST_MS.
+                    // The next healthy cycle re-acquires in `cycleOnce`.
+                    if (!finished) {
+                        releaseWakeLock()
+                        delay(ERROR_REST_MS)
+                    }
+                }
+            } finally {
+                // The loop is gone — cancelled (pause / stop / timeout / run host),
+                // destroyed, or ended by `stopping` — so the lock goes with it.
+                releaseWakeLock()
             }
         }
     }
@@ -350,6 +384,20 @@ class BgLearningService : Service() {
         val sample = SynapseApplication.sampleThermal(this@BgLearningService)
         val decision = machine.update(sample)
         val step = controller.onGuard(decision.mode)
+
+        // A pause / stop that landed while this cycle was sampling the phone has
+        // already released the lock; never take it again on the way out.
+        if (stopping) {
+            releaseWakeLock()
+            return
+        }
+        // v0.6.3: hold PARTIAL_WAKE_LOCK only while learning (NORMAL/BURST/THROTTLE).
+        // LEARNING acquires (first cycle) or re-arms the 10-min timeout (each cycle);
+        // COOLDOWN (thermal / battery guard pause) and NONE release it right here,
+        // before the checkpoint write and the 5 s poll.
+        // A wake-lock failure (a revoked permission, a weird OEM) is recorded by the
+        // cycle guard; it must not stop the learning cycle itself.
+        runCatching { wakeLock.apply(step, decision.mode, loopRunning = !stopping) }
 
         when (step.card) {
             BgCard.NONE -> {
@@ -400,6 +448,9 @@ class BgLearningService : Service() {
      * say so on the card and in Lab instead of sitting on "Learning" forever.
      */
     private fun recordCycleError(cycle: Int, t: Throwable) {
+        // Release first: the error line in `bg_learn.log` says wake=0, and a
+        // throwing cycle never leaves the CPU awake while the loop rests.
+        releaseWakeLock()
         val message = BgCycleGuard.describe(t)
         BgProgressBoard.onError(message)
         runCatching {
@@ -422,6 +473,10 @@ class BgLearningService : Service() {
     private fun stopLoop() {
         job?.cancel()
         job = null
+        // v0.6.3: immediate release on every caller of stopLoop — user pause/stop
+        // (stopForUser), onTimeout (handleTimeout), onDestroy, and the Auto Run host
+        // taking the service. Idempotent with the loop's own `finally`.
+        releaseWakeLock()
         // The loop is gone; the counts stay, so "it ran 42 cycles" survives the
         // stop and a card that reappears starts from a visible number.
         BgProgressBoard.onStop()
@@ -705,6 +760,7 @@ class BgLearningService : Service() {
             cycle = cycle,
             event = event,
             resumedAtMs = resumedAtMs,
+            wakeHeld = wakeLockHeld(),
         )
         val file = File(filesDir, LOG_NAME)
         try {

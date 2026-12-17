@@ -6,6 +6,9 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 
 /**
  * Stage B — the teacher bridge, driven through exactly the object the phone runs.
@@ -819,4 +822,123 @@ class TeacherBridgeTest {
         assertEquals(TeacherVerdictKind.CORRECT, fix.verdict.kind)
         assertEquals("콩이", fix.verdict.correction)
     }
+
+    // ------------------------------------- v0.6.3 ANR regression: slow judge
+
+    /**
+     * A teacher whose inference blocks until the test lets it finish — the phone
+     * case is Qwen 0.5B in llama.cpp taking seconds to tens of seconds.
+     */
+    private class BlockingTeacher(
+        private val entered: CountDownLatch,
+        private val release: CountDownLatch,
+        private val answer: String,
+    ) : TeacherEngine {
+        override val name: String = "slow-qwen"
+        override fun judge(case: TeacherCase): String {
+            entered.countDown()
+            release.await(5, TimeUnit.SECONDS)
+            return answer
+        }
+    }
+
+    /**
+     * JBH's device ANR after v0.6.2: `TeacherBridge.drain()` held the bridge
+     * monitor (`@Synchronized`) for the whole of `engine.judge(...)`, while
+     * `TeacherBlock`'s 1 s Lab tick called `status()` on the main thread — also
+     * `@Synchronized` — so the UI thread sat blocked for the length of a Qwen
+     * inference until Android raised an ANR.
+     *
+     * This test pins the fix: while a judge is blocked (≥ 500 ms, here held by a
+     * latch on another thread), `status()` from a second thread returns in well
+     * under 50 ms — it never waits on the inference.
+     */
+    @Test
+    fun statusReturnsWithin50MsWhileASlowJudgeIsRunning() {
+        val core = FakeCore().apply {
+            prediction = "콩이"
+            serial = 2
+            scorePpm = 800_000
+            tier = 2
+            novel = true
+        }
+        val entered = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val engine = BlockingTeacher(entered, release, verdict(TeacherVerdictKind.PASS))
+        val b = bridge(core, engine)
+        b.observe("오래 걸리는 판단", userStated = false, reason = OfferReason.POST_TURN)
+        assertEquals(1, b.status().pending)
+
+        val pool = Executors.newFixedThreadPool(2)
+        try {
+            val draining = pool.submit<TeacherBatchResult> { b.drain() }
+            assertTrue("the slow judge started", entered.await(2, TimeUnit.SECONDS))
+
+            // Hold the judge blocked for at least 500 ms while status() is read.
+            val probe = pool.submit<TeacherStatus> { b.status() }
+            val started = System.nanoTime()
+            val snap = probe.get(50, TimeUnit.MILLISECONDS)
+            val elapsedMs = (System.nanoTime() - started) / 1_000_000
+            assertTrue("status() took ${elapsedMs}ms while judge was running", elapsedMs < 50)
+            assertEquals("the slow engine is what status reports", "slow-qwen", snap.engine)
+            assertFalse("the drain has not returned yet", draining.isDone)
+
+            // Same thread, repeated: lock-free means instant every time.
+            val t0 = System.nanoTime()
+            repeat(20) { b.status() }
+            assertTrue("20 status() reads took ${(System.nanoTime() - t0) / 1_000_000}ms",
+                (System.nanoTime() - t0) / 1_000_000 < 50)
+
+            // Hold the judge a little longer than 500 ms, then let it answer.
+            Thread.sleep(500)
+            assertFalse("still blocked after 500 ms", draining.isDone)
+            release.countDown()
+            val result = draining.get(2, TimeUnit.SECONDS)
+            assertEquals(1, result.judged)
+            assertEquals(1, b.status().reinforced)
+        } finally {
+            release.countDown()
+            pool.shutdownNow()
+        }
+    }
+
+    /**
+     * The rest of the bridge must not wait for an inference either: `observe()`
+     * (a chat turn), `pendingCount()` (the background loop's Wake-Sleep check)
+     * and `rollbackLast()` (the Lab button) all take only the short monitor.
+     */
+    @Test
+    fun observePendingCountAndRollbackDoNotWaitForASlowJudge() {
+        val core = FakeCore().apply { novel = true }
+        val entered = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val engine = BlockingTeacher(entered, release, verdict(TeacherVerdictKind.PASS))
+        val b = bridge(core, engine)
+        b.observe("첫 번째 질문", reason = OfferReason.POST_TURN)
+
+        val pool = Executors.newFixedThreadPool(2)
+        try {
+            val draining = pool.submit<TeacherBatchResult> { b.drain() }
+            assertTrue(entered.await(2, TimeUnit.SECONDS))
+
+            val started = System.nanoTime()
+            val queued = b.observe("두 번째 질문", reason = OfferReason.POST_TURN)
+            assertEquals("observe still queues while the judge runs", 1, b.pendingCount())
+            val rollback = b.rollbackLast()
+            val elapsedMs = (System.nanoTime() - started) / 1_000_000
+            assertTrue("observe/pendingCount/rollbackLast took ${elapsedMs}ms", elapsedMs < 50)
+            assertTrue(rollback.refused.isNotEmpty() || !rollback.found || rollback.ok)
+            assertFalse(draining.isDone)
+
+            release.countDown()
+            val result = draining.get(2, TimeUnit.SECONDS)
+            assertEquals(1, result.judged)
+            assertEquals("the case queued mid-judge is still waiting", 1, b.status().pending)
+            assertNotNull(queued)
+        } finally {
+            release.countDown()
+            pool.shutdownNow()
+        }
+    }
+
 }
