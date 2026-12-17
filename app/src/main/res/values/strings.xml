@@ -116,6 +116,12 @@
     <string name="auto_run_copied">Copied</string>
     <string name="auto_run_saved">Log saved: %1$s</string>
     <string name="auto_run_idle">Not run yet.</string>
+    <string name="auto_run_stop">Stop</string>
+    <string name="auto_run_stopped">stopped by you — the engine went back to your saved state</string>
+    <string name="bg_exit">Exit</string>
+    <string name="bg_exit_note">Stops the run and background learning, then closes Synapse.</string>
+    <string name="bg_cycles">cycles %1$d · last %2$s ago · %3$s</string>
+    <string name="bg_cycle_error">%1$d cycle(s) failed · last: %2$s</string>
     <string name="bg_title">Background auto-learning</string>
     <string name="bg_toggle_on">on</string>
     <string name="bg_toggle_off">off</string>

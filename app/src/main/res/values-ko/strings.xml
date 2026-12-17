@@ -116,6 +116,12 @@
     <string name="auto_run_copied">복사됨</string>
     <string name="auto_run_saved">로그 저장됨: %1$s</string>
     <string name="auto_run_idle">아직 실행하지 않았습니다.</string>
+    <string name="auto_run_stop">중지</string>
+    <string name="auto_run_stopped">중지했어요 — 엔진은 저장해 둔 상태로 되돌렸어요</string>
+    <string name="bg_exit">종료</string>
+    <string name="bg_exit_note">실행과 백그라운드 학습을 멈추고 Synapse를 닫아요.</string>
+    <string name="bg_cycles">사이클 %1$d회 · 마지막 %2$s 전 · %3$s</string>
+    <string name="bg_cycle_error">사이클 %1$d회 실패 · 마지막: %2$s</string>
     <string name="bg_title">백그라운드 자동 학습</string>
     <string name="bg_toggle_on">켜짐</string>
     <string name="bg_toggle_off">꺼짐</string>

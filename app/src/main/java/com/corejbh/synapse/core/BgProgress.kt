@@ -1,0 +1,132 @@
+package com.corejbh.synapse.core
+
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+
+/**
+ * What the background learner is *actually* doing, as one number-bearing object.
+ *
+ * JBH's on-device report was "알림 카드 표시 중인데 실행 중만 뜨고 안 돌아감. 대기 0,
+ * 추론 시간 0": a card that says "Learning" is not evidence that a cycle ever
+ * ran, because the card only restates the guard's decision. This object is the
+ * evidence — a counter that can only move when [com.corejbh.synapse.bg.BgLearningService]
+ * finishes a cycle, the wall-clock time of the last one, the duty cycle it ran
+ * under, and the last cycle that *failed*.
+ *
+ * Two surfaces read the same values ([BgProgressBoard.state]):
+ *
+ *  - the notification's detail line, `run 100 ms · rest 1000 ms · #7`
+ *    ([duty]);
+ *  - the Lab panel under the switch (`cycles #7 · last 2 s ago`).
+ *
+ * Pure Kotlin (no Android, no native core), so `BgProgressTest` runs the same
+ * arithmetic the phone runs.
+ */
+data class BgProgress(
+    /** True between the loop starting and it being stopped. */
+    val learning: Boolean = false,
+    /** Finished cycles since the loop started. Only a real cycle moves it. */
+    val cycles: Int = 0,
+    /** `System.currentTimeMillis()` of the last finished cycle, 0 = none yet. */
+    val lastCycleAtMs: Long = 0L,
+    /** The guard mode the last cycle ran under (NORMAL / BURST / THROTTLE). */
+    val mode: GuardMode = GuardMode.NORMAL,
+    val runMs: Long = 0L,
+    val restMs: Long = 0L,
+    /** Cycles that threw and were contained — the loop kept going. */
+    val errors: Int = 0,
+    /** Why the last of those threw, for the card and the Lab line. */
+    val lastError: String = "",
+) {
+
+    /** `run 100 ms · rest 1000 ms · #7` — the card's detail line. */
+    fun duty(): String = duty(mode, runMs, restMs, cycles)
+
+    /** True while a cycle has never finished, so a card cannot claim progress. */
+    val neverRan: Boolean get() = cycles == 0
+
+    companion object {
+        /** The one duty-cycle format: card detail and Lab line never drift apart. */
+        fun duty(mode: GuardMode, runMs: Long, restMs: Long, cycles: Int): String = buildString {
+            // Burst is the one mode the shade should call by name: it learns four
+            // times harder than NORMAL, and that is worth seeing.
+            if (mode == GuardMode.BURST) append("burst · ")
+            append("run $runMs ms · rest $restMs ms")
+            append(" · #$cycles")
+        }
+    }
+}
+
+/**
+ * The process-wide holder the service writes and the UI reads.
+ *
+ * An `object` on purpose: the service and the activity are different components
+ * that share one process and one engine ([com.corejbh.synapse.SynapseApplication]),
+ * so they must also share one progress record — a second copy would be a second
+ * truth.
+ */
+object BgProgressBoard {
+
+    private val _state = MutableStateFlow(BgProgress())
+    val state: StateFlow<BgProgress> = _state.asStateFlow()
+
+    /** The loop is up: a card may now say it is learning, with no cycle behind it yet. */
+    fun onStart(mode: GuardMode = GuardMode.NORMAL, runMs: Long = 0L, restMs: Long = 0L) {
+        _state.update {
+            it.copy(learning = true, mode = mode, runMs = runMs, restMs = restMs)
+        }
+    }
+
+    /**
+     * One *finished* cycle. This is the only place [BgProgress.cycles] moves, so
+     * the number on the card is a fact about completed work.
+     *
+     * The count lives here, not in the service's own `cycleIndex`, so it can only
+     * ever go up: a service the system restarted mid-day would otherwise take the
+     * card from `#42` back to `#1`, which reads like the work was lost.
+     */
+    fun onCycle(
+        mode: GuardMode,
+        runMs: Long,
+        restMs: Long,
+        atMs: Long = System.currentTimeMillis(),
+    ) {
+        _state.update {
+            it.copy(
+                learning = true,
+                cycles = it.cycles + 1,
+                lastCycleAtMs = atMs,
+                mode = mode,
+                runMs = runMs,
+                restMs = restMs,
+            )
+        }
+    }
+
+    /**
+     * A cycle threw and was contained. Recorded instead of thrown, so a phone
+     * that keeps failing says so on the card and in Lab instead of showing a
+     * frozen "Learning" over a loop that died.
+     */
+    fun onError(message: String, atMs: Long = System.currentTimeMillis()) {
+        _state.update {
+            it.copy(
+                errors = it.errors + 1,
+                lastError = message,
+                lastCycleAtMs = atMs,
+            )
+        }
+    }
+
+    /** The loop is gone; the counts stay, so "it ran 42 cycles" survives the stop. */
+    fun onStop() {
+        _state.update { it.copy(learning = false) }
+    }
+
+    /** Test / fresh-install reset. */
+    fun reset() {
+        _state.value = BgProgress()
+    }
+}

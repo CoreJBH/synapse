@@ -1,4 +1,4 @@
-# HANDOFF — Synapse MVP + Stage 1 + Stage 2 + Stage A + Stage B (+ fix pass) + two-phone sync + the Qwen 0.5B teacher + the in-app model download (C++17 SNN · LifeHD 2-tier HDC · LSM reservoir · NEON int8 dot · burst learning · fast-check · on-device teacher bridge · **llama.cpp teacher engine with GBNF and telemetry** · **one-button, checksum-verified Qwen download** · Chat + Lab (2 destinations, 4 cards) · Auto Run · Background learning · SYNSYNC1 · approved splash)
+# HANDOFF — Synapse MVP + Stage 1 + Stage 2 + Stage A + Stage B (+ fix pass) + two-phone sync + the Qwen 0.5B teacher + the in-app model download + the v0.6.2 stop/exit pass (C++17 SNN · LifeHD 2-tier HDC · LSM reservoir · NEON int8 dot · burst learning · fast-check · on-device teacher bridge · **llama.cpp teacher engine with GBNF and telemetry** · **one-button, checksum-verified Qwen download** · Chat + Lab (2 destinations, 4 cards) · Auto Run · Background learning · SYNSYNC1 · approved splash · **live teacher rows · background cycle counter · Stop / Exit from the running state**)
 
 For Kaya and Iris. Everything below is in `CoreJBH/synapse@main`.
 No release was published and `CoreJBH.github.io` was not touched.
@@ -23,6 +23,7 @@ No release was published and `CoreJBH.github.io` was not touched.
 | Background auto-learning + thermal/battery guard | `bg/BgLearningService.kt`, `bg/BgLearningSwitch.kt`, `core/BgLearningController.kt`, `core/ThermalGuard.kt`, `SynapseApplication.kt` | done, guard + pause contract unit-tested |
 | Single core worker (all native calls serialized) |  `core/AutoRun.kt` (`CoreWorker`) | done |
 | **In-app model download** (one pinned artifact: `.part` → `GGUF` magic + SHA-256 → atomic rename; retry, cancel, progress, `MODEL_READY` on completion) | `teacher/TeacherModelDownload.kt`, Lab ① `TeacherBlock`, `teacher/LlamaTeacher.preload()`, `SynapseApplication.reloadTeacherModel(warmUp)` | done, 21 JVM tests (§2j, v0.6.1) |
+| **v0.6.2 stop / exit + live rows** (Stop a run in flight, Exit from the shade card **and** Lab, live teacher rows, a background cycle counter on the card) | `core/ExitPlan.kt`, `core/BgProgress.kt`, `core/BgCycleGuard.kt`, `core/TeacherLiveStatus.kt`, `ExitApp.kt`, `ui/AutoRunPanel.kt`, `ui/LabScreen.kt`, `bg/BgLearningService.kt`, `MainActivity.kt` | done, 26 JVM tests (§5f) |
 | App | `app/src/main/java/com/corejbh/synapse/**` | **Chat / Lab only** (v0.4.2: Lab holds 4 cards — Auto Run · Brain state · Bench & gates · Sync) |
 | Strings | `res/values`, `res/values-ko`, `res/values-ja` | en / ko / ja, system locale (download states included) |
 | Icon | `res/drawable/ic_launcher_foreground.xml` + background, `mipmap-anydpi-v26/` | black + `#00E5FF` chip + neuron tail |
@@ -1272,8 +1273,8 @@ engine controls for the whole run, so a second writer cannot start.
 
 ### Tests at handoff
 
-`testDebugUnitTest`: **250 tests, 0 failures**, of which `TeacherModelDownloadTest`
-is 21. Re-checked by mutation: disabling the SHA-256 comparison fails
+`testDebugUnitTest`: **276 tests, 0 failures** (250 at 0.6.1; the v0.6.2 pass adds
+26 — §5f), of which `TeacherModelDownloadTest` is 21. Re-checked by mutation: disabling the SHA-256 comparison fails
 `aWrongChecksumIsRefused…`; disabling the magic check fails
 `aFileWithoutTheGgufMagic…`.
 
@@ -1285,6 +1286,106 @@ tested; the phone is the missing instrument.
 - **No resume.** An interrupted download starts from zero (the `.part` is
   deleted on failure). Correct, and 469 MB is a minute on Wi-Fi — but a `Range`
   resume is the obvious next step if the owner downloads on mobile data.
+
+---
+
+## 5f. v0.6.2 — the card that said "Learning", and the missing way out (0.6.2-teacher)
+
+JBH's two reports on `v0.6.1-teacher`:
+
+1. **"모델 준비 완료, 백그라운드 ON, 알림 카드 표시 중인데 실행 중만 뜨고 안 돌아감.
+   대기 0, 추론 시간 0. 원인 확인해."**
+2. **"Synapse에 종료 기능도 넣어. 실행 중 상태에서도 끌 수 있어야 해."**
+
+### ① "실행 중만 뜨고 안 돌아감" — three separate causes, one symptom
+
+| # | Cause | Where the bug was | Fix |
+| --- | --- | --- | --- |
+| a | **the reader was a photograph** | `ui/LabScreen.kt` `TeacherBlock`: `var status by remember { mutableStateOf(teacher.status()) }` — read at composition, never again. A service that rehearsed (`TeacherTurnFlow.rehearsal`) and drained (`WakeSleep.drain`) all night left `pending 0 · p50 0 · applied 0` on screen | `core/TeacherLiveStatus` owns the reading; `LaunchedEffect(pulse)` (the same 1 s Lab tick that moves the thermal badge) calls `refresh()` and re-reads `teacherHealth.label()` |
+| b | **the loop died silently** | `bg/BgLearningService.startLoop()` ran `runCycle()` straight inside its `while`: any throw (a JNI `Error`, a checkpoint write) ended the coroutine, and the card stayed on "Learning" over a dead loop | `core/BgCycleGuard.attempt` contains every throw (`CancellationException` is rethrown, or `stopLoop()` could not stop the service), `recordCycleError` publishes `cycle #N failed · <reason>` and writes `event=error` to `bg_learn.log`, and the loop waits `ERROR_REST_MS` (2 s) so a failing pass cannot spin |
+| c | **nothing counted** | the card only restated the guard's decision (`run 100 ms · rest 1000 ms`) and Lab had no cycle at all | `core/BgProgress` + `BgProgressBoard` (a process-wide `StateFlow`): `cycles`, `lastCycleAtMs`, the mode it ran under, `errors`, `lastError`. The card detail and the Lab line are **one function**, `BgProgress.duty(...)` → `run 100 ms · rest 1000 ms · #7` |
+| d | **Kaya's finding: the switch was off** | `TeacherMemoryStore.enabled` defaults to `false` (kept for the unit tests), so a phone that downloaded 469 MB or imported a `.gguf` still queued nothing — the same frozen zeros, for a different reason | `TeacherBlock` turns the teacher on at the moment a model becomes usable: `DownloadState.Ready` and a successful SAF import both call `enableTeacher()` (`teacher.teacherEnabled = true`, the button's `enabled` state, one `refresh()`) |
+
+A cycle counts as finished only **after** its own log line (`BgProgressBoard.onCycle`
+is the last statement of `runCycle`), so the number on the card is a fact about
+completed work, not an intention. The count lives in the board and not in the
+service's `cycleIndex`, so a sticky restart continues from `#42` instead of
+falling back to `#1`; `onStop()` keeps it, so "it ran 42 cycles" survives the loop.
+
+What each surface now says:
+
+| Surface | Before | Now |
+| --- | --- | --- |
+| Shade card (learning) | `Learning` / `run 100 ms · rest 1000 ms` | `Learning` / `run 100 ms · rest 1000 ms · #7`, `burst · run 400 ms · rest 100 ms · #3` in burst, `cycle #7 failed · <reason>` when one threw |
+| Lab ① teacher rows | `pending 0`, `p50 0`, `applied 0` forever | re-read every second: 대기 / 추론 시간 p50·p95 / 적용 / 격리 / engine state |
+| Lab ① background row | nothing | `사이클 #7 · 마지막 2 s 전 · run 100 ms · rest 1000 ms · #7` (localised frame, the technical part is the card's own line), plus `N사이클 실패 · 마지막: <reason>` |
+
+### ② 종료 — the way out that works from the running state
+
+The app had no exit, and its two half-ways-out were each a dead end: the card's
+Pause only stopped the *learning loop* (and does not exist on an Auto Run card),
+and closing the activity left the foreground service learning in the shade.
+
+**Stop (Auto Run, within the app).** `AutoRunPanel` shows a red **Stop** while a run
+is in flight → `AutoRunHost.stop()` cancels the run's `Job`. Cancelling is the
+whole stop, because `AutoRunRunner` now owns the other half:
+
+```
+run():
+  savedBlob = worker.withCore { snapshotState() }      // the user's engine, before step 1
+  try    { announceAutoRun(teacher) { runBody(...) } }
+  catch (t) {
+      withContext(NonCancellable) {                    // a cancelled coroutine would
+          worker.withCore { restoreState(savedBlob); save() }   // throw before this ran
+          onStep(0, 6, "stopped", FAILED, "engine restored to your saved state")
+      }
+      throw t
+  }
+```
+
+So "Stop" means *you are where you were*: the bench fixture and the three teaches
+never survive a run that was cut at step 3. `AutoRunHost`'s `finally` releases the
+card (`ACTION_RUN_END`) and `_stopped` makes the panel say so instead of showing an
+empty log over a dead step list.
+
+**Exit (종료).** Two surfaces, one sequence, and the sequence is decided by
+`core/ExitPlanner` (pure Kotlin, `ExitPlanTest`):
+
+| # | Step | What it is |
+| --- | --- | --- |
+| ① | `CANCEL_RUN` | `AutoRunHost.stop()` — the runner restores and saves the user's engine |
+| ② | `STOP_LEARNING` | `ACTION_STOP` to `BgLearningService`: **the user-pause path** — atomic checkpoint (`core.save()`), card 4101 swept (`STOP_FOREGROUND_REMOVE` + `NotificationManager.cancel`), the switch persisted **OFF** (`BgLearningSwitch.setEnabled(this, false)`), `stopSelf()`; a STOP that arrives at a service whose loop never ran now checkpoints before it stops too |
+| ③ | `FINISH_TASK` | `Activity.finishAndRemoveTask()`, always last |
+
+`hosted` / `cardPosted` / `learningOn` / `runRunning` decide which steps are in the
+plan (a run card left in the shade with the switch off still gets ②, because a card
+that outlives "exit" is the bug this pass is for). Surface wiring:
+
+| Surface | How it reaches the plan |
+| --- | --- |
+| Lab ① background panel | `Exit` button → `AppExit.run(activity)` directly |
+| Shade card, **both** kinds | a new `Exit` action → `PendingIntent.getActivity(MainActivity, ACTION_EXIT)`; a service cannot `finishAndRemoveTask()`, so → `MainActivity.onCreate` / `onNewIntent` runs `AppExit.run(this)` and composes nothing for that launch |
+
+The learning card keeps `Pause` **and** gains `Exit`; the Auto Run card, which had
+no action at all, now has `Exit`. `MainActivity.onPause` no longer saves the engine
+while a run is in flight (that write would have persisted the fixture); the run's
+own restore is the save.
+
+Strings: `auto_run_stop`, `auto_run_stopped`, `bg_exit`, `bg_exit_note`, `bg_cycles`,
+`bg_cycle_error` — `en` / `ko` / `ja`, and all three files carry the same key set.
+
+### Tests (26 new, `testDebugUnitTest` = 276, 0 failures)
+
+| Test | Pins |
+| --- | --- |
+| `BgProgressTest` (9) | a loop that has not cycled reads `#0` (not "alive"); each finished cycle moves the counter and its wall clock; stopping keeps the counts and a restarted loop continues at `#43`; a failing cycle is recorded, not thrown away; `run 100 ms · rest 1000 ms · #7` and `burst · … · #3`; the instance and the static format cannot disagree; `reset()` |
+| `BgCycleGuardTest` (5) | a good cycle is not a failure; a throwing cycle is contained **and the next one runs**; an `UnsatisfiedLinkError` (a JNI `Error`, not an `Exception`) is contained too; `CancellationException` is rethrown and not counted; the reason falls back to the type name |
+| `ExitPlanTest` (8) | every combination of run / hosted / switch / card → the ordered steps; cancel first, finish last, one of each; a run card in the shade with the switch off is still swept; a checkpoint is owed exactly when the loop owned the engine; Kaya's five exit checks mapped onto the plan |
+| `TeacherLiveStatusTest` (4) | the first value is the composition read; a background cycle (queue → judge) shows up **on the next tick, not before**; one read per tick whatever the recompositions; the engine label moves from `rule-based-device (no model…)` to the model's label |
+
+`./tools/run_cpp_tests.sh` (full gate), `./tools/fast_check.sh`,
+`./gradlew testDebugUnitTest assembleDebug --offline`: all pass; the debug APK is
+**15.3 MB** (15,254,865 B), `versionCode 15`, `versionName 0.6.2-teacher`.
 
 ---
 
@@ -1778,9 +1879,19 @@ and the fixed order makes all 14 pass.
   before any request, a cancel mid-file leaving no `.part` and no model, a second
   concurrent download refused (`BUSY`), a real localhost HTTP socket for `200`
   and `206`, and the two ends of the `MODEL_READY` transition through
-  `LlamaTeacher.preload()`. `testDebugUnitTest`: **250 tests, 0 failures**;
+  `LlamaTeacher.preload()`. `testDebugUnitTest`: **276 tests, 0 failures**;
   `./tools/run_cpp_tests.sh` (full gate) and `./tools/fast_check.sh` pass;
   `assembleDebug` builds a 15.1 MB arm64 debug APK.
+- **v0.6.2 stop/exit + live rows (§5f): 26 JVM tests** — the background cycle
+  counter and the one duty format (`run 100 ms · rest 1000 ms · #7`), a failing
+  cycle contained instead of killing the loop (an `Error` too, and
+  `CancellationException` still rethrown), the exit plan over every combination of
+  run / hosted / switch / card with cancel first and finish last, a run card left
+  in the shade still swept, and the teacher rows proving that a background cycle
+  (`rehearsal` → drain) shows up **on the next 1 s tick** — and that one read per
+  tick is all it takes. The engine restore on a stopped run is in
+  `AutoRunRunner`'s `NonCancellable` catch (a bench run has no JVM double), so it
+  is compiled and reviewed, not driven by a unit test — §7 keeps it owed.
 - **Teacher engine (§2i): 42 JVM tests + 1 C++ gate (28 checks)** — `LlamaTeacherTest`
   (model missing / engine missing / not-a-GGUF / load failure all fall back with
   the right state and no crash, one load per file, a new file reloads once, the
@@ -1924,6 +2035,19 @@ and the fixed order makes all 14 pass.
   the app can fetch that file itself (§2j), and **that download is tested on the
   JVM, not on a phone**: a real 469 MB over Wi-Fi and over mobile, a network
   switch mid-file, and the resulting `MODEL_READY` are still owed.
+- **Stop / Exit is proven on the JVM, not on a phone.** `ExitPlanTest` pins the
+  order and the conditions and `BgProgressTest`/`BgCycleGuardTest` pin the loop's
+  bookkeeping, but nobody has yet pressed Stop mid-bench, or Exit from the shade
+  card with a hosted run alive, and watched the card 4101 disappear and
+  `finishAndRemoveTask()` close the task. The one thing not unit-tested at all is
+  `AutoRunRunner`'s restore on cancellation (it needs a native engine): it is the
+  same `snapshotState`/`restoreState` pair step 6 already uses.
+- **Exit from the card opens `MainActivity` for an instant.** A service cannot
+  `finishAndRemoveTask()`, so the card's Exit item is an activity intent
+  (`ACTION_EXIT`, `SINGLE_TOP | CLEAR_TOP`) that runs the sequence before anything
+  is composed. An app-switcher flash on a very slow launch is possible; the
+  alternative (a service that stops learning and leaves the activity alone) would
+  not close the task the user asked to close.
 - **The download does not resume.** A dropped connection restarts from zero (the
   `.part` is deleted). Correct, but a `Range` resume is the next step if the
   owner downloads on mobile data.

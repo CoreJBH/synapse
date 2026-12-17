@@ -1,6 +1,7 @@
 package com.corejbh.synapse
 
 import android.Manifest
+import android.content.Intent
 import android.graphics.Color
 import android.os.Build
 import android.os.Bundle
@@ -80,6 +81,14 @@ class MainActivity : ComponentActivity() {
         // background (API < 31). From here Compose owns the surface: drop the
         // bitmap so it can never flash behind the app on a redraw.
         window.setBackgroundDrawableResource(R.color.synapse_black)
+        // The shade card's Exit item opens this activity carrying ACTION_EXIT —
+        // a service cannot `finishAndRemoveTask()`, so the whole sequence runs
+        // here instead: cancel the run, checkpoint + sweep the card + stop the
+        // service, then close the task. Nothing is composed for this launch.
+        if (AppExit.isExit(intent)) {
+            AppExit.run(this)
+            return
+        }
         setContent {
             SynapseTheme {
                 Surface(modifier = Modifier.fillMaxSize(), color = SynapseBlack) {
@@ -93,6 +102,16 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
+    }
+
+    /**
+     * An exit request while the activity is already up (the card was tapped with
+     * Synapse in front of the user): same sequence, same place.
+     */
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        if (AppExit.isExit(intent)) AppExit.run(this)
     }
 
     override fun onResume() {
@@ -110,8 +129,13 @@ class MainActivity : ComponentActivity() {
 
     override fun onPause() {
         super.onPause()
-        // Learned weights and memories survive process death.
-        if (::core.isInitialized) core.save()
+        // Learned weights and memories survive process death — but a run owns the
+        // engine while it is in flight, and saving here would persist the bench
+        // fixture it is halfway through. `AutoRunRunner` puts the user's own blob
+        // back and saves that (step 6, or the stop/failure restore), so the save
+        // below is skipped until the run is really over.
+        val running = (application as SynapseApplication).autoRun.running.value
+        if (::core.isInitialized && !running) core.save()
     }
 
     /**

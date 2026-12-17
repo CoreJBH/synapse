@@ -16,12 +16,16 @@ import androidx.core.app.NotificationCompat
 import com.corejbh.synapse.BuildConfig
 import com.corejbh.synapse.MainActivity
 import com.corejbh.synapse.R
+import com.corejbh.synapse.AppExit
 import com.corejbh.synapse.SynapseApplication
 import com.corejbh.synapse.core.BgCard
 import com.corejbh.synapse.core.BgCommand
 import com.corejbh.synapse.core.BgCycle
+import com.corejbh.synapse.core.BgCycleGuard
 import com.corejbh.synapse.core.BgDuty
 import com.corejbh.synapse.core.BgLearningController
+import com.corejbh.synapse.core.BgProgress
+import com.corejbh.synapse.core.BgProgressBoard
 import com.corejbh.synapse.core.BgRunHandoff
 import com.corejbh.synapse.core.RunHandoff
 import com.corejbh.synapse.core.BgSession
@@ -244,6 +248,11 @@ class BgLearningService : Service() {
             // build no longer knows: only keep going if the switch is still on.
             else -> BgCommand.SYSTEM_RESTART
         }
+        // Whether anything was actually on before this command: an exit sends
+        // ACTION_STOP whatever the switch says, and a pause that turned nothing
+        // off must not leave a `pause` line in `bg_learn.log` (the same rule
+        // `LearningCommandPlan.atRunEnd` follows).
+        val wasOn = controller.userEnabled
         val step = controller.apply(command)
         val plan = LearningCommandPlan.of(step, controller.userEnabled, hostedRun = runHost)
         BgLearningSwitch.setEnabled(this, plan.switchOn)
@@ -254,7 +263,7 @@ class BgLearningService : Service() {
             // ACTION_RUN_END — hiding the card here is what used to kill the run's
             // swipe protection, and saving here is what used to land a checkpoint
             // between the run's own `withCore` calls.
-            pendingUserPause = true
+            pendingUserPause = wasOn
             return START_STICKY
         }
         if (plan.stopNow) {
@@ -315,55 +324,107 @@ class BgLearningService : Service() {
     // ------------------------------------------------------------- the loop
     private fun startLoop() {
         if (job?.isActive == true) return
+        // The progress record says "a loop is up" before the first cycle, so a card
+        // that has not counted a cycle yet reads `#0` instead of nothing.
+        BgProgressBoard.onStart()
         job = scope.launch {
             while (isActive && !stopping) {
-                val app = SynapseApplication.of(this@BgLearningService)
-                val sample = SynapseApplication.sampleThermal(this@BgLearningService)
-                val decision = machine.update(sample)
-                val step = controller.onGuard(decision.mode)
-
-                when (step.card) {
-                    BgCard.NONE -> {
-                        // The switch went off underneath the loop: no card may
-                        // outlive this cycle, and the loop ends here.
-                        session?.let { stopForUser(step, it) }
-                        return@launch
-                    }
-                    BgCard.IDLE -> Unit
-                    BgCard.COOLDOWN -> {
-                        publish(NotificationPalette.STATE_COOLDOWN, decision.reason)
-                        // Atomic checkpoint before the loop goes quiet.
-                        app.worker.withCore { core -> core.save() }
-                        if (step.logEvent.isNotEmpty() || cycleIndex % 30 == 0) {
-                            appendLog(app.worker, sample, decision, "pause", decision.reason)
-                        }
-                        delay(PAUSE_POLL_MS)
-                    }
-                    BgCard.LEARNING -> {
-                        // Burst says so on the card, so a phone that is learning
-                        // harder than usual is never a mystery in the shade.
-                        val duty = if (decision.mode == GuardMode.BURST) {
-                            "burst · run ${decision.runMs} ms · rest ${decision.restMs} ms"
-                        } else {
-                            "run ${decision.runMs} ms · rest ${decision.restMs} ms"
-                        }
-                        publish(NotificationPalette.STATE_LEARNING, duty)
-                        // resume / burst / burst-off each get their one log line.
-                        if (step.logEvent.isNotEmpty()) {
-                            val at = if (step.logEvent == "resume") machine.resumedAtMs else 0L
-                            appendLog(app.worker, sample, decision, step.logEvent, "", at)
-                        }
-                        runCycle(app.worker, decision)
-                        delay(decision.restMs)
-                    }
-                }
+                // v0.6.2: any throw inside one cycle used to end this coroutine,
+                // leaving the service alive with a "Learning" card over a loop
+                // that had died — JBH's "실행 중만 뜨고 안 돌아감". A failed pass is
+                // recorded (card, Lab, `bg_learn.log`) and the next one runs.
+                val finished = BgCycleGuard.attempt(
+                    cycle = cycleIndex,
+                    body = { cycleOnce() },
+                    onFail = { cycle, t -> recordCycleError(cycle, t) },
+                )
+                // A failing cycle must never become a hot loop.
+                if (!finished) delay(ERROR_REST_MS)
             }
+        }
+    }
+
+    /** One pass of the loop: sample the phone, ask the guard, act on its answer. */
+    private suspend fun cycleOnce() {
+        val app = SynapseApplication.of(this@BgLearningService)
+        val sample = SynapseApplication.sampleThermal(this@BgLearningService)
+        val decision = machine.update(sample)
+        val step = controller.onGuard(decision.mode)
+
+        when (step.card) {
+            BgCard.NONE -> {
+                // The switch went off underneath the loop: no card may
+                // outlive this cycle, and the loop ends here.
+                session?.let { stopForUser(step, it) }
+                return
+            }
+            BgCard.IDLE -> Unit
+            BgCard.COOLDOWN -> {
+                publish(NotificationPalette.STATE_COOLDOWN, decision.reason)
+                // Atomic checkpoint before the loop goes quiet.
+                app.worker.withCore { core -> core.save() }
+                if (step.logEvent.isNotEmpty() || cycleIndex % 30 == 0) {
+                    appendLog(app.worker, sample, decision, "pause", decision.reason)
+                }
+                delay(PAUSE_POLL_MS)
+            }
+            BgCard.LEARNING -> {
+                // Burst says so on the card, and the cycle counter says whether
+                // anything is actually running: `run 100 ms · rest 1000 ms · #7`
+                // is a fact about completed cycles, not a restatement of the
+                // guard's decision.
+                publish(
+                    NotificationPalette.STATE_LEARNING,
+                    BgProgress.duty(
+                        decision.mode,
+                        decision.runMs,
+                        decision.restMs,
+                        BgProgressBoard.state.value.cycles,
+                    ),
+                )
+                // resume / burst / burst-off each get their one log line.
+                if (step.logEvent.isNotEmpty()) {
+                    val at = if (step.logEvent == "resume") machine.resumedAtMs else 0L
+                    appendLog(app.worker, sample, decision, step.logEvent, "", at)
+                }
+                runCycle(app.worker, decision)
+                delay(decision.restMs)
+            }
+        }
+    }
+
+    /**
+     * A cycle that threw: recorded, shown and logged, then the loop carries on.
+     *
+     * The record is the part JBH asked for — a phone whose loop is failing must
+     * say so on the card and in Lab instead of sitting on "Learning" forever.
+     */
+    private fun recordCycleError(cycle: Int, t: Throwable) {
+        val message = BgCycleGuard.describe(t)
+        BgProgressBoard.onError(message)
+        runCatching {
+            publish(NotificationPalette.STATE_LEARNING, "cycle #$cycle failed · $message")
+        }
+        val sample = runCatching { SynapseApplication.sampleThermal(this) }
+            .getOrElse { ThermalSample(-1, Float.NaN, -1) }
+        // `bg_learn.log` gets the reason next to the cycle it happened in; the
+        // decision recorded is the cycle that was *not* completed, not a verdict.
+        runCatching {
+            val worker = SynapseApplication.of(this).worker
+            appendLog(
+                worker, sample,
+                GuardDecision(GuardMode.THROTTLE, 0, 0, "error"),
+                "error", message,
+            )
         }
     }
 
     private fun stopLoop() {
         job?.cancel()
         job = null
+        // The loop is gone; the counts stay, so "it ran 42 cycles" survives the
+        // stop and a card that reappears starts from a visible number.
+        BgProgressBoard.onStop()
     }
 
     /**
@@ -387,7 +448,17 @@ class BgLearningService : Service() {
         foreground = false
         BgLearningSwitch.setEnabled(this, false)
         if (!wasRunning) {
-            if (gate.claimStop(session)) stopSelf(session.startId)
+            // Nothing was looping, so there is no pause to invent a log line for —
+            // but the engine may still hold work from the last cycle, and an exit
+            // (or a toggle-off after the process died) owes it one checkpoint
+            // before `stopSelf()` (v0.6.2, Kaya's exit check).
+            val app = SynapseApplication.of(this)
+            exitScope.launch {
+                runCatching { app.worker.withCore { core -> core.save() } }
+                mainHandler.post {
+                    if (gate.claimStop(session)) stopSelf(session.startId)
+                }
+            }
             return
         }
         val app = SynapseApplication.of(this)
@@ -500,6 +571,14 @@ class BgLearningService : Service() {
             )
         }
         cycleIndex++
+        // v0.6.2: the number the card and Lab both show. Written after the cycle's
+        // own log line, so a cycle counts as done only once its work and its
+        // record are behind it.
+        BgProgressBoard.onCycle(
+            mode = decision.mode,
+            runMs = decision.runMs,
+            restMs = decision.restMs,
+        )
     }
 
     // -------------------------------------------------------- notifications
@@ -522,13 +601,28 @@ class BgLearningService : Service() {
             this, 0, Intent(this, MainActivity::class.java),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
-        // One action, always Pause: pausing takes the card away, so a Resume
-        // button could never be seen on it. Turning learning back on lives in
-        // the Lab toggle (and in the app), which is what the brief asked for.
-        // The Auto Run host carries no action at all: its card is a promise that
-        // the run is alive, not a learning switch.
+        // Two actions at most, and both are ways *out* of the card:
+        //  - Pause (learning card only): take the card away and stop the loop.
+        //    Pausing takes the card with it, so a Resume button could never be
+        //    seen on it; turning learning back on lives in the Lab toggle.
+        //  - Exit (every card, v0.6.2): the whole way out — cancel a run in
+        //    flight, checkpoint, sweep the card and close the task. A service
+        //    cannot `finishAndRemoveTask()`, so the item is an activity intent
+        //    carrying [AppExit.ACTION_EXIT] and [MainActivity] runs the sequence
+        //    ([com.corejbh.synapse.core.ExitPlanner]).
+        // The Auto Run host keeps its card action-free apart from Exit: it is a
+        // promise that the run is alive, not a learning switch.
         val pauseIntent = PendingIntent.getService(
             this, 1, Intent(this, BgLearningService::class.java).setAction(ACTION_PAUSE),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+        )
+        val exitIntent = PendingIntent.getActivity(
+            this, 2,
+            Intent(this, MainActivity::class.java)
+                .setAction(AppExit.ACTION_EXIT)
+                // Reuse the activity if it is already in the task, so the exit runs
+                // in `onNewIntent` instead of stacking a second instance.
+                .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
         return NotificationCompat.Builder(this, CHANNEL_ID)
@@ -548,7 +642,10 @@ class BgLearningService : Service() {
             .setPriority(NotificationCompat.PRIORITY_LOW)
             .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
             .setContentIntent(open)
-            .apply { if (pause) addAction(0, getString(R.string.bg_pause), pauseIntent) }
+            .apply {
+                if (pause) addAction(0, getString(R.string.bg_pause), pauseIntent)
+                addAction(0, getString(R.string.bg_exit), exitIntent)
+            }
             .build()
     }
 
@@ -628,6 +725,9 @@ class BgLearningService : Service() {
         const val LOG_NAME = "bg_learn.log"
         const val LOG_MAX_BYTES = 256 * 1024
         const val PAUSE_POLL_MS = 5_000L
+
+        /** How long the loop waits after a cycle threw, so a failing cycle cannot spin. */
+        const val ERROR_REST_MS = 2_000L
 
         /** Teach + checkpoint cadence, counted in cycles (see [BgDuty]). */
         const val TEACH_EVERY = BgDuty.TEACH_EVERY

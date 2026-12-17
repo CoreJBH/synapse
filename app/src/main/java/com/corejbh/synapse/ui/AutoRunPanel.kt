@@ -40,8 +40,10 @@ import com.corejbh.synapse.AutoRunHost
 import com.corejbh.synapse.R
 import com.corejbh.synapse.bg.BgLearningService
 import com.corejbh.synapse.bg.BgLearningSwitch
+import com.corejbh.synapse.AppExit
 import com.corejbh.synapse.bg.NotificationStatus
 import com.corejbh.synapse.core.AutoRunHostMode
+import com.corejbh.synapse.core.BgProgressBoard
 import com.corejbh.synapse.core.AutoRunStep
 import com.corejbh.synapse.core.BgTogglePolicy
 import com.corejbh.synapse.core.NotificationAccess
@@ -65,6 +67,7 @@ fun AutoRunPanel(
     val hosted by host.hosted.collectAsState()
     val hostMode by host.hostMode.collectAsState()
     val access by NotificationStatus.access.collectAsState()
+    val stopped by host.stopped.collectAsState()
     var copied by remember { mutableStateOf(false) }
     // A new run clears the log, so the Copy label must not stay on "Copied".
     LaunchedEffect(log) { if (log.isEmpty()) copied = false }
@@ -79,6 +82,26 @@ fun AutoRunPanel(
             fontFamily = FontFamily.Monospace,
             modifier = Modifier.weight(1f),
         )
+        // v0.6.2 — 종료: a run in flight is stoppable. The cancel restores the
+        // user's saved engine inside `AutoRunRunner`, releases the card and saves,
+        // so "Stop" means "you are where you were", not "half a bench run left in
+        // the engine".
+        if (running) {
+            Box(
+                Modifier
+                    .background(SynapsePanel, RoundedCornerShape(10.dp))
+                    .clickable { host.stop() }
+                    .padding(horizontal = 14.dp, vertical = 11.dp),
+            ) {
+                Text(
+                    stringResource(R.string.auto_run_stop),
+                    color = SynapseBad,
+                    fontSize = 11.sp,
+                    fontFamily = FontFamily.Monospace,
+                )
+            }
+            Spacer(Modifier.width(8.dp))
+        }
         Box(
             Modifier
                 .background(
@@ -108,6 +131,17 @@ fun AutoRunPanel(
             hostMode = hostMode,
             access = access,
             onRequestNotifications = onRequestNotifications,
+        )
+    }
+
+    // A run that was stopped says so: it ends without a report, and an empty log
+    // over a stopped step list would otherwise read like a run that never started.
+    if (stopped && !running) {
+        Text(
+            stringResource(R.string.auto_run_stopped),
+            color = SynapseWarn,
+            fontSize = 9.sp,
+            modifier = Modifier.padding(top = 6.dp),
         )
     }
 
@@ -257,6 +291,10 @@ private fun BackgroundLearningRow(
     // and Lab re-reads it whenever the card comes up.
     val on by BgLearningSwitch.enabled.collectAsState()
     val access by NotificationStatus.access.collectAsState()
+    // v0.6.2: what the loop has actually done, straight from the service. A card
+    // that says "Learning" is the guard's decision; the cycle number is the work.
+    val progress by BgProgressBoard.state.collectAsState()
+    var now by remember { mutableStateOf(System.currentTimeMillis()) }
     var posted by remember { mutableStateOf(false) }
     LaunchedEffect(context) {
         BgLearningSwitch.refresh(context)
@@ -264,10 +302,12 @@ private fun BackgroundLearningRow(
     }
     // The card is a system object, not an app flag: read whether it is really
     // posted, so "learning is on but there is no card" is shown as the fact it is.
+    // The same one-second tick ages the cycle counter below.
     LaunchedEffect(on) {
         posted = NotificationStatus.isCardPosted(context)
         while (on) {
             delay(1000)
+            now = System.currentTimeMillis()
             posted = NotificationStatus.isCardPosted(context)
         }
     }
@@ -323,7 +363,66 @@ private fun BackgroundLearningRow(
                 else -> Unit
             }
         }
+
+        // The counter, the duty cycle and the last failure, in the same words the
+        // shade card uses (`BgProgress.duty` is one function for both surfaces).
+        // "not running yet" and "running" are different facts, so a zero here is
+        // visible instead of hidden.
+        if (on || progress.cycles > 0) {
+            Text(
+                stringResource(R.string.bg_cycles, progress.cycles, agoLabel(now - progress.lastCycleAtMs), progress.duty()),
+                color = if (progress.learning) SynapseCyan else SynapseMuted,
+                fontSize = 9.sp,
+                fontFamily = FontFamily.Monospace,
+                modifier = Modifier.padding(top = 6.dp),
+            )
+        }
+        if (progress.errors > 0) {
+            Text(
+                stringResource(R.string.bg_cycle_error, progress.errors, progress.lastError),
+                color = SynapseWarn,
+                fontSize = 9.sp,
+                fontFamily = FontFamily.Monospace,
+                modifier = Modifier.padding(top = 4.dp),
+            )
+        }
+
+        // 종료 — the way out that works from the running state too (v0.6.2). The
+        // sequence is `core.ExitPlanner`'s: cancel the run, checkpoint + sweep the
+        // card + stop the service, then close the task.
+        Spacer(Modifier.height(8.dp))
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                stringResource(R.string.bg_exit_note),
+                color = SynapseMuted,
+                fontSize = 9.sp,
+                modifier = Modifier.weight(1f),
+            )
+            val activity = context as? Activity
+            Box(
+                Modifier
+                    .background(SynapsePanel, RoundedCornerShape(10.dp))
+                    .clickable(enabled = activity != null) {
+                        if (activity != null) AppExit.run(activity)
+                    }
+                    .padding(horizontal = 12.dp, vertical = 9.dp),
+            ) {
+                Text(
+                    stringResource(R.string.bg_exit),
+                    color = if (activity != null) SynapseBad else SynapseMuted,
+                    fontSize = 10.sp,
+                    fontFamily = FontFamily.Monospace,
+                )
+            }
+        }
     }
+}
+
+/** `last cycle 2 s ago` → the duration only; the sentence template says "ago". */
+private fun agoLabel(ms: Long): String {
+    if (ms <= 0L) return "—"
+    val s = ms / 1000
+    return if (s < 60) "${s}s" else "${s / 60}m ${(s % 60).toString().padStart(2, '0')}s"
 }
 
 @Composable

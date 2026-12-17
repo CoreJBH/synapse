@@ -12,8 +12,10 @@ import com.corejbh.synapse.core.AutoRunStep
 import com.corejbh.synapse.core.Fixtures
 import com.corejbh.synapse.core.RunCardLease
 import com.corejbh.synapse.core.formatAutoRunLog
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -66,6 +68,18 @@ class AutoRunHost(private val app: SynapseApplication) {
     /** True from the tap until the report (or the failure) is written. */
     val running: StateFlow<Boolean> = _running.asStateFlow()
 
+    private val _stopped = MutableStateFlow(false)
+
+    /**
+     * True when the last run was ended by its Stop button rather than by finishing.
+     * The panel says so, because a run that stops at step 3 and leaves the log
+     * empty would otherwise look like a run that never started.
+     */
+    val stopped: StateFlow<Boolean> = _stopped.asStateFlow()
+
+    /** The run's own coroutine, so [stop] can cancel it (v0.6.2: 종료). */
+    private var job: Job? = null
+
     private val _steps = MutableStateFlow<List<AutoRunStep>>(emptyList())
     val steps: StateFlow<List<AutoRunStep>> = _steps.asStateFlow()
 
@@ -108,12 +122,13 @@ class AutoRunHost(private val app: SynapseApplication) {
         _log.value = ""
         _logPath.value = ""
         _report.value = null
+        _stopped.value = false
         _hostMode.value = mode
         // Acquire the foreground slot before the first engine call, so the run is
         // hosted (and its card posted) from its very first step — but only when a
         // card may really be shown.
         _hosted.value = AutoRunGate.mayAcquireHost(mode) && lease.acquire()
-        scope.launch {
+        job = scope.launch {
             try {
                 val runner = AutoRunRunner(
                     worker = app.worker,
@@ -129,7 +144,7 @@ class AutoRunHost(private val app: SynapseApplication) {
                     // The run moves the engine; the bridge hears about it (§2h ⑥).
                     teacher = app.teacher,
                 )
-                val report = runCatching {
+                val report = try {
                     runner.run(
                         onStep = { step ->
                             _steps.value = (_steps.value.filterNot { it.index == step.index } + step)
@@ -138,7 +153,13 @@ class AutoRunHost(private val app: SynapseApplication) {
                         fixture = app.getString(R.string.lab_fixture),
                         cues = Fixtures.cues,
                     )
-                }.getOrNull()
+                } catch (c: CancellationException) {
+                    // The Stop button. `AutoRunRunner` has already put the user's
+                    // engine blob back and saved it from its NonCancellable block,
+                    // and the step list already carries the "stopped" row.
+                    _stopped.value = true
+                    null
+                }
                 if (report != null) {
                     val text = formatAutoRunLog(report)
                     val logFile = File(app.filesDir, "auto_run.log")
@@ -154,13 +175,33 @@ class AutoRunHost(private val app: SynapseApplication) {
                 }
             } finally {
                 _running.value = false
-                // Runs in every path, including a failure: the card must never
-                // outlive the run that borrowed it. An unhosted run never started
-                // a host, so this is a no-op for it.
+                job = null
+                // Runs in every path, including a failure and a stop: the card
+                // must never outlive the run that borrowed it. An unhosted run
+                // never started a host, so this is a no-op for it.
                 lease.release()
                 _hosted.value = false
             }
         }
+    }
+
+    /**
+     * Stop the run in flight — the panel's Stop button and the exit sequence
+     * ([com.corejbh.synapse.core.ExitStep.CANCEL_RUN]).
+     *
+     * Cancelling the job is the whole stop: `AutoRunRunner`'s catch is what
+     * restores the user's engine state and saves it, and this class's `finally`
+     * releases the card (`ACTION_RUN_END`). Nothing here blocks the caller, so the
+     * UI can show "stopped" on the same frame as the tap.
+     *
+     * @return true when there was a run to cancel
+     */
+    fun stop(): Boolean {
+        val running = job ?: return false
+        if (!running.isActive) return false
+        _stopped.value = true
+        running.cancel(CancellationException("auto run stopped by the user"))
+        return true
     }
 
     private fun startService(action: String) {

@@ -32,6 +32,7 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -55,6 +56,7 @@ import com.corejbh.synapse.core.Fixtures
 import com.corejbh.synapse.core.GateResult
 import com.corejbh.synapse.core.SynapseCore
 import com.corejbh.synapse.core.TeacherBridge
+import com.corejbh.synapse.core.TeacherLiveStatus
 import com.corejbh.synapse.core.formatTempC
 import com.corejbh.synapse.teacher.DownloadErrorKind
 import com.corejbh.synapse.teacher.DownloadState
@@ -270,7 +272,7 @@ fun LabScreen(
                     onRequestNotifications = onRequestNotifications,
                 )
                 Spacer(Modifier.height(14.dp))
-                TeacherBlock(teacher = teacher, worker = worker)
+                TeacherBlock(teacher = teacher, worker = worker, pulse = pulse)
             }
 
             // ------------------------------------------------- ② Brain state
@@ -633,14 +635,26 @@ fun LabScreen(
  * here adds a destination or a second copy of a control.
  */
 @Composable
-private fun TeacherBlock(teacher: TeacherBridge, worker: CoreWorker) {
+private fun TeacherBlock(teacher: TeacherBridge, worker: CoreWorker, pulse: Int) {
     val scope = rememberCoroutineScope()
     val app = LocalContext.current.applicationContext as SynapseApplication
     var enabled by remember { mutableStateOf(teacher.teacherEnabled) }
-    var status by remember { mutableStateOf(teacher.status()) }
+    // v0.6.2: one object owns the reading, and the Lab tick refreshes it. It used
+    // to be `remember { mutableStateOf(teacher.status()) }` — read once at
+    // composition — so a foreground service that rehearsed and drained all night
+    // still showed `pending 0 · p50 0 · applied 0` (JBH: "실행 중만 뜨고 안 돌아감").
+    val live = remember(teacher) { TeacherLiveStatus { teacher.status() } }
+    val status by live.status.collectAsState()
     var busy by remember { mutableStateOf(false) }
     var note by remember { mutableStateOf("") }
     var engineState by remember { mutableStateOf(app.teacherHealth.label()) }
+    // The Lab tick (1 s, the same one that keeps the thermal badge moving) is
+    // what makes these rows live: the background learner rehearses and drains on
+    // the service's own thread, so nothing on this screen recomposes by itself.
+    LaunchedEffect(pulse) {
+        live.refresh()
+        engineState = app.teacherHealth.label()
+    }
     val drainTemplate = stringResource(R.string.teacher_note_drain)
     val offNote = stringResource(R.string.teacher_note_off)
     val noneNote = stringResource(R.string.teacher_note_none)
@@ -673,6 +687,22 @@ private fun TeacherBlock(teacher: TeacherBridge, worker: CoreWorker) {
     val loadFailedNote = stringResource(R.string.teacher_note_load_failed)
 
     /**
+     * Kaya QA (v0.6.2): a model on the phone is not a teacher that *runs*.
+     *
+     * `TeacherMemoryStore.enabled` defaults to `false` (kept that way for the unit
+     * tests), so a phone that downloaded 469 MB or imported a `.gguf` still queued
+     * nothing: `pending 0`, no latency, no applied — which is exactly the frozen
+     * picture JBH reported, only for a different reason. Reaching a model is the
+     * user asking for it to be used, so the switch goes on here — in the one place
+     * a model becomes usable — and the button above reads it.
+     */
+    fun enableTeacher() {
+        teacher.teacherEnabled = true
+        enabled = true
+        live.refresh()
+    }
+
+    /**
      * The download, from the button to `MODEL_READY`.
      *
      * Three things are deliberate: `busy` is set for the whole run so Import and
@@ -703,6 +733,9 @@ private fun TeacherBlock(teacher: TeacherBridge, worker: CoreWorker) {
                         app.reloadTeacherModel(warmUp = true)
                     }
                     engineState = app.teacherHealth.label()
+                    // Kaya QA: the model arrived, so the teacher is switched on
+                    // here instead of waiting for a second, separate tap.
+                    enableTeacher()
                     // The sentence under the bar already says the model is ready;
                     // the note is only for the case where it is on disk but the
                     // engine refused it (a truncated file from a bug, not a user
@@ -743,6 +776,8 @@ private fun TeacherBlock(teacher: TeacherBridge, worker: CoreWorker) {
                 { file ->
                     app.reloadTeacherModel()
                     engineState = app.teacherHealth.label()
+                    // Kaya QA: an imported `.gguf` is a teacher the user asked for.
+                    enableTeacher()
                     note = "model imported: ${file.name} (${file.length() / (1024 * 1024)} MB)"
                 },
                 { t -> note = "$importFailed ${t.message ?: t.javaClass.simpleName}" },
@@ -832,14 +867,14 @@ private fun TeacherBlock(teacher: TeacherBridge, worker: CoreWorker) {
         LabButton(if (enabled) stringResource(R.string.teacher_on) else stringResource(R.string.teacher_off)) {
             enabled = !enabled
             teacher.teacherEnabled = enabled
-            status = teacher.status()
+            live.refresh()
             note = ""
         }
         LabButton(stringResource(R.string.teacher_judge), !busy) {
             busy = true
             scope.launch {
                 val r = worker.withCore { teacher.drain() }
-                status = teacher.status()
+                live.refresh()
                 note = when {
                     r.disabled -> offNote
                     r.judged == 0 -> noneNote
@@ -862,7 +897,7 @@ private fun TeacherBlock(teacher: TeacherBridge, worker: CoreWorker) {
         }
         LabButton(stringResource(R.string.teacher_metrics_reset), !busy) {
             app.teacherTelemetry.reset()
-            status = teacher.status()
+            live.refresh()
             note = ""
         }
     }
@@ -873,7 +908,7 @@ private fun TeacherBlock(teacher: TeacherBridge, worker: CoreWorker) {
             busy = true
             scope.launch {
                 val r = worker.withCore { teacher.rollbackLast() }
-                status = teacher.status()
+                live.refresh()
                 note = when {
                     r.ok -> rollbackTemplate.format(r.entries, if (r.engineRestored) "✔" else "—")
                     // A newer fact was taught after the batch: restoring the

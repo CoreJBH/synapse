@@ -1,6 +1,8 @@
 package com.corejbh.synapse.core
 
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.asCoroutineDispatcher
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -307,6 +309,14 @@ inline fun <T> announceAutoRun(teacher: TeacherBridge?, block: () -> T): T {
  *
  * The whole run is one announced engine move ([announceAutoRun]), opened before
  * its first [CoreWorker.withCore] and closed however it ends.
+ *
+ * **Stopping a run is part of running it.** JBH asked for an exit that works
+ * while the app is running, and the run's own step 6 (`restore engine state`) only
+ * happens on a run that reaches it: a run cancelled at step 3 — or one that threw
+ * in the gate suite — used to leave the engine holding the bench fixture and the
+ * three teaches, unsaved. [run] therefore snapshots the user's blob *before* step 1
+ * and puts it back from a `NonCancellable` block when the run ends any other way,
+ * so "stop" means "you are where you were".
  */
 class AutoRunRunner(
     private val worker: CoreWorker,
@@ -317,13 +327,44 @@ class AutoRunRunner(
     private val cueCount: Int = 10,
 ) {
 
-    suspend fun run(onStep: (AutoRunStep) -> Unit, fixture: String, cues: List<String>): AutoRunReport =
-        announceAutoRun(teacher) { runBody(onStep, fixture, cues) }
+    suspend fun run(onStep: (AutoRunStep) -> Unit, fixture: String, cues: List<String>): AutoRunReport {
+        // The user's engine, as it was when the button was pressed. Taken before
+        // the first engine move of the run, because a stop can land anywhere.
+        val savedBlob = worker.withCore { core -> core.snapshotState() }
+        try {
+            return announceAutoRun(teacher) { runBody(onStep, fixture, cues, savedBlob) }
+        } catch (t: Throwable) {
+            // Cancelled by the Stop button (CancellationException) or failed: the
+            // fixture must not be left in the engine. `NonCancellable` because a
+            // cancelled coroutine would throw at the next suspension point before
+            // the restore ever ran — which is exactly how the engine used to be
+            // abandoned mid-run.
+            withContext(NonCancellable) {
+                runCatching {
+                    worker.withCore { core ->
+                        if (savedBlob != null) core.restoreState(savedBlob)
+                        core.save()
+                    }
+                }
+                val stopped = t is CancellationException
+                onStep(
+                    AutoRunStep(
+                        0, 6,
+                        if (stopped) "stopped" else "failed",
+                        AutoRunStep.State.FAILED,
+                        if (stopped) "engine restored to your saved state" else BgCycleGuard.describe(t),
+                    ),
+                )
+            }
+            throw t
+        }
+    }
 
     private suspend fun runBody(
         onStep: (AutoRunStep) -> Unit,
         fixture: String,
         cues: List<String>,
+        savedBlob: ByteArray?,
     ): AutoRunReport {
         val total = 6
         fun emit(i: Int, label: String, state: AutoRunStep.State, detail: String = "") =
@@ -340,7 +381,6 @@ class AutoRunRunner(
 
         // ---------------------------------------------------------- [1] teach
         emit(1, "teach", AutoRunStep.State.RUNNING)
-        val savedBlob = worker.withCore { core -> core.snapshotState() }
         try {
             val r = worker.withCore { core ->
                 // Start from a clean engine (a dirty, previously-taught state must
