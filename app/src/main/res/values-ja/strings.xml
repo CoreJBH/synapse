@@ -248,4 +248,25 @@
     <string name="teacher_memory">ヒープ+ネイティブ</string>
     <string name="teacher_note_import_failed">取り込み失敗 —</string>
     <string name="teacher_note_importing">モデルをアプリにコピー中…</string>
+
+    <!-- v0.6.1: アプリ内でモデルをダウンロード（公式ファイル1つ、チェックサム検証） -->
+    <string name="teacher_download">Qwen 0.5B をダウンロード (%1$s)</string>
+    <string name="teacher_download_cancel">ダウンロードを中止</string>
+    <string name="teacher_download_retry">ダウンロードを再試行</string>
+    <string name="teacher_download_running">ダウンロード中… %1$d%% · %2$s / %3$s · 試行 %4$d/%5$d</string>
+    <string name="teacher_download_retrying">接続が切れたため再試行します (%2$d/%3$d): %1$s</string>
+    <string name="teacher_download_verifying">SHA-256 を検証中…</string>
+    <string name="teacher_download_done">モデル準備完了 — %1$s (%2$s)</string>
+    <string name="teacher_download_already">すでに端末にあります — %1$s (%2$s)</string>
+    <string name="teacher_download_cancelled">ダウンロード中止 — 一時ファイルを削除しました</string>
+    <string name="teacher_download_failed_http">ダウンロード失敗 — サーバー応答 %1$d</string>
+    <string name="teacher_download_failed_page">ダウンロード失敗 — モデルではなくウェブページが返りました</string>
+    <string name="teacher_download_failed_network">ダウンロード失敗 — ネットワークエラー (%1$s)</string>
+    <string name="teacher_download_failed_short">ダウンロード失敗 — 途中で切れました (%1$s / %2$s)</string>
+    <string name="teacher_download_failed_not_gguf">ダウンロード失敗 — GGUF モデルではありません</string>
+    <string name="teacher_download_failed_sha">ダウンロード失敗 — チェックサム不一致のためファイルを削除しました</string>
+    <string name="teacher_download_failed_size">ダウンロード失敗 — サイズが一致しません (%1$s、期待値 %2$s)</string>
+    <string name="teacher_download_failed_disk">ダウンロード失敗 — 空き容量が足りません（必要 %1$s）</string>
+    <string name="teacher_download_busy">すでにダウンロード中です</string>
+    <string name="teacher_note_load_failed">ダウンロードは完了しましたが、エンジンがファイルを拒否しました — %1$s</string>
 </resources>

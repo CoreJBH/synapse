@@ -16,7 +16,9 @@ import com.corejbh.synapse.core.ThermalSample
 import com.corejbh.synapse.teacher.FallbackTeacher
 import com.corejbh.synapse.teacher.JniLlamaRuntime
 import com.corejbh.synapse.teacher.LlamaTeacher
+import com.corejbh.synapse.teacher.TeacherEngineState
 import com.corejbh.synapse.teacher.TeacherHealth
+import com.corejbh.synapse.teacher.TeacherModelDownloader
 import com.corejbh.synapse.teacher.TeacherModelLibrary
 import android.os.Debug
 import android.content.Context
@@ -67,6 +69,15 @@ class SynapseApplication : Application() {
      */
     lateinit var teacherModels: TeacherModelLibrary
         private set
+
+    /**
+     * The in-app model download (v0.6.1): one published artifact, written to
+     * `files/models` by [com.corejbh.synapse.teacher.TeacherModelDownloader]. It
+     * keeps no state of its own beyond a busy flag; the Lab owns the progress.
+     */
+    lateinit var teacherDownloads: TeacherModelDownloader
+        private set
+
     lateinit var teacherHealth: TeacherHealth
         private set
 
@@ -90,6 +101,7 @@ class SynapseApplication : Application() {
         // Synapse's own llama.cpp, with the deterministic teacher as the fallback
         // when there is no model, the engine is missing, or a load fails.
         teacherModels = TeacherModelLibrary(applicationContext, kv)
+        teacherDownloads = TeacherModelDownloader(directory = { teacherModels.directory() })
         teacherHealth = TeacherHealth()
         teacherTelemetry = TeacherTelemetry(kv)
         val llama = LlamaTeacher(
@@ -120,11 +132,19 @@ class SynapseApplication : Application() {
 
     /**
      * Frees the loaded model so the next queued case loads the file that is on
-     * disk now (after an import, or a model copied in by hand).
+     * disk now (after an import, a download, or a model copied in by hand).
+     *
+     * @param warmUp load the file immediately instead of leaving it to the next
+     *   case. Used right after a download or an import completes, so the Lab's
+     *   `engine state` row reads `MODEL_READY` at the moment the progress bar
+     *   disappears — blocking for the load, so callers pass true only from a
+     *   worker thread.
      */
-    fun reloadTeacherModel() {
+    fun reloadTeacherModel(warmUp: Boolean = false): TeacherEngineState {
         teacherEngine.close()
         teacherHealth.markMissing("model freed — the next case loads it again")
+        if (!warmUp) return teacherHealth.state
+        return teacherEngine.preload()
     }
 
     companion object {

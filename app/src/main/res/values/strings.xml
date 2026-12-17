@@ -248,4 +248,25 @@
     <string name="teacher_memory">heap + native</string>
     <string name="teacher_note_import_failed">import failed —</string>
     <string name="teacher_note_importing">copying the model into the app…</string>
+
+    <!-- v0.6.1: the model downloaded in the app (one published file, checksum-verified) -->
+    <string name="teacher_download">Download Qwen 0.5B (%1$s)</string>
+    <string name="teacher_download_cancel">Cancel download</string>
+    <string name="teacher_download_retry">Retry download</string>
+    <string name="teacher_download_running">downloading… %1$d%% · %2$s / %3$s · attempt %4$d/%5$d</string>
+    <string name="teacher_download_retrying">connection dropped — retrying (%2$d/%3$d): %1$s</string>
+    <string name="teacher_download_verifying">verifying SHA-256…</string>
+    <string name="teacher_download_done">model ready — %1$s (%2$s)</string>
+    <string name="teacher_download_already">already on the phone — %1$s (%2$s)</string>
+    <string name="teacher_download_cancelled">download cancelled — the partial file was removed</string>
+    <string name="teacher_download_failed_http">download failed — the server answered %1$d</string>
+    <string name="teacher_download_failed_page">download failed — the server sent a page, not a model</string>
+    <string name="teacher_download_failed_network">download failed — network error (%1$s)</string>
+    <string name="teacher_download_failed_short">download failed — the file ended early (%1$s of %2$s)</string>
+    <string name="teacher_download_failed_not_gguf">download failed — the file is not a GGUF model</string>
+    <string name="teacher_download_failed_sha">download failed — checksum mismatch, so the file was discarded</string>
+    <string name="teacher_download_failed_size">download failed — size mismatch (%1$s, expected %2$s)</string>
+    <string name="teacher_download_failed_disk">download failed — not enough storage (needs %1$s)</string>
+    <string name="teacher_download_busy">a download is already running</string>
+    <string name="teacher_note_load_failed">downloaded, but the engine refused the file — %1$s</string>
 </resources>

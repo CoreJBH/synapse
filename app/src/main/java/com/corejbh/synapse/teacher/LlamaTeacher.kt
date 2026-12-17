@@ -113,6 +113,36 @@ class LlamaTeacher(
         return raw
     }
 
+    /**
+     * Loads [modelFile] now, without answering a case.
+     *
+     * The engine normally loads on the first queued case, which is the right
+     * moment for a phone that happens to have a model. It is the wrong moment
+     * after a download: the user just spent minutes watching a progress bar and
+     * the Lab's `engine state` row would still say "no model on the phone" until
+     * some case happened to arrive. This is the same [ensureLoaded] the first
+     * case would run, so the state it leaves is the state a case would leave:
+     * `MODEL_READY` with the architecture and size, or `MODEL_ERROR` with the
+     * reason the file cannot be loaded.
+     *
+     * Blocks for the length of a load (seconds, and ~469 MB of mmap), so it is a
+     * worker-thread call — the Lab runs it on `Dispatchers.IO`.
+     */
+    @Synchronized
+    fun preload(): TeacherEngineState {
+        val file = modelFile()
+        if (file == null || !file.isFile) {
+            health.markMissing()
+            return health.state
+        }
+        if (!runtime.available) {
+            health.markError("libsynapse_llama is not in this build", file)
+            return health.state
+        }
+        ensureLoaded(file)
+        return health.state
+    }
+
     @Synchronized
     fun close() {
         if (handle != 0L) {

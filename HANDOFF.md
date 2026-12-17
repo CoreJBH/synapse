@@ -1,4 +1,4 @@
-# HANDOFF — Synapse MVP + Stage 1 + Stage 2 + Stage A + Stage B (+ fix pass) + two-phone sync + the Qwen 0.5B teacher (C++17 SNN · LifeHD 2-tier HDC · LSM reservoir · NEON int8 dot · burst learning · fast-check · on-device teacher bridge · **llama.cpp teacher engine with GBNF and telemetry** · Chat + Lab (2 destinations, 4 cards) · Auto Run · Background learning · SYNSYNC1 · approved splash)
+# HANDOFF — Synapse MVP + Stage 1 + Stage 2 + Stage A + Stage B (+ fix pass) + two-phone sync + the Qwen 0.5B teacher + the in-app model download (C++17 SNN · LifeHD 2-tier HDC · LSM reservoir · NEON int8 dot · burst learning · fast-check · on-device teacher bridge · **llama.cpp teacher engine with GBNF and telemetry** · **one-button, checksum-verified Qwen download** · Chat + Lab (2 destinations, 4 cards) · Auto Run · Background learning · SYNSYNC1 · approved splash)
 
 For Kaya and Iris. Everything below is in `CoreJBH/synapse@main`.
 No release was published and `CoreJBH.github.io` was not touched.
@@ -22,21 +22,27 @@ No release was published and `CoreJBH.github.io` was not touched.
 | **Approved splash** (12+ system splash + Compose wordmark frame) | `res/drawable-nodpi/synapse_splash.png`, `drawable/splash_window.xml`, `values-v31/themes.xml`, `ui/Splash.kt` | done (§2e) |
 | Background auto-learning + thermal/battery guard | `bg/BgLearningService.kt`, `bg/BgLearningSwitch.kt`, `core/BgLearningController.kt`, `core/ThermalGuard.kt`, `SynapseApplication.kt` | done, guard + pause contract unit-tested |
 | Single core worker (all native calls serialized) |  `core/AutoRun.kt` (`CoreWorker`) | done |
+| **In-app model download** (one pinned artifact: `.part` → `GGUF` magic + SHA-256 → atomic rename; retry, cancel, progress, `MODEL_READY` on completion) | `teacher/TeacherModelDownload.kt`, Lab ① `TeacherBlock`, `teacher/LlamaTeacher.preload()`, `SynapseApplication.reloadTeacherModel(warmUp)` | done, 21 JVM tests (§2j, v0.6.1) |
 | App | `app/src/main/java/com/corejbh/synapse/**` | **Chat / Lab only** (v0.4.2: Lab holds 4 cards — Auto Run · Brain state · Bench & gates · Sync) |
-| Strings | `res/values`, `res/values-ko`, `res/values-ja` | en / ko / ja, system locale |
+| Strings | `res/values`, `res/values-ko`, `res/values-ja` | en / ko / ja, system locale (download states included) |
 | Icon | `res/drawable/ic_launcher_foreground.xml` + background, `mipmap-anydpi-v26/` | black + `#00E5FF` chip + neuron tail |
 | CI | `.github/workflows/build.yml` | **unchanged**: C++ full gate (seven binaries, `teacher_gate` included through `tools/run_cpp_tests.sh`) + `testDebugUnitTest assembleDebug` + APK artifact. The Stage A additions (a fast-check step and a 4-ABI dot-body compile probe) are prepared in `handoffs/…/ci-build.yml.stage-a.proposed` — see §2f |
 
-The core is **offline by construction**: the app holds no network permission
-(the only permissions are the foreground-service pair and notifications), and
-every score shown is a number the C++ core computed on the device.
+The core is **offline by construction**: no score, no chat turn and no learning
+step reads or writes the network, and every number shown is one the C++ core
+computed on the device.
 
 Since v0.6.0 there **is** a language model, and it is local: an optional Qwen 0.5B
 `.gguf` the user puts on the phone is judged through llama.cpp on the CPU
-(§2i). Nothing is downloaded, nothing leaves the device, and with no model on the
-phone the deterministic rule-based teacher runs exactly as before — the badge now
-says `on-device teacher (no cloud)` instead of `No LLM`, because that claim is no
-longer true.
+(§2i). With no model on the phone the deterministic rule-based teacher runs
+exactly as before — the badge says `on-device teacher (no cloud)` instead of
+`No LLM`, because that claim is no longer true.
+
+Since v0.6.1 the app can also **fetch that one model itself** (§2j): Lab ① has a
+`Download Qwen 0.5B (469 MB)` button that pulls one pinned file from Hugging
+Face, verifies its SHA-256 and only then lets it become a model. That is the
+single reason `android.permission.INTERNET` is now in the manifest — no other
+code path opens a socket, and nothing about the user is sent with the request.
 
 ### Debug signing — one fixed key (v0.4.1-sync and later)
 
@@ -1049,10 +1055,11 @@ comment (`a quantised Qwen through llama.cpp later`). §2i is that later.
 | the CMake switches in `llama-jni/CMakeLists.txt` (no OpenMP, no Vulkan/CLIP/GPU, `GGML_CPU_ARM_ARCH=""`, static ggml, `--exclude-libs,ALL`) | copied into `app/src/main/cpp/CMakeLists.txt` with the same reasons |
 | the GGUF header reader, the UTF-8 (`utf8.h`) conversion, the mmap load path, `busy`/free discipline | ported, with the agent's streaming chat loop replaced by one judging call |
 
-What is **not** reused: Coradian's Kotlin `LlamaBridge`, its model catalog,
-Hugging Face downloading, the tool-calling loop and the whisper engine. Synapse
-does not download models and has no network permission, so the model is the
-user's file (§ "Where the model comes from").
+What is **not** reused: Coradian's Kotlin `LlamaBridge`, its model catalog, the
+Hugging Face *browser* (search, ranking, shop UI) and the whisper engine. Synapse
+fetches exactly one known file (§2j) instead of browsing repositories: the Lab
+puts *the* model the engine was built against on the phone, and a search UI
+would be a way to put arbitrary weights there.
 
 ### Native layout
 
@@ -1084,13 +1091,17 @@ A drift on either side fails a gate instead of turning every answer into
 
 ### Where the model comes from
 
-No `.gguf` is committed (they are hundreds of MB) and nothing is downloaded:
+No `.gguf` is committed (they are hundreds of MB). Three ways in, and since
+v0.6.1 the first is the normal one:
 
-1. **SAF / Download** — Lab → Teacher → `Import .gguf` opens the system picker,
+1. **The app downloads it** — Lab ① → `Download Qwen 0.5B (469 MB)`. One pinned
+   Hugging Face file, verified by SHA-256, renamed into `filesDir/models` only
+   after it passes. Full detail in §2j.
+2. **SAF / Download** — Lab → Teacher → `Import .gguf` opens the system picker,
    copies the chosen file into `filesDir/models`, verifies the `GGUF` magic, and
    renames `<name>.part` → `<name>.gguf` only after that. No storage permission
-   is involved; the file becomes the app's own copy.
-2. **A path in app storage** — `TeacherModelLibrary.configure(path)` (prefs key
+   is involved; the file becomes the app's own copy. Kept as the manual way in.
+3. **A path in app storage** — `TeacherModelLibrary.configure(path)` (prefs key
    `synapse.teacher.model.path`) for files already inside the app's dirs.
 
 `resolve()` prefers the configured path, then a Qwen-0.5B-looking name, then the
@@ -1149,10 +1160,11 @@ followed by the counters), rolled at 128 KB, the same discipline as
 ### How to measure it on the phone (the numbers nobody has yet)
 
 1. Install `app-debug.apk` (arm64) over the previous build — same debug key.
-2. Copy `qwen2.5-0.5b-instruct-q4_k_m.gguf` to the phone's `Download/`.
-3. Lab → Teacher → `Import .gguf` → pick it. (`Free model` to reload.)
-4. Teacher ON → `Judge queue` (or let Wake-Sleep drain while charging).
-5. Read the rows; `adb pull /data/data/com.corejbh.synapse/files/teacher.log`
+2. Lab ① → `Download Qwen 0.5B (469 MB)` and let it finish (§2j). The engine row
+   turns `MODEL_READY` when the bar disappears; no second step. (Offline? Copy
+   `qwen2.5-0.5b-instruct-q4_k_m.gguf` to `Download/` and use `Import .gguf`.)
+3. Teacher ON → `Judge queue` (or let Wake-Sleep drain while charging).
+4. Read the rows; `adb pull /data/data/com.corejbh.synapse/files/teacher.log`
    (or the Lab line) gives the same numbers as text.
 
 **Open measurement (still owed, no phone on this host):** a real thermal run —
@@ -1167,6 +1179,112 @@ the other three ABIs cannot run a 0.5B model usefully (armeabi-v7a is a 32-bit
 address space; x86/x86_64 are emulators). Coradian ships arm64 only for the same
 reason. Nothing in the C++ is arm64-specific: removing the `abiFilters` line
 builds all four.
+
+---
+
+## 2j. The model downloads itself — one button, one checksum (0.6.1-teacher)
+
+Iris and Kaya agreed the model should stop being the user's errand. Importing a
+`.gguf` still works and is still documented (§2i), but the normal path is now a
+button in Lab ① that fetches the one file the engine was built against.
+
+### The artifact is measured, not remembered
+
+| Field | Value | Where it was measured (2026-12-18) |
+| --- | --- | --- |
+| repository | `Qwen/Qwen2.5-0.5B-Instruct-GGUF` | — |
+| file | `qwen2.5-0.5b-instruct-q4_k_m.gguf` | — |
+| revision | `9217f5db79a29953eb74d5343926648285ec7e67` | `x-repo-commit` of the `resolve` URL |
+| URL | `https://huggingface.co/Qwen/Qwen2.5-0.5B-Instruct-GGUF/resolve/9217f5d…/qwen2.5-0.5b-instruct-q4_k_m.gguf` | pinned to the commit, so the bytes behind the digest cannot change |
+| size | **491,400,032 bytes** (469 MB) | HF API `siblings[].size` **and** `x-linked-size` |
+| SHA-256 | `74a4da8c9fdbcd15bd1f6d01d621410d31c6fc00986f5eb687824e7b93d7a9db` | `x-linked-etag` (HF serves the LFS digest there) **and** the digest of the whole file downloaded once on this host and hashed locally — the two agree |
+
+The three constants live in `QwenModel.artifact` and `TeacherModelDownloadTest`
+asserts their shape (64 lower-case hex, the exact size, the pinned revision in
+the URL), so a typo cannot ship as "downloads 469 MB and throws it away".
+
+### The pipeline — and what proves each step
+
+| Step | Code | Test that fails without it |
+| --- | --- | --- |
+| ① a file with the model's name, length **and** digest is adopted, no request | `downloadLocked` | `aFileAlreadyOnThePhoneIsAdoptedWithoutANetworkRequest` (0 opens) |
+| ② free space is checked before byte one | `availableSpace` | `aPhoneWithoutRoomIsToldBeforeAnythingIsWritten` (0 opens) |
+| ③ bytes go to `<name>.part`, progress ≤ 5×/s | `fetchOnce` | `aVerifiedDownloadLandsAsTheModel` (monotone bytes, 100 %) |
+| ④ a reset / 5xx is retried (3 attempts, 700 ms → 2 s); a 4xx or a portal page is not | `downloadLocked` | `aDroppedConnectionIsRetriedAndTheSecondAttemptSucceeds`, `aServerErrorIsRetriedButAClientErrorIsNot`, `anHtmlPageInsteadOfAModelIsRefusedWithoutRetrying` |
+| ⑤ a body shorter than the published size is `SHORT` | `fetchOnce` | `aFileThatEndsEarlyIsRetriedAndThenReportedAsShort` |
+| ⑥ `GGUF` magic in the first four bytes | `hasGgufMagic` | `aFileWithoutTheGgufMagicIsRefusedAndNeverBecomesAModel` |
+| ⑦ SHA-256 of the file **on disk** vs the published digest | `Sha256.of` | `aWrongChecksumIsRefusedAndTheModelAlreadyOnThePhoneSurvives` (the old model is untouched) |
+| ⑧ `Files.move(ATOMIC_MOVE)` — the only step that creates a loadable model | `moveAtomically` | every failure test above asserts the target does not exist |
+| ⑨ cancel deletes the `.part` and never installs a model | `ensureActive()` before verify and before the rename | `cancellingMidDownloadLeavesNothingBehind` |
+| ⑩ one download at a time | `running` / `BUSY` | `aSecondDownloadWhileOneIsRunningIsRefused` |
+
+The loops are pure Kotlin (`TeacherModelDownloader` knows a `File` and a
+`DownloadTransport`, not an `Activity`), which is why the JVM tests run the
+production path. Two of them do not fake HTTP: `LocalModelServer` is a real
+`ServerSocket` speaking HTTP/1.1 on localhost, and the download goes through the
+real `UrlTransport` → `HttpURLConnection`, both for a `200` and for a `206` with
+`Content-Range`. (`com.sun.net.httpserver` is not on the Android unit-test
+classpath, so the server is hand-written.)
+
+### From the last byte to `MODEL_READY`
+
+The brief's requirement is that the engine row does not keep saying "no model on
+the phone" after a successful download. Three calls, in this order, in
+`TeacherBlock`:
+
+```
+app.teacherModels.configure(file.absolutePath)      // prefs: this is the model
+app.reloadTeacherModel(warmUp = true)               // close + LlamaTeacher.preload()
+engineState = app.teacherHealth.label()             // "qwen2.5-…gguf · qwen2 · 469 MB"
+```
+
+`reloadTeacherModel()` keeps its old behaviour by default (free the session, let
+the next case load); `warmUp = true` adds the load. It runs inside
+`withContext(Dispatchers.IO)` because it mmaps 469 MB — on the UI thread that is
+a frozen screen, the same mistake §5e fixed for the import copy.
+`LlamaTeacher.preload()` is `ensureLoaded` without a case, so it leaves exactly
+the state the first queued case would: `MODEL_READY`, or `MODEL_ERROR` with the
+reason (`aFinishedDownloadTurnsTheEngineReadyThroughPreload`,
+`aDownloadThatNeverFinishedLeavesTheEngineWithoutAModel`).
+
+### What the button says (en / ko / ja)
+
+One state object drives the button, the bar and the line under it:
+`downloading… 37 % · 173 MB / 469 MB · attempt 1/3` → `verifying SHA-256…` →
+`model ready — qwen2.5-0.5b-instruct-q4_k_m.gguf (469 MB)`. While it runs, the
+button is `Cancel download`; after a failure it is `Retry download` and the line
+names the reason (HTTP code, dropped network, short file, wrong size, not a GGUF,
+checksum mismatch, no storage, already running). `busy` disables Import and the
+engine controls for the whole run, so a second writer cannot start.
+
+### The permission, said out loud
+
+`android.permission.INTERNET` is now in the manifest. What it means:
+
+- **the download is the only socket in the app** — the SNN core, the teacher
+  engine, learning, sync and chat are unchanged and stay local;
+- the request carries the URL, a `User-Agent` (`Synapse/0.6.1`) and
+  `Accept: application/octet-stream` — no device id, no account, no prompt, no
+  content, and Hugging Face needs no account for a public file;
+- with the model already on the phone the download makes **no request at all**;
+- the FGS comment in the manifest was corrected too: the service still never
+  touches the network.
+
+### Tests at handoff
+
+`testDebugUnitTest`: **250 tests, 0 failures**, of which `TeacherModelDownloadTest`
+is 21. Re-checked by mutation: disabling the SHA-256 comparison fails
+`aWrongChecksumIsRefused…`; disabling the magic check fails
+`aFileWithoutTheGgufMagic…`.
+
+### What is still owed (§7)
+
+- **A real 469 MB download on a phone**: Wi-Fi and mobile, a backgrounded app, a
+  network switch mid-file, and the resulting `MODEL_READY`. The code path is
+tested; the phone is the missing instrument.
+- **No resume.** An interrupted download starts from zero (the `.part` is
+  deleted on failure). Correct, and 469 MB is a minute on Wi-Fi — but a `Range`
+  resume is the obvious next step if the owner downloads on mobile data.
 
 ---
 
@@ -1649,6 +1767,20 @@ and the fixed order makes all 14 pass.
 ## 6. Verified vs still owed
 
 **Verified here**
+- **In-app model download (§2j): 21 JVM tests** — the published digest and size
+  as constants, a clean download (progress monotone, 100 % at the end, `.part`
+  gone, one request), an intact copy adopted with zero requests, a damaged copy
+  replaced, a dropped connection retried then successful, a repeated reset
+  reported after three attempts, a short body (`SHORT`) retried, a 5xx retried
+  but a 4xx not, a portal page refused without retrying, a file without the GGUF
+  magic refused, a wrong SHA-256 refused **with the user's old model untouched**,
+  an announced size that disagrees refused before writing, no-space refused
+  before any request, a cancel mid-file leaving no `.part` and no model, a second
+  concurrent download refused (`BUSY`), a real localhost HTTP socket for `200`
+  and `206`, and the two ends of the `MODEL_READY` transition through
+  `LlamaTeacher.preload()`. `testDebugUnitTest`: **250 tests, 0 failures**;
+  `./tools/run_cpp_tests.sh` (full gate) and `./tools/fast_check.sh` pass;
+  `assembleDebug` builds a 15.1 MB arm64 debug APK.
 - **Teacher engine (§2i): 42 JVM tests + 1 C++ gate (28 checks)** — `LlamaTeacherTest`
   (model missing / engine missing / not-a-GGUF / load failure all fall back with
   the right state and no crash, one load per file, a new file reloads once, the
@@ -1788,7 +1920,16 @@ and the fixed order makes all 14 pass.
   limits still apply: it mostly PASSes or says UNCERTAIN). The Qwen path is real
   and gate-tested, but **no real model has been run on a phone from this host**,
   so the per-judgement latency, the thermal rise and the live malformed rate are
-  wired, not measured — §2i says exactly which numbers to collect.
+  wired, not measured — §2i says exactly which numbers to collect. Since v0.6.1
+  the app can fetch that file itself (§2j), and **that download is tested on the
+  JVM, not on a phone**: a real 469 MB over Wi-Fi and over mobile, a network
+  switch mid-file, and the resulting `MODEL_READY` are still owed.
+- **The download does not resume.** A dropped connection restarts from zero (the
+  `.part` is deleted). Correct, but a `Range` resume is the next step if the
+  owner downloads on mobile data.
+- **The download is the only network path in the app.** `INTERNET` is in the
+  manifest for it alone; if any future feature opens a socket, this line and
+  §2j's promise have to be rewritten with it.
 - **A 0.5B model is a small judge, not a knowledge source.** The grammar
   guarantees the *shape* of an answer and the gates guarantee it cannot overwrite
   a user fact; neither guarantees the correction is true. That is why a teacher
@@ -1817,3 +1958,7 @@ and the fixed order makes all 14 pass.
 5. If a small quantized LLM is added later, keep this contract: SNN/HDC chooses
    *which* memory is injected and shows its raw score; the LLM never replaces the
    numbers on screen.
+6. The download's own device pass (§2j): one 469 MB run over Wi-Fi and one over
+   mobile data, with a network switch at ~50 %, then `import` of the same file to
+   prove both paths leave the same `MODEL_READY`. After that, `Range` resume is a
+   contained change — the `.part` file and the digest already exist.

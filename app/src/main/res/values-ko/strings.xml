@@ -248,4 +248,25 @@
     <string name="teacher_memory">힙+네이티브</string>
     <string name="teacher_note_import_failed">가져오기 실패 —</string>
     <string name="teacher_note_importing">모델을 앱으로 복사하는 중…</string>
+
+    <!-- v0.6.1: 앱 안에서 모델 내려받기 (공식 파일 1개, 체크섬 검증) -->
+    <string name="teacher_download">Qwen 0.5B 다운로드 (%1$s)</string>
+    <string name="teacher_download_cancel">다운로드 취소</string>
+    <string name="teacher_download_retry">다운로드 다시 시도</string>
+    <string name="teacher_download_running">다운로드 중… %1$d%% · %2$s / %3$s · 시도 %4$d/%5$d</string>
+    <string name="teacher_download_retrying">연결이 끊겨 다시 시도합니다 (%2$d/%3$d): %1$s</string>
+    <string name="teacher_download_verifying">SHA-256 검증 중…</string>
+    <string name="teacher_download_done">모델 준비 완료 — %1$s (%2$s)</string>
+    <string name="teacher_download_already">이미 폰에 있음 — %1$s (%2$s)</string>
+    <string name="teacher_download_cancelled">다운로드 취소됨 — 임시 파일을 지웠습니다</string>
+    <string name="teacher_download_failed_http">다운로드 실패 — 서버 응답 %1$d</string>
+    <string name="teacher_download_failed_page">다운로드 실패 — 모델이 아니라 웹 페이지가 왔습니다</string>
+    <string name="teacher_download_failed_network">다운로드 실패 — 네트워크 오류 (%1$s)</string>
+    <string name="teacher_download_failed_short">다운로드 실패 — 파일이 중간에 끊겼습니다 (%1$s / %2$s)</string>
+    <string name="teacher_download_failed_not_gguf">다운로드 실패 — GGUF 모델 파일이 아닙니다</string>
+    <string name="teacher_download_failed_sha">다운로드 실패 — 체크섬이 맞지 않아 파일을 지웠습니다</string>
+    <string name="teacher_download_failed_size">다운로드 실패 — 크기가 다릅니다 (%1$s, 기대값 %2$s)</string>
+    <string name="teacher_download_failed_disk">다운로드 실패 — 저장 공간이 부족합니다 (필요 %1$s)</string>
+    <string name="teacher_download_busy">이미 다운로드가 진행 중입니다</string>
+    <string name="teacher_note_load_failed">다운로드는 끝났지만 엔진이 파일을 거부했습니다 — %1$s</string>
 </resources>
