@@ -25,7 +25,7 @@ No release was published and `CoreJBH.github.io` was not touched.
 | App | `app/src/main/java/com/corejbh/synapse/**` | **Chat / Lab only** (v0.4.2: Lab holds 4 cards — Auto Run · Brain state · Bench & gates · Sync) |
 | Strings | `res/values`, `res/values-ko`, `res/values-ja` | en / ko / ja, system locale |
 | Icon | `res/drawable/ic_launcher_foreground.xml` + background, `mipmap-anydpi-v26/` | black + `#00E5FF` chip + neuron tail |
-| CI | `.github/workflows/build.yml` | C++ full gate + **fast-check** (six binaries) + int8 dot body compile probe on 4 ABIs + `testDebugUnitTest assembleDebug` + APK artifact |
+| CI | `.github/workflows/build.yml` | **unchanged**: C++ full gate (six binaries) + `testDebugUnitTest assembleDebug` + APK artifact. The Stage A additions (a fast-check step and a 4-ABI dot-body compile probe) are prepared in `handoffs/…/ci-build.yml.stage-a.proposed` — see §2f |
 
 The core is **offline and LLM-free by construction**: the app holds no network
 permission, the badge is `SNN/HDC v0.2 · LifeHD 2-tier · No LLM`, and every
@@ -510,7 +510,7 @@ emulated aarch64.
 | Target | Body | How it is proven |
 | --- | --- | --- |
 | arm64-v8a, NDK default (`armv8-a`) | `vmull_s8` + `vpadalq_s16` → `smull`/`sadalp` | `llvm-objdump -d` on the shipped `libsynapse.so`: 38 `smull`, 4 `sadalp`, 0 `sdot` |
-| arm64, `-march=armv8.2-a+dotprod` | `vdotq_s32` → `sdot` | CI compile probe: `sdot` present in the dotprod object, absent from the baseline one |
+| arm64, `-march=armv8.2-a+dotprod` | `vdotq_s32` → `sdot` | the probe in §2f: `sdot` present in the dotprod object, absent from the baseline one |
 | armeabi-v7a | `vmull.s8` + `vpadal.s16` | objdump of the armv7 `libsynapse.so` |
 | x86 / x86_64 (host gate) | scalar reduction loop, compiler-vectorised | `accel::buildName()` = `scalar-fallback` |
 
@@ -612,10 +612,27 @@ call sequence.
 `runReservoirGate(seed, windows, reproRuns)` are parameterised; the defaults are
 the full gate) and adds nothing else: same binaries, same checks, same seed.
 The fast-check also runs `golden_replay`, so a regression names the hash that
-moved instead of just "a gate failed". CI runs the **full gate first** and the
-fast-check as an *extra* step — the fast-check can never stand in for the gate it
-does not cover, and a fast-check that has drifted fails next to the full gate
-that passed.
+moved instead of just "a gate failed". It is never a substitute for the full
+gate: the intended CI shape is full gate **first**, fast-check as an *extra*
+step, so a fast-check that has drifted fails next to the full gate that passed.
+
+**That extra CI step is not in `build.yml` yet.** The Pickle GitHub connection
+has no `workflows` permission, so the push that carried Stage A had to leave
+`.github/workflows/build.yml` untouched; CI therefore still runs exactly the
+full gate it ran before (run 49975375413: `C++17 SNN/HDC gate tests` success,
+262 PASS / 0 FAIL, `g++`, `mode: full`). The prepared workflow adds two steps
+and is saved as `handoffs/⚡-synapse-stage-a-가속-neon-burst-fast-che/ci-build.yml.stage-a.proposed`
+(plus `.patch`); it needs someone with workflow permission — the owner, or the
+Pickle GitHub App after "Workflows" is granted — to apply it. Both steps were
+run by hand against this tree and pass:
+
+```bash
+./tools/fast_check.sh          # 262 PASS / 0 FAIL at 1,000 steps / 2 runs, ~1.2 s incl. build
+NDK .../clang++ --target=aarch64-linux-android21 -march=armv8.2-a+dotprod \
+  -std=c++17 -O2 -fPIC -c -o /tmp/dotprod.o app/src/main/cpp/accel.cpp     # emits sdot
+NDK .../clang++ --target=aarch64-linux-android21 -std=c++17 -O2 -fPIC \
+  -c -o /tmp/baseline.o app/src/main/cpp/accel.cpp                          # no sdot
+```
 
 | Run | Wall clock (this host, zig c++) |
 | --- | --- |
