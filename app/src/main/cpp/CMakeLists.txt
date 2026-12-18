@@ -46,7 +46,9 @@ target_link_libraries(synapse ${log-lib})
 #
 # `teacher_prompt.cpp` has no llama dependency, so the same prompt builder and
 # JSON extractor are compiled into native-tests/teacher_prompt_test.cpp on the
-# host.
+# host. `teacher_logprob.cpp` is the same trick for the measurement side (v0.6.4):
+# the token classifier and the post-mask log-probability are pure C++17, so
+# native-tests/teacher_logprob_gate_test.cpp runs exactly what the phone runs.
 # ---------------------------------------------------------------------------
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -82,7 +84,8 @@ add_subdirectory(${CMAKE_CURRENT_SOURCE_DIR}/llama ${CMAKE_CURRENT_BINARY_DIR}/l
 
 add_library(synapse_llama SHARED
         llama_jni.cpp
-        teacher_prompt.cpp)
+        teacher_prompt.cpp
+        teacher_logprob.cpp)
 
 target_compile_features(synapse_llama PRIVATE cxx_std_17)
 target_compile_options(synapse_llama PRIVATE -O2 -ffp-contract=off)

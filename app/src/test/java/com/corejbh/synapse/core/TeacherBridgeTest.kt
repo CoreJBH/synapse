@@ -86,11 +86,16 @@ class TeacherBridgeTest {
 
     private class ScriptedTeacher(private var raw: String) : TeacherEngine {
         val seen = mutableListOf<TeacherCase>()
+
+        /** What the engine reports about its own tokens (v0.6.4: content only). */
+        var signal: TeacherSignal? = null
+
         override val name: String = "scripted"
         override fun judge(case: TeacherCase): String {
             seen += case
             return raw
         }
+        override fun lastSignal(): TeacherSignal? = signal
         fun answer(next: String) { raw = next }
     }
 
@@ -106,6 +111,24 @@ class TeacherBridgeTest {
         engine = engine,
         core = core,
         clock = { 10_000L + (tick++) },
+    ).also { it.teacherEnabled = true }
+
+    /**
+     * The bridge the Qwen engine actually runs with (v0.6.4): the rule-based
+     * teacher keeps [TeacherCalibrator.None] because its numbers are exact by
+     * construction, but a model's self-report must go through the calibrator.
+     */
+    private fun calibratedBridge(
+        core: TeacherCoreApi,
+        engine: TeacherEngine,
+        kv: KVStore = MapKV(),
+    ): TeacherBridge = TeacherBridge(
+        store = TeacherMemoryStore(kv),
+        quarantine = QuarantineStore(kv),
+        engine = engine,
+        core = core,
+        clock = { 10_000L + (tick++) },
+        calibrator = ConfidenceCalibrator(),
     ).also { it.teacherEnabled = true }
 
     private fun verdict(
@@ -730,6 +753,111 @@ class TeacherBridgeTest {
         assertEquals("콩이", fact?.text)
         assertEquals(300_000, fact?.rewardPpm)
         assertTrue(core.taught.isEmpty())
+    }
+
+    // ------------------------------ v0.6.4 — the 0.65 gate on the Qwen path
+    //
+    // These three drive the *calibrated* bridge — the one the model runs with —
+    // through the same drain the phone runs. Before v0.6.4 a PASS was anchored at a
+    // hard-coded 1.0, so `"confidence":0.95` cleared the gate on the model's own
+    // word with no measured token behind it, and the fact was reinforced.
+
+    @Test
+    fun aPassFromTheModelAloneIsQuarantinedInsteadOfReinforcingTheMemory() {
+        val core = FakeCore().apply {
+            prediction = "보리"
+            serial = 5
+            scorePpm = 900_000
+        }
+        val engine = ScriptedTeacher(verdict(TeacherVerdictKind.PASS, confidencePpm = 950_000)).apply {
+            // A PASS has no correction, so there is no content token to measure:
+            // the engine reports "nothing measured", not confidence 1.0.
+            signal = TeacherSignal(meanLogprob = null, tokens = 24, contentTokens = 0)
+        }
+        val b = calibratedBridge(core, engine)
+        b.observe("강아지 이름", userStated = false, reason = OfferReason.POST_TURN)
+
+        val r = b.drain()
+
+        assertEquals("nothing was promoted", 0, r.applied)
+        assertEquals("and nothing was reinforced", 0, r.reinforced)
+        assertEquals(1, r.quarantined)
+        assertEquals("confidence-below-gate", b.quarantined().single().reason)
+        assertFalse(
+            "the cached reward was not raised by a PASS that measured nothing",
+            (b.memory("강아지 이름")?.rewardPpm ?: 0) > 0,
+        )
+    }
+
+    @Test
+    fun aPassThatContradictsTheStoredFactIsQuarantined() {
+        // The user's own words are the stored fact; the prediction says something
+        // else and the teacher approves the prediction. That is not a PASS.
+        val core = FakeCore().apply {
+            prediction = "보리"
+            serial = 5
+            scorePpm = 900_000
+        }
+        val engine = ScriptedTeacher(verdict(TeacherVerdictKind.PASS, confidencePpm = 1_000_000)).apply {
+            signal = TeacherSignal(meanLogprob = 0f, tokens = 24, contentTokens = 0)
+        }
+        val b = calibratedBridge(core, engine)
+        b.observe("강아지 이름", userStated = true, reason = OfferReason.POST_TURN)
+
+        val r = b.drain()
+
+        assertEquals(0, r.applied)
+        assertEquals("a contradiction does not reinforce", 0, r.reinforced)
+        assertEquals(1, r.quarantined)
+        assertEquals("confidence-below-gate", b.quarantined().single().reason)
+        assertEquals("the user's fact is untouched", OriginTag.USER_EXPLICIT, b.memory("강아지 이름")?.originTag)
+    }
+
+    @Test
+    fun aCorrectionWithAConfidentClaimAndGuessedTokensIsNotApplied() {
+        // claim 0.95, tokens p ≈ 0.05, correction matching nothing it was given:
+        // (500*0.95 + 300*0.0498 + 200*0.5) / 1000 ≈ 0.59 → quarantined.
+        val core = FakeCore().apply {
+            prediction = "보리"
+            serial = 5
+            scorePpm = 900_000
+        }
+        val engine = ScriptedTeacher(
+            verdict(TeacherVerdictKind.CORRECT, "나비", confidencePpm = 950_000),
+        ).apply { signal = TeacherSignal(meanLogprob = -3f, tokens = 30, contentTokens = 4) }
+        val b = calibratedBridge(core, engine)
+        b.observe("강아지 이름", userStated = false, reason = OfferReason.POST_TURN)
+
+        val r = b.drain()
+
+        assertEquals(0, r.applied)
+        assertEquals(1, r.quarantined)
+        assertTrue("nothing was taught", core.taught.isEmpty())
+        assertNull(b.memory("강아지 이름")?.takeIf { it.originTag == OriginTag.TEACHER_HINT })
+    }
+
+    @Test
+    fun aCorrectionThatRepeatsTheReferenceStillApplies() {
+        // The fix must not close the good path: claim 0.9, tokens p ≈ 0.95, and the
+        // correction is the reference the caller supplied → applied.
+        val core = FakeCore().apply {
+            prediction = "보리"
+            serial = 5
+            scorePpm = 900_000
+        }
+        val engine = ScriptedTeacher(
+            verdict(TeacherVerdictKind.CORRECT, "콩이", confidencePpm = 900_000),
+        ).apply { signal = TeacherSignal(meanLogprob = -0.05f, tokens = 30, contentTokens = 2) }
+        val b = calibratedBridge(core, engine)
+        b.observe(
+            "강아지 이름", userStated = false, reason = OfferReason.POST_TURN, reference = "콩이",
+        )
+
+        val r = b.drain()
+
+        assertEquals(1, r.applied)
+        assertEquals(0, r.quarantined)
+        assertEquals("콩이", b.memory("강아지 이름")?.text)
     }
 
     @Test

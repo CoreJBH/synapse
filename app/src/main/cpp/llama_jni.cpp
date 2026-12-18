@@ -36,6 +36,7 @@
 #include <unistd.h>
 
 #include "llama.h"
+#include "teacher_logprob.h"
 #include "teacher_prompt.h"
 #include "utf8.h"
 
@@ -337,25 +338,6 @@ size_t complete_utf8_prefix(const std::string & text) {
     return cut;
 }
 
-/** log p(chosen) over the last logits row; NaN when the row is unavailable. */
-float logprob_of(llama_context * ctx, const llama_vocab * vocab, llama_token chosen) {
-    if (ctx == nullptr || vocab == nullptr) return std::nanf("");
-    const float * logits = llama_get_logits_ith(ctx, -1);
-    if (logits == nullptr) return std::nanf("");
-    const int32_t n = vocab_size_of(vocab);
-    if (chosen < 0 || chosen >= n) return std::nanf("");
-    float max_logit = logits[0];
-    for (int32_t i = 1; i < n; ++i) {
-        if (logits[i] > max_logit) max_logit = logits[i];
-    }
-    double sum = 0.0;
-    for (int32_t i = 0; i < n; ++i) {
-        sum += std::exp(static_cast<double>(logits[i] - max_logit));
-    }
-    if (!(sum > 0.0)) return std::nanf("");
-    return static_cast<float>(static_cast<double>(logits[chosen] - max_logit) - std::log(sum));
-}
-
 }  // namespace
 
 extern "C" {
@@ -477,9 +459,16 @@ Java_com_corejbh_synapse_teacher_NativeLlama_nativeFree(JNIEnv *, jobject, jlong
  * object only**, so trailing chatter cannot reach the parser as if it were part
  * of the verdict.
  *
- * `stats` is `[generatedTokens, meanTokenLogprob, elapsedMs]`, written before
- * returning. A mean token log-probability of NaN means "no tokens", which the
- * Kotlin side reads as "no calibration signal" rather than as confidence 0.
+ * `stats` is `[generatedTokens, meanContentLogprob, elapsedMs, meanStructuralLogprob,
+ * contentTokens]`, written before returning.
+ *
+ * `meanContentLogprob` is the mean log-probability of the tokens that carried the
+ * `correction` value only (v0.6.4): the grammar forces the rest of the object, so
+ * averaging those tokens in would measure the schema, not the answer. Each
+ * token's number is taken over the candidates the sampler kept after the grammar
+ * mask and its truncation, not over the raw vocabulary. NaN means "nothing was
+ * measured", which the Kotlin side reads as "no calibration signal" rather than
+ * as confidence 0.
  */
 JNIEXPORT jstring JNICALL
 Java_com_corejbh_synapse_teacher_NativeLlama_nativeJudge(JNIEnv * env, jobject, jlong handle,
@@ -487,14 +476,15 @@ Java_com_corejbh_synapse_teacher_NativeLlama_nativeJudge(JNIEnv * env, jobject, 
                                                         jstring reference, jint max_tokens,
                                                         jfloat temperature, jfloat top_p,
                                                         jstring grammar, jfloatArray stats) {
-    auto write_stats = [&](float tokens, float logprob, float ms) {
+    auto write_stats = [&](float tokens, float content_logprob, float ms, float structural_logprob,
+                           float content_tokens) {
         if (stats == nullptr) return;
-        if (env->GetArrayLength(stats) < 3) return;
-        jfloat values[3] = { tokens, logprob, ms };
-        env->SetFloatArrayRegion(stats, 0, 3, values);
+        if (env->GetArrayLength(stats) < 5) return;
+        jfloat values[5] = { tokens, content_logprob, ms, structural_logprob, content_tokens };
+        env->SetFloatArrayRegion(stats, 0, 5, values);
     };
 
-    write_stats(0.f, std::nanf(""), std::nanf(""));
+    write_stats(0.f, std::nanf(""), std::nanf(""), std::nanf(""), 0.f);
 
     Session * session = as_session(handle);
     if (session == nullptr) return to_jstring(env, "");
@@ -532,7 +522,7 @@ Java_com_corejbh_synapse_teacher_NativeLlama_nativeJudge(JNIEnv * env, jobject, 
         const int32_t room = session->n_ctx - 8;
         if (static_cast<int32_t>(tokens.size()) >= room) {
             note_problem("PROMPT_TOO_LONG");
-            write_stats(0.f, std::nanf(""), elapsed_ms());
+            write_stats(0.f, std::nanf(""), elapsed_ms(), std::nanf(""), 0.f);
             return to_jstring(env, "");
         }
 
@@ -546,7 +536,7 @@ Java_com_corejbh_synapse_teacher_NativeLlama_nativeJudge(JNIEnv * env, jobject, 
             llama_batch batch = llama_batch_get_one(tokens.data() + offset, chunk);
             if (llama_decode(session->ctx, batch) != 0) {
                 note_problem("DECODE_FAILED");
-                write_stats(0.f, std::nanf(""), elapsed_ms());
+                write_stats(0.f, std::nanf(""), elapsed_ms(), std::nanf(""), 0.f);
                 return to_jstring(env, "");
             }
             offset += static_cast<size_t>(chunk);
@@ -588,23 +578,62 @@ Java_com_corejbh_synapse_teacher_NativeLlama_nativeJudge(JNIEnv * env, jobject, 
 
         std::string scratch;
         std::string pending;  // a split UTF-8 codepoint waits here for its rest
-        double logprob_sum = 0.0;
-        int32_t counted = 0;
         int32_t generated_count = 0;
 
+        // v0.6.4 — the measurement, not just the answer.
+        //
+        // `candidates` is filled with this position's logits on every token and
+        // handed to the same sampler chain the choice goes through, so the mask
+        // the grammar applies (a forbidden token comes back -infinity), the
+        // top-k/top-p truncation and the temperature are all in it. The token is
+        // then read out of that array, exactly as `llama_sampler_sample` does,
+        // which is what makes `masked_logprob` the probability of the answer
+        // *given what the model was allowed to say* — the old code took it over
+        // the raw vocabulary, where ~151k forbidden tokens held almost all of the
+        // mass.
+        const int32_t n_vocab = vocab_size_of(session->vocab);
+        std::vector<llama_token_data> candidates(static_cast<size_t>(n_vocab));
+        std::vector<float> kept_logits;
+        synapse::teacher::VerdictStreamClassifier classifier;
+        synapse::teacher::LogprobTally tally;
+
         for (int32_t generated = 0; generated < max_new; ++generated) {
-            llama_token id = llama_sampler_sample(chain, session->ctx, -1);
-            if (llama_vocab_is_eog(session->vocab, id)) break;
-            const float lp = logprob_of(session->ctx, session->vocab, id);
-            if (!std::isnan(lp)) {
-                logprob_sum += static_cast<double>(lp);
-                ++counted;
+            const float * logits = llama_get_logits_ith(session->ctx, -1);
+            if (logits == nullptr) {
+                note_problem("LOGITS_MISSING");
+                break;
             }
+            for (int32_t i = 0; i < n_vocab; ++i) {
+                candidates[static_cast<size_t>(i)] = llama_token_data{i, logits[i], 0.0f};
+            }
+            llama_token_data_array cur_p = {
+                /* .data     = */ candidates.data(),
+                /* .size     = */ candidates.size(),
+                /* .selected = */ -1,
+                /* .sorted   = */ false,
+            };
+            llama_sampler_apply(chain, &cur_p);
+            if (cur_p.selected < 0 || static_cast<size_t>(cur_p.selected) >= cur_p.size) {
+                note_problem("SAMPLER_SELECTED_NOTHING");
+                break;
+            }
+            llama_token id = cur_p.data[cur_p.selected].id;
+            kept_logits.resize(cur_p.size);
+            for (size_t i = 0; i < cur_p.size; ++i) kept_logits[i] = cur_p.data[i].logit;
+            const float lp = synapse::teacher::masked_logprob(
+                kept_logits.data(), kept_logits.size(), static_cast<size_t>(cur_p.selected));
+
             llama_sampler_accept(chain, id);
+            if (llama_vocab_is_eog(session->vocab, id)) break;
             ++generated_count;
 
             const char * piece = piece_of(session->vocab, id, scratch);
             if (piece == nullptr) break;
+
+            // The role is decided from the token's own bytes: what the grammar
+            // forced is structure, what the `correction` value says is content.
+            tally.add(lp, classifier.observe(piece, scratch.size()));
+
             pending.append(piece, scratch.size());
             // Emit only whole codepoints: a three-byte Korean syllable split over
             // two tokens must not become a replacement character.
@@ -622,11 +651,14 @@ Java_com_corejbh_synapse_teacher_NativeLlama_nativeJudge(JNIEnv * env, jobject, 
 
         const float ms = elapsed_ms();
         session->last_tokens = static_cast<float>(generated_count);
-        session->last_mean_logprob = counted > 0
-                                         ? static_cast<float>(logprob_sum / static_cast<double>(counted))
-                                         : std::nanf("");
+        session->last_mean_logprob = tally.content_mean();
         session->last_ms = ms;
-        write_stats(static_cast<float>(generated_count), session->last_mean_logprob, ms);
+        write_stats(
+            static_cast<float>(generated_count),
+            tally.content_mean(),
+            ms,
+            tally.structural_mean(),
+            static_cast<float>(tally.content_tokens()));
 
         return to_jstring(env, extract_verdict(output));
     } catch (const std::exception & e) {

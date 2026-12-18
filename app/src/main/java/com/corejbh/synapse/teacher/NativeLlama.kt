@@ -38,8 +38,10 @@ object NativeLlama {
     fun lastError(): String = if (loaded) nativeLastError() else ""
 
     /**
-     * One judging turn. `stats` receives `[generatedTokens, meanTokenLogprob,
-     * elapsedMs]`; the answer comes back as the first complete JSON object only.
+     * One judging turn. `stats` receives `[generatedTokens, meanContentLogprob,
+     * elapsedMs, meanStructuralLogprob, contentTokens]` (five floats; v0.6.4 — it
+     * was three, with the mean taken over every token and the raw vocabulary);
+     * the answer comes back as the first complete JSON object only.
      */
     fun judge(
         handle: Long,

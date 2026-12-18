@@ -83,55 +83,143 @@ interface WakeLockDriver {
  *    lock that is not held is a no-op, and a lock the system dropped on its
  *    timeout is re-acquired on the next active cycle.
  *
+ * **v0.6.4 — the generation guard (Kaya's finding).** `setReferenceCounted(false)`
+ * means one `release()` drops the lock however many times it was acquired, so the
+ * app must know *whose* lock it is releasing. It did not: a late `finally` from a
+ * cycle that had already been released could run after the next cycle acquired,
+ * and drop the new lock (`OFF → ON` race: the CPU sleeps between two cycles that
+ * both believe they hold it).
+ *
+ * Every acquisition now carries a [WakeToken] naming its generation, and the
+ * lease only accepts a release from the generation that currently holds:
+ *
+ * ```
+ * cycle A: token 1 ─┐
+ * guard pauses ────┴─ release(token 1)          → released
+ * resume: acquire → token 2                      → held
+ * cycle A's finally: release(token 1)            → stale, ignored (counted)
+ * ```
+ *
+ * A stale release is never silently a no-op — [staleReleases] counts it, so
+ * `bg_learn.log` can show how often the race actually fired on a phone. The one
+ * escape is [releaseAll], which ignores generations on purpose: a stop, a
+ * destroy or a service timeout must never leave the CPU awake because the token
+ * that would have freed it has gone out of scope.
+ *
  * Pure Kotlin on purpose: `WakeLockPolicyTest` drives this exact class.
  */
+
+/**
+ * Proof of ownership for one acquisition. Two tokens are the same owner only when
+ * their generations are equal; a token from a previous cycle matches nothing.
+ */
+@JvmInline
+value class WakeToken(val generation: Long) {
+    /** True for "no token" (the default/null-ish value), never a real owner. */
+    val none: Boolean get() = generation == 0L
+}
+
 class BgWakeLockLease(
     private val driver: WakeLockDriver,
     private val timeoutMs: Long = WakeLockPolicy.TIMEOUT_MS,
     private val clock: () -> Long = { System.currentTimeMillis() },
 ) {
-    /** True while this lease took the lock and the system still reports it held. */
-    private var flag = false
+    /** Every state change below happens inside this monitor. */
+    private val monitor = Any()
 
-    /** The honest state: our flag AND the driver's own answer (a timeout clears it). */
-    val held: Boolean get() = flag && driver.isHeld()
+    /** The last generation handed out. 0 means "never issued"; only ever increases. */
+    private var generation: Long = 0L
+
+    /** The generation that owns the lock right now; 0 means nobody does. */
+    @Volatile
+    private var heldGeneration: Long = 0L
+
+    /** The honest state: a live owner AND the system still reports the lock held. */
+    val held: Boolean get() = heldGeneration != 0L && driver.isHeld()
 
     /** Successful first acquisitions (a renewal is counted in [renewals], not here). */
+    @Volatile
     var acquisitions: Int = 0
         private set
+    @Volatile
     var renewals: Int = 0
         private set
+    @Volatile
     var releases: Int = 0
-        private set
-    var lastAcquireAtMs: Long = 0L
-        private set
-    var lastRenewAtMs: Long = 0L
-        private set
-    var lastReleaseAtMs: Long = 0L
         private set
 
     /**
-     * Take the lock with [timeoutMs]. If it is already held this is a no-op and
-     * returns false; if the system dropped it on its timeout, it is taken again.
+     * Releases refused because their token belonged to an older generation — the
+     * `OFF → ON` race, counted instead of swallowed. Kaya reads this on a device.
      */
-    fun acquire(): Boolean {
-        if (flag && driver.isHeld()) return false
+    @Volatile
+    var staleReleases: Int = 0
+        private set
+
+    @Volatile
+    var lastAcquireAtMs: Long = 0L
+        private set
+    @Volatile
+    var lastRenewAtMs: Long = 0L
+        private set
+    @Volatile
+    var lastReleaseAtMs: Long = 0L
+        private set
+
+    /** The generation that currently owns the lock, for logs and tests. 0 = none. */
+    val heldGenerationOrZero: Long get() = heldGeneration
+
+    /**
+     * The token of the generation that owns the lock **right now**; null when the
+     * lock is free.
+     *
+     * Needed because [renew] can have to re-take a lock the system dropped, which
+     * issues a new generation: the owner that asked is no longer the owner the
+     * lease holds, and a caller that kept its old token would hold a token that
+     * can never release the lock.
+     */
+    val token: WakeToken?
+        get() = heldGeneration.let { if (it == 0L) null else WakeToken(it) }
+
+    /**
+     * Take the lock with [timeoutMs] and return this acquisition's token.
+     *
+     * Returns null when the lock is already held by a live owner (this call is
+     * then a no-op: the existing owner keeps its token). A lock the system
+     * dropped on its timeout is not "held", so it is taken again under a **new**
+     * generation — reusing the old number would let a token issued before the
+     * timeout release the new lock.
+     */
+    fun acquire(): WakeToken? = synchronized(monitor) {
+        if (heldGeneration != 0L && driver.isHeld()) return null
+        val next = ++generation
         driver.acquire(timeoutMs)
-        flag = true
+        heldGeneration = next
         acquisitions++
         val now = clock()
         lastAcquireAtMs = now
         lastRenewAtMs = now
-        return true
+        WakeToken(next)
     }
 
     /**
-     * Re-arm the 10-minute timeout on a held lock — called once per cycle so a
-     * live loop never lets the timeout fire. A lock that is not held has
-     * nothing to renew (returns false).
+     * Re-arm the 10-minute timeout — only the current owner may.
+     *
+     * A token from another generation returns false and changes nothing; a lock
+     * the system has already dropped is taken again under a new generation (the
+     * old token is not resurrected).
      */
-    fun renew(): Boolean {
-        if (!held) return false
+    fun renew(token: WakeToken): Boolean = synchronized(monitor) {
+        if (token.none || token.generation != heldGeneration) return false
+        if (!driver.isHeld()) {
+            val next = ++generation
+            driver.acquire(timeoutMs)
+            heldGeneration = next
+            acquisitions++
+            lastAcquireAtMs = clock()
+            lastRenewAtMs = lastAcquireAtMs
+            return true
+        }
         driver.acquire(timeoutMs)
         renewals++
         lastRenewAtMs = clock()
@@ -139,15 +227,36 @@ class BgWakeLockLease(
     }
 
     /**
-     * Release the lock now. Idempotent: releasing what is not held calls the
-     * driver zero times. A driver that still holds the lock while our flag is
-     * clear (state drift) is released too, so no lock can outlive the lease.
+     * Release the lock now, if [token] is its owner.
+     *
+     * A token from an older generation (a `finally` that ran after the loop moved
+     * on) is refused and counted in [staleReleases]: the new owner's lock is not
+     * the old owner's to drop.
      */
-    fun release(): Boolean {
-        val was = flag || driver.isHeld()
-        flag = false
+    fun release(token: WakeToken): Boolean = synchronized(monitor) {
+        if (token.generation != heldGeneration) {
+            staleReleases++
+            return false
+        }
+        heldGeneration = 0L
+        if (driver.isHeld()) driver.release()
+        releases++
+        lastReleaseAtMs = clock()
+        return true
+    }
+
+    /**
+     * Release whatever is held, whatever generation holds it.
+     *
+     * The stop / `onDestroy` / `onTimeout` path. A generation guard that cannot be
+     * bypassed would be a lock that outlives the loop whenever the owning token
+     * has gone out of scope, which is worse than the race it fixes.
+     */
+    fun releaseAll(): Boolean = synchronized(monitor) {
+        val was = heldGeneration != 0L || driver.isHeld()
+        heldGeneration = 0L
         if (!was) return false
-        driver.release()
+        if (driver.isHeld()) driver.release()
         releases++
         lastReleaseAtMs = clock()
         return true
@@ -155,17 +264,29 @@ class BgWakeLockLease(
 
     /**
      * Apply one pass of the loop: [step] is the controller's answer for guard
-     * mode [mode]. LEARNING + active mode → acquire (first time) or renew
-     * (following cycles); anything else → release immediately.
+     * mode [mode]. LEARNING + active mode → keep/refresh the lock (renew our own
+     * generation, or acquire one); anything else → release **our** generation and
+     * leave another cycle's lock alone.
      *
      * @param loopRunning false when the loop is stopped / cancelled / hosted by an Auto Run
-     * @return true when the lock is held after this call
+     * @param current the token this cycle holds from its previous pass, if any
+     * @return the token the caller must keep and hand back on its next pass (null
+     *   when the lock is not held, or when it is held by another generation)
      */
-    fun apply(step: BgStep, mode: GuardMode, loopRunning: Boolean = true): Boolean {
+    fun apply(
+        step: BgStep,
+        mode: GuardMode,
+        loopRunning: Boolean = true,
+        current: WakeToken? = null,
+    ): WakeToken? {
         if (!WakeLockPolicy.shouldHold(step, mode, loopRunning)) {
-            release()
-            return false
+            // Own generation → release it; someone else's → leave it (their cycle
+            // will release it); no token at all → nothing to protect, so free it.
+            if (current == null) releaseAll() else release(current)
+            return null
         }
-        return if (acquire()) true else renew()
+        if (current != null && renew(current)) return token
+        return acquire()
+        return acquire()
     }
 }

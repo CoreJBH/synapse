@@ -92,6 +92,22 @@ class BgProgressTest {
         assertEquals("a failure is not a cycle", 0, s.cycles)
     }
 
+    @Test
+    fun aWakeLockFailureIsCountedApartFromACycleFailure() {
+        // v0.6.4 — the cycle can finish its work while the CPU is allowed to sleep
+        // through the next one. That is its own finding, with its own number, so a
+        // device check can tell "the lock failed" from "the work failed".
+        BgProgressBoard.onStart()
+        BgProgressBoard.onWakeError("SecurityException: no WAKE_LOCK permission")
+        BgProgressBoard.onWakeError("IllegalStateException: lock not held")
+
+        val s = BgProgressBoard.state.value
+        assertEquals(2, s.wakeErrors)
+        assertEquals("the newest reason is the one shown", "IllegalStateException: lock not held", s.lastWakeError)
+        assertEquals("a cycle still ran", 0, s.cycles)
+        assertEquals("and it is not a cycle failure", 0, s.errors)
+    }
+
     // ------------------------------------------------------- one duty format
 
     @Test

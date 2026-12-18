@@ -1,4 +1,4 @@
-# HANDOFF — Synapse MVP + Stage 1 + Stage 2 + Stage A + Stage B (+ fix pass) + two-phone sync + the Qwen 0.5B teacher + the in-app model download + the v0.6.2 stop/exit pass + the v0.6.3 wake lock / teacher-ANR pass (C++17 SNN · LifeHD 2-tier HDC · LSM reservoir · NEON int8 dot · burst learning · fast-check · on-device teacher bridge · **llama.cpp teacher engine with GBNF and telemetry** · **one-button, checksum-verified Qwen download** · Chat + Lab (2 destinations, 4 cards) · Auto Run · Background learning · SYNSYNC1 · approved splash · **live teacher rows · background cycle counter · Stop / Exit from the running state** · **PARTIAL_WAKE_LOCK `Synapse:BgLearning` · lock-free teacher status / drain**)
+# HANDOFF — Synapse MVP + Stage 1 + Stage 2 + Stage A + Stage B (+ fix pass) + two-phone sync + the Qwen 0.5B teacher + the in-app model download + the v0.6.2 stop/exit pass + the v0.6.3 wake lock / teacher-ANR pass + the v0.6.4 confidence-gate / wake-lock-generation pass (C++17 SNN · LifeHD 2-tier HDC · LSM reservoir · NEON int8 dot · burst learning · fast-check · on-device teacher bridge · **llama.cpp teacher engine with GBNF and telemetry** · **one-button, checksum-verified Qwen download** · Chat + Lab (2 destinations, 4 cards) · Auto Run · Background learning · SYNSYNC1 · approved splash · **live teacher rows · background cycle counter · Stop / Exit from the running state** · **PARTIAL_WAKE_LOCK `Synapse:BgLearning` · lock-free teacher status / drain** · **content-only, post-mask teacher log-probability · PASS anchored to the fact it reinforces · wake-lock generation tokens**) 
 
 For Kaya and Iris. Everything below is in `CoreJBH/synapse@main`.
 No release was published and `CoreJBH.github.io` was not touched.
@@ -16,7 +16,7 @@ No release was published and `CoreJBH.github.io` was not touched.
 | **Stage A burst + fast-check** (400/100 ms while calm; 1-3 s regression run) | `core/ThermalGuard.kt`, `bg/BgLearningService.kt`, `tools/fast_check.sh`, `native-tests/golden_replay_test.cpp` | done, 17 JVM tests + golden replay |
 | JNI surface | `app/src/main/cpp/jni_bridge.cpp` | done |
 | NDK build | `app/src/main/cpp/CMakeLists.txt` | done (arm64-v8a, armeabi-v7a, x86, x86_64) |
-| Standalone Kaya QA gate tests | `native-tests/snn_qa_gate_test.cpp`, `native-tests/hdc_memory_gate_test.cpp`, `native-tests/reservoir_gate_test.cpp`, `native-tests/autorun_gate_test.cpp`, `native-tests/accel_gate_test.cpp`, `native-tests/golden_replay_test.cpp`, `tools/run_cpp_tests.sh`, `tools/fast_check.sh` | **all six pass, exit 0** |
+| Standalone Kaya QA gate tests | `native-tests/snn_qa_gate_test.cpp`, `native-tests/hdc_memory_gate_test.cpp`, `native-tests/reservoir_gate_test.cpp`, `native-tests/autorun_gate_test.cpp`, `native-tests/accel_gate_test.cpp`, `native-tests/golden_replay_test.cpp`, `native-tests/teacher_prompt_test.cpp`, `native-tests/teacher_logprob_gate_test.cpp`, `tools/run_cpp_tests.sh`, `tools/fast_check.sh` | **all eight pass, exit 0** (71 checks in the full gate) |
 | One-touch Auto Run (teach → recall → gates → bench → log) | `core/AutoRun.kt`, `ui/AutoRunPanel.kt`, **Lab card ①** | done, recall accounting gate-tested |
 | **Two-phone state sync** (`SYNSYNC1` envelope, preview, atomic apply + rollback, SAF export/import) | `core/StateSync.kt`, `core/AndroidSync.kt`, `ui/SyncSection.kt` | done, 18 JVM tests (§2d) |
 | **Approved splash** (12+ system splash + Compose wordmark frame) | `res/drawable-nodpi/synapse_splash.png`, `drawable/splash_window.xml`, `values-v31/themes.xml`, `ui/Splash.kt` | done (§2e) |
@@ -24,11 +24,12 @@ No release was published and `CoreJBH.github.io` was not touched.
 | Single core worker (all native calls serialized) |  `core/AutoRun.kt` (`CoreWorker`) | done |
 | **In-app model download** (one pinned artifact: `.part` → `GGUF` magic + SHA-256 → atomic rename; retry, cancel, progress, `MODEL_READY` on completion) | `teacher/TeacherModelDownload.kt`, Lab ① `TeacherBlock`, `teacher/LlamaTeacher.preload()`, `SynapseApplication.reloadTeacherModel(warmUp)` | done, 21 JVM tests (§2j, v0.6.1) |
 | **v0.6.2 stop / exit + live rows** (Stop a run in flight, Exit from the shade card **and** Lab, live teacher rows, a background cycle counter on the card) | `core/ExitPlan.kt`, `core/BgProgress.kt`, `core/BgCycleGuard.kt`, `core/TeacherLiveStatus.kt`, `ExitApp.kt`, `ui/AutoRunPanel.kt`, `ui/LabScreen.kt`, `bg/BgLearningService.kt`, `MainActivity.kt` | done, 26 JVM tests (§5f) |
-| **v0.6.3 wake lock + teacher ANR fix** (`PARTIAL_WAKE_LOCK` `Synapse:BgLearning` held only while learning and released at once on Cooldown / pause / stop / timeout / destroy / loop `finally`; `TeacherBridge.status()` lock-free via atomic snapshot and `drain()` no longer holds the bridge monitor during `engine.judge(...)`; Lab pulse reads off the main thread) | `core/WakeLockPolicy.kt`, `bg/AndroidWakeLock.kt`, `bg/BgLearningService.kt`, `core/ThermalGuard.kt`, `core/TeacherBridge.kt`, `ui/LabScreen.kt`, `AndroidManifest.xml` | done, 17 JVM tests (§5g) |
+| **v0.6.3 wake lock + teacher ANR fix** (`PARTIAL_WAKE_LOCK` `Synapse:BgLearning` held only while learning and released at once on Cooldown / pause / stop / timeout / destroy / loop `finally`; `TeacherBridge.status()` lock-free via atomic snapshot and `drain()` no longer holds the bridge monitor during `engine.judge(...)`; Lab pulse reads off the main thread) | `core/WakeLockPolicy.kt`, `bg/AndroidWakeLock.kt`, `bg/BgLearningService.kt`, `core/ThermalGuard.kt`, `core/TeacherBridge.kt`, `ui/LabScreen.kt`, `AndroidManifest.xml` | done, 17 JVM tests (§5g; the lease API changed in v0.6.4 — §5h) |
+| **v0.6.4 confidence gate + wake-lock generation** (teacher `meanLogprob` over the `correction`'s tokens only and after the grammar's mask; a `PASS` anchored to the fact it would reinforce and capped by that anchor, so a claim of 0.95 with nothing behind it cannot clear `0.65`; `BgWakeLockLease` with `synchronized` state, monotonic `generation`, `WakeToken`, `releaseAll()` and a counted `staleReleases`; a wake-lock failure is recorded on the card/Lab/`bg_learn.log` instead of swallowed) | `core/TeacherCalibration.kt`, `core/TeacherBridge.kt`, `teacher/LlamaTeacher.kt`, `teacher/NativeLlama.kt`, `app/src/main/cpp/llama_jni.cpp`, **new** `app/src/main/cpp/teacher_logprob.{h,cpp}`, **new** `native-tests/teacher_logprob_gate_test.cpp`, `core/WakeLockPolicy.kt`, `core/BgProgress.kt`, `bg/BgLearningService.kt`, `ui/AutoRunPanel.kt`, `res/values*/strings.xml`, `tools/run_cpp_tests.sh`, `app/src/main/cpp/CMakeLists.txt` | done, 315 JVM tests + 8 C++ gates (§5h) |
 | App | `app/src/main/java/com/corejbh/synapse/**` | **Chat / Lab only** (v0.4.2: Lab holds 4 cards — Auto Run · Brain state · Bench & gates · Sync) |
 | Strings | `res/values`, `res/values-ko`, `res/values-ja` | en / ko / ja, system locale (download states included) |
 | Icon | `res/drawable/ic_launcher_foreground.xml` + background, `mipmap-anydpi-v26/` | black + `#00E5FF` chip + neuron tail |
-| CI | `.github/workflows/build.yml` | **unchanged**: C++ full gate (seven binaries, `teacher_gate` included through `tools/run_cpp_tests.sh`) + `testDebugUnitTest assembleDebug` + APK artifact. The Stage A additions (a fast-check step and a 4-ABI dot-body compile probe) are prepared in `handoffs/…/ci-build.yml.stage-a.proposed` — see §2f |
+| CI | `.github/workflows/build.yml` | **unchanged**: C++ full gate (eight binaries, `teacher_gate` and `teacher_logprob_gate` included through `tools/run_cpp_tests.sh`) + `testDebugUnitTest assembleDebug` + APK artifact. The Stage A additions (a fast-check step and a 4-ABI dot-body compile probe) are prepared in `handoffs/…/ci-build.yml.stage-a.proposed` — see §2f |
 
 The core is **offline by construction**: no score, no chat turn and no learning
 step reads or writes the network, and every number shown is one the C++ core
@@ -1470,6 +1471,128 @@ card is open, with no ANR and live rows moving.
 
 ---
 
+## 5h. v0.6.4 — the teacher's confidence is measured, and the wake lock has an owner (0.6.4-teacher)
+
+Two findings from the 2026-12-18 research pass and Gilbert's code review, both
+closed here. Nothing else was changed: queue/rollback persistence and
+Dreaming / Reflex / causal-chain / prediction-debt stay out of this version.
+
+### ① The 0.65 gate was measuring the teacher's own claim
+
+Three things were wrong at once, and they compounded:
+
+| # | What the code did | Why it was wrong |
+| --- | --- | --- |
+| 1 | `ConfidenceCalibrator.anchorPpm` returned **1.0 for every `PASS`** ("there is no text to check") | with `calibrated = min(claim, 0.5·claim + 0.3·tokens + 0.2·anchor)`, an anchor of 1.0 means `0.5·claim ≥ 0.45` clears the gate: **any claim ≥ 0.90 passed at any token probability, including none**. A teacher that wrote `"confidence":0.95` about an unsupported prediction reinforced a stored fact |
+| 2 | `meanLogprob` averaged **every** generated token, including the GBNF-forced boilerplate (`{"verdict":"PASS","correction":`, keys, literals, braces) | those tokens are the schema, not the model's choice — the mean mostly measured how well a 0.5B model copied a grammar it could not deviate from |
+| 3 | the per-token log-probability was taken over the **raw** logits (all ~151k vocabulary entries, grammar mask not applied) | almost all of that mass sits on tokens the grammar forbids, so a well-constrained answer scored as if the model had been guessing |
+
+**What changed**
+
+| Piece | Where | What it does |
+| --- | --- | --- |
+| content vs structure | **new** `app/src/main/cpp/teacher_logprob.{h,cpp}` (`VerdictStreamClassifier`) | a small JSON string scanner follows the answer as it is emitted and marks each token: bytes inside the `correction` value are **content**, everything else (keys, punctuation, the verdict/origin literals, numbers) is **structure**. A token that straddles the boundary counts as content; an escaped quote inside the correction does not end it |
+| the mean | `LogprobTally` (same file) | averages the content tokens only, keeps the structural mean beside it, and drops NaN/±inf instead of counting them as 0 |
+| the denominator | `masked_logprob` (same file) + `llama_jni.cpp` | the sampler chain (`grammar`, penalties, `top_k 40`, `top_p`, `temp`) is applied to the logits **before** the token is read out, and the log-probability is taken over the candidates that survived — the distribution the model was actually choosing from |
+| the JNI contract | `llama_jni.cpp` `nativeJudge` | `stats` is now 5 floats `[generatedTokens, meanContentLogprob, elapsedMs, meanStructuralLogprob, contentTokens]` (was 3). A `PASS` has no content token, so its mean is **NaN = "nothing measured"**, never 1.0 |
+| the signal | `TeacherSignal` (`core/TeacherCalibration.kt`) | carries `contentTokens` and `structuralLogprob` next to `meanLogprob`; `LlamaTeacher` reads all five slots |
+| the PASS anchor | `ConfidenceCalibrator.passAnchorPpm` | a `PASS` is the claim *"what is stored here is right"*, so it is anchored to the fact it would reinforce: prediction agrees with the stored fact (or the reference) **1.0**, contradicts **0.5**, nothing to check **0.6** (`PASS_ANCHOR_NONE_PPM`) |
+| the ceiling | `ConfidenceCalibrator.calibrate` | for a `PASS`, `calibrated = min(claim, blend, anchor)` — an approval cannot be surer than its support, however loudly the model claims |
+| the circularity | `TeacherStoredFact.independent` | `observe()` writes the prediction into the store as `SYNAPSE_MEMORY`; a `PASS` agreeing with *that* agrees with itself, so `SYNAPSE_MEMORY` is not counted as support. Only a `USER_EXPLICIT` fact or an earlier `TEACHER_HINT` is |
+
+The arithmetic, over the weights that did not change (`claim 500 · tokens 300 · anchor 200`):
+
+| verdict | claim | tokens | anchor | before | after |
+| --- | --- | --- | --- | --- | --- |
+| PASS, nothing stored, nothing to compare | 1.0 | no signal | 0.6 | **1.00 → promoted** | 0.60 → quarantined |
+| PASS, nothing stored, tokens p ≈ 0.05 | 0.95 | 0.05 | 0.6 | **0.69 → promoted** | 0.60 → quarantined |
+| PASS, contradicts the stored fact | 1.0 | 1.0 | 0.5 | **0.90 → reinforced** | 0.50 → quarantined |
+| PASS, agrees with the stored fact, good tokens | 0.9 | 0.95 | 1.0 | 0.9 → reinforced | 0.9 → reinforced (unchanged) |
+| CORRECT, matches nothing, guessed tokens | 0.95 | 0.05 | 0.5 | 0.59 → quarantined | 0.59 → quarantined (unchanged) |
+
+### ② The wake lock could be released by the wrong cycle
+
+`PowerManager.WakeLock` here is **not** reference counted (`setReferenceCounted(false)`),
+so one `release()` drops the lock however many times it was acquired. The lease
+tracked that with an unsynchronized `flag: Boolean`, which cannot tell *"this
+cycle's lock"* from *"a lock"*:
+
+```
+t0  cycle A: apply(LEARNING) → acquire            flag=true,  held
+t1  guard pauses → apply(COOLDOWN) → release      flag=false, free
+t2  resume → apply(LEARNING) → acquire            flag=true,  held
+t3  cycle A's finally runs late → release          flag=false, FREE  ← B's lock, dropped
+t4  next cycle re-acquires (self-healing, but t3–t4 may sleep)
+```
+
+**What changed** (`core/WakeLockPolicy.kt`, `BgWakeLockLease`)
+
+| Piece | What it does |
+| --- | --- |
+| `synchronized(monitor)` state | every state change under one monitor; `heldGeneration` is `@Volatile` so the lock-free `held` read stays honest |
+| `generation: Long` | monotonic, never reused; `0` = never issued |
+| `WakeToken(generation)` | proof of ownership returned by `acquire()` / `apply()`; `release(token)` refuses a token from another generation and counts it in **`staleReleases`** |
+| system-timeout recovery | `renew()` on a lock the system dropped re-takes it under a **new** generation; `apply()` returns the *current* owner token (`lease.token`), so a caller never holds a token that cannot free the lock |
+| `releaseAll()` | stop / `onDestroy` / `onTimeout` / error path — ignores generations on purpose, because a guard that cannot be bypassed is a lock that outlives the loop |
+| service wiring | `bg/BgLearningService.kt` keeps `@Volatile cycleToken` between cycles and passes it as `apply(..., current = cycleToken)`; every stop path calls `releaseWakeLock()` → `releaseAll()` |
+| observable failures | Gilbert's point: `runCatching { wakeLock.apply(...) }` swallowed a failing lock. It is now `try/catch` → `recordWakeLockError(...)`: `BgProgressBoard.onWakeError` (a new Lab row `bg_wake_error`, en/ko/ja), one `wake-error` line in `bg_learn.log`, and `Log.w`. The learning cycle still runs |
+
+### Tests
+
+- **C++ (`./tools/run_cpp_tests.sh`, 8 gates, **71 checks**)** — the new
+  `teacher_logprob_gate` is **43 checks**: a PASS has no content token; exactly the
+  correction's four tokens are content in a CORRECT answer; the opening/closing
+  quotes, keys, literals and numbers are structure; a token straddling the
+  boundary is content; an escaped quote does not end the value; a value under
+  `correctionHint` is not the correction; the mean is over content tokens only; no
+  content token is NaN (not 1.0); NaN/−inf are dropped; a masked token carries no
+  mass; a forced single candidate is `log p = 0`; **the same content token scores
+  far lower under the raw vocabulary** (the pre-0.6.4 number); and every
+  impossible measurement is NaN.
+- **JVM (`./gradlew testDebugUnitTest`): 315 tests, 0 failures** (was 293).
+  `WakeLockPolicyTest` 23 (was 15): the seven generation-guard regressions —
+  `aStaleFinallyFromThePreviousCycleDoesNotReleaseTheNewLock` (the exact t0–t4
+  sequence), `aStaleTokenCannotReleaseAfterASystemTimeoutReacquire`,
+  `renewFromAnOlderGenerationIsIgnored`, `releaseAllReleasesEvenWithAStaleToken`,
+  `theGenerationOnlyIncreasesAndNeverReusesANumber` (10,000 acquire/release pairs),
+  `aCooldownThenResumeKeepsExactlyOneLiveGeneration`, and
+  `twoThreadsRacingAcquireAndReleaseNeverLeaveTheLockHeldAfterStop` (2 threads ×
+  2,000 passes; every refused release is counted). `TeacherCalibrationTest` 24
+  (was 14): the PASS anchor cases plus
+  `aPassWithNothingBehindItCannotReachTheGateHoweverSureItSays`,
+  `aPassAtNinetyFiveCannotReachTheGateWithoutSupport`,
+  `aPassThatOnlyTheModelItselfWroteCannotBePromoted`,
+  `aPassThatContradictsTheStoredFactIsQuarantined`,
+  `aSynapseMemoryFactIsNotEvidenceForItsOwnPass`, and two positive controls that
+  the supported path still reinforces. `TeacherBridgeTest` 37 (was 33): four
+  end-to-end drains through the **calibrated** bridge — a Qwen `PASS` at 0.95 with
+  no content token is quarantined (`confidence-below-gate`) instead of
+  reinforcing, a `PASS` contradicting the user's fact is quarantined, a CORRECT at
+  0.95 with guessed tokens is not applied, and a CORRECT that repeats the
+  reference still applies. `BgProgressTest` 10 (was 9): a wake-lock failure is
+  counted apart from a cycle failure.
+- `./tools/fast_check.sh` and `./gradlew assembleDebug --offline`: pass; debug APK
+  **15.1 MB** (15,108,561 B), `versionCode 17`, `versionName 0.6.4-teacher` (the
+  native library builds with the rewritten sampler loop: `llama_jni.cpp` now
+  applies the sampler chain itself, reads the chosen token out of the masked
+  candidate array, and never calls `llama_sampler_sample`).
+
+**Owed on the phone — nobody should claim these from the JVM or from a desk:**
+
+- the calibration numbers themselves: ECE / reliability / AUROC / `risk(0.65)` /
+  `coverage(0.65)` over the 140-case held-out set (research §3.4). What is proven
+  here is that a claim **alone** can no longer clear the gate; whether `0.65` is
+  the right gate, and whether the content mean is well calibrated on a 0.5B model,
+  is a measurement, not a code change.
+- the token weights (`claim 500 · tokens 300 · anchor 200`) are unchanged on
+  purpose — the research proposed `300 · 400 · 300`, but that is a tuning
+  decision that needs the measurement above first.
+- `staleReleases` on a real race: it is a counter, so `bg_learn.log` will show
+  whether the `OFF → ON` race ever fires on the phone.
+- no wake lock, temperature or battery figure is claimed for this version.
+
+---
+
 ## 3. JNI (`core/SynapseNative.kt` ↔ `jni_bridge.cpp`)
 
 One global engine for the process; `SynapseCore` wraps it.
@@ -1949,6 +2072,16 @@ and the fixed order makes all 14 pass.
 ## 6. Verified vs still owed
 
 **Verified here**
+- **v0.6.4 confidence gate + wake-lock generation (§5h): 315 JVM tests + 8 C++
+  gates (71 checks)** — the new `teacher_logprob_gate` (43 checks) pins the
+  content/structure split and the post-mask log-probability; `WakeLockPolicyTest`
+  (23) adds the seven `OFF → ON` generation regressions including a two-thread
+  race; `TeacherCalibrationTest` (24) and four end-to-end drains in
+  `TeacherBridgeTest` prove a `PASS` at `claim 0.95` with nothing behind it lands
+  in quarantine instead of reinforcing. `./tools/run_cpp_tests.sh`,
+  `./tools/fast_check.sh`, `./gradlew testDebugUnitTest` and
+  `./gradlew assembleDebug` (native library included) pass at `versionCode 17` /
+  `0.6.4-teacher`.
 - **v0.6.3 wake lock + teacher ANR fix (§5g): 17 JVM tests** — `WakeLockPolicyTest`
   (15) pins the `PARTIAL_WAKE_LOCK` contract over the exact policy/lease/guard/
   controller classes the service runs (active modes only, same-cycle release on
@@ -2158,6 +2291,13 @@ and the fixed order makes all 14 pass.
 
 ## 8. Next natural steps
 
+0a. The teacher's own measurement (v0.6.4 built the instrument; this is the
+   reading): the 140-case held-out set from research §3.4 — 40 reference-match,
+   40 reference-contradicting, 40 no-reference, 20 `USER_EXPLICIT` — one
+   `TeacherCallRecord` per case, then ECE (raw vs calibrated), reliability table,
+   AUROC, `risk(0.65)` and `coverage(0.65)`. Only after that: whether the weights
+   move (research proposed `claim 300 · tokens 400 · anchor 300`) and whether
+   `0.65` stays a constant or becomes `θ_eff = max(0.65, risk-bound)`.
 0. Stage A follow-through: one real-device session with background learning on
    while charging, then read `bg_learn.log` for `mode=BURST` / `event=burst` and
    the battery temperature around them; and one Bench/Auto Run pass to record

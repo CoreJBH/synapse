@@ -10,13 +10,15 @@ import kotlin.math.exp
  * up, because the number is text, not a measurement. Two signals exist that the
  * model cannot talk its way out of:
  *
- *  - **its own tokens**: the mean log-probability the sampler produced. `exp` of
- *    that mean is the geometric-mean probability of the answer it actually
- *    wrote — a peaked, well-supported answer scores near 1.0, a guess scores far
- *    below even when the sentence says 0.9.
- *  - **its anchoring**: a correction that matches the reference the caller
- *    supplied (or the prediction Synapse already held) is checkable; one that
- *    matches neither is a claim with nothing behind it.
+ *  - **its own tokens**: the mean log-probability the sampler produced, over the
+ *    `correction` value only and after the grammar's mask (v0.6.4 — see
+ *    `teacher_logprob.h`). `exp` of that mean is the probability of the answer it
+ *    actually wrote: a peaked, well-supported answer scores near 1.0, a guess
+ *    scores far below even when the sentence says 0.9.
+ *  - **its anchoring**: an answer that matches something the app already knows —
+ *    the reference the caller supplied, the fact the store holds, or Synapse's
+ *    own prediction — is checkable; one that matches nothing is a claim with
+ *    nothing behind it.
  *
  * The calibrated value is the weighted mean of the three, and then **it may only
  * go down**: `calibrated = min(raw, blend)`. That asymmetry is deliberate. The
@@ -26,26 +28,69 @@ import kotlin.math.exp
  * whose words and log-probabilities disagree loses it, and the answer lands in
  * quarantine where it can be inspected instead of taught.
  *
+ * **v0.6.4 — the PASS hole.** Until this version a `PASS` was anchored at 1.0
+ * ("there is no text to check"), which arithmetically meant
+ *
+ *     blend = 0.5·claim + 0.3·tokens + 0.2   ⇒   0.5·claim ≥ 0.45  ⇒  claim ≥ 0.90
+ *
+ * passed the gate at *any* token probability, including none at all: a teacher
+ * that wrote `"confidence":0.9` about a prediction nothing supported reinforced
+ * a stored fact without a single measured token behind it. Two things now close
+ * that: a `PASS` is anchored to the fact it would reinforce (agreement 1.0,
+ * contradiction 0.5, nothing to check 0.6), and the anchor is a **ceiling** for a
+ * PASS — an approval cannot be more confident than the support for it, however
+ * loudly the model claims otherwise.
+ *
  * Everything here is pure Kotlin and integer/`Float` math over an answer the
  * engine already produced, so the JVM test can drive exact boundaries.
  */
 
 /** What the engine knows about its own answer, beyond the answer's text. */
 data class TeacherSignal(
-    /** Mean token log-probability. null when the engine has no logits (rule-based). */
+    /**
+     * Mean log-probability of the `correction`'s tokens (content only), measured
+     * after the grammar's mask. null when the engine has no logits (rule-based)
+     * or the answer carried no content token at all (a PASS).
+     */
     val meanLogprob: Float? = null,
     val tokens: Int = 0,
     val latencyMs: Long = 0,
+    /** How many tokens the content mean was taken over (0 when there were none). */
+    val contentTokens: Int = 0,
+    /** Mean log-probability of the schema's forced tokens; logs only, never the gate. */
+    val structuralLogprob: Float? = null,
 )
+
+/**
+ * The fact the store holds for a case's topic, as the calibrator sees it.
+ *
+ * [originTag] matters: a `SYNAPSE_MEMORY` item was written from the very
+ * prediction a PASS is approving, so agreeing with it proves nothing — the
+ * circularity v0.6.4 removes. Only a fact the user stated or an earlier teacher
+ * answer taught can stand as independent support.
+ */
+data class TeacherStoredFact(val text: String, val originTag: OriginTag) {
+    /** True when this fact is evidence *about* the prediction rather than a copy of it. */
+    val independent: Boolean get() = originTag != OriginTag.SYNAPSE_MEMORY
+}
 
 /** Turns a teacher's claim into the number the gate compares with 0.65. */
 interface TeacherCalibrator {
-    fun calibrate(verdict: TeacherVerdict, case: TeacherCase, signal: TeacherSignal?): Int
+    fun calibrate(
+        verdict: TeacherVerdict,
+        case: TeacherCase,
+        signal: TeacherSignal?,
+        stored: TeacherStoredFact? = null,
+    ): Int
 
     /** The rule-based teacher's numbers are exact by construction: no change. */
     object None : TeacherCalibrator {
-        override fun calibrate(verdict: TeacherVerdict, case: TeacherCase, signal: TeacherSignal?): Int =
-            verdict.confidencePpm
+        override fun calibrate(
+            verdict: TeacherVerdict,
+            case: TeacherCase,
+            signal: TeacherSignal?,
+            stored: TeacherStoredFact?,
+        ): Int = verdict.confidencePpm
     }
 }
 
@@ -57,11 +102,7 @@ interface TeacherCalibrator {
  * | --- | --- | --- |
  * | the model's own claim | 500 | what it said; never ignored, never trusted alone |
  * | mean token probability | 300 | measured, not claimed |
- * | anchoring to reference / prediction | 200 | checkable against something else |
- *
- * A verdict with no text to check (`UNCERTAIN`, `REJECT`, a blank correction)
- * has nothing to anchor, so its agreement score is 1.0 and only the first two
- * signals move it — it is going to quarantine anyway.
+ * | anchoring to reference / prediction / stored fact | 200 | checkable against something else |
  */
 class ConfidenceCalibrator(
     private val claimWeight: Int = 500,
@@ -69,11 +110,16 @@ class ConfidenceCalibrator(
     private val anchorWeight: Int = 200,
 ) : TeacherCalibrator {
 
-    override fun calibrate(verdict: TeacherVerdict, case: TeacherCase, signal: TeacherSignal?): Int {
+    override fun calibrate(
+        verdict: TeacherVerdict,
+        case: TeacherCase,
+        signal: TeacherSignal?,
+        stored: TeacherStoredFact?,
+    ): Int {
         val raw = verdict.confidencePpm.coerceIn(0, TeacherVerdictSchema.CONFIDENCE_MAX_PPM)
 
         val tokenPpm = tokenConfidencePpm(signal?.meanLogprob)
-        val anchorPpm = anchorPpm(verdict, case)
+        val anchorPpm = anchorPpm(verdict, case, stored)
 
         var weightSum = claimWeight.toLong() + anchorWeight.toLong()
         var weighted = raw.toLong() * claimWeight + anchorPpm.toLong() * anchorWeight
@@ -86,7 +132,16 @@ class ConfidenceCalibrator(
 
         // Downward only: calibration can lower a claim, never turn a 0.64 into a
         // value that passes the 0.65 gate.
-        return minOf(raw.toLong(), blend).toInt()
+        var calibrated = minOf(raw.toLong(), blend)
+
+        // v0.6.4 — a PASS approving a fact cannot be surer than its support. The
+        // claim is capped by the anchor as well as blended with it, so a model
+        // that writes 0.95 about a prediction nothing corroborates is quarantined
+        // at the anchor's value instead of clearing the gate on its own word.
+        if (verdict.kind == TeacherVerdictKind.PASS) {
+            calibrated = minOf(calibrated, anchorPpm.toLong())
+        }
+        return calibrated.toInt()
     }
 
     /**
@@ -103,14 +158,34 @@ class ConfidenceCalibrator(
     }
 
     /**
-     * How well the answer is anchored: 1.0 when the correction repeats a text the
-     * caller already had (the reference, or Synapse's own prediction), 0.5 when
-     * something to compare existed and did not match, and 0.75 when the case
-     * offers nothing to compare — a discount for being unverifiable, but not a
-     * rejection of an answer that had no way to be checked.
+     * How well the answer is anchored.
+     *
+     *  - **A correction** is anchored to a text the caller already had: 1.0 when
+     *    it repeats the reference or Synapse's own prediction, 0.5 when something
+     *    to compare existed and did not match, and 0.75 when the case offers
+     *    nothing to compare — a discount for being unverifiable, but not a
+     *    rejection of an answer that had no way to be checked.
+     *  - **A PASS** is not "nothing to check": it is the claim *"what is stored
+     *    here is right"*. It is anchored to the fact the store holds (or, with
+     *    nothing stored, to the reference): 1.0 when the prediction agrees, 0.5
+     *    when it contradicts, and [PASS_ANCHOR_NONE_PPM] when there is nothing on
+     *    which either could be checked. That last value is below the 0.65 gate on
+     *    purpose — it is the one that used to be a free 1.0.
      */
-    fun anchorPpm(verdict: TeacherVerdict, case: TeacherCase): Int {
-        if (verdict.kind != TeacherVerdictKind.CORRECT) return TeacherVerdictSchema.CONFIDENCE_MAX_PPM
+    fun anchorPpm(
+        verdict: TeacherVerdict,
+        case: TeacherCase,
+        stored: TeacherStoredFact? = null,
+    ): Int = when (verdict.kind) {
+        TeacherVerdictKind.PASS -> passAnchorPpm(case, stored)
+        TeacherVerdictKind.CORRECT -> correctionAnchorPpm(verdict, case)
+        // UNCERTAIN / REJECT promote nothing; their confidence is never the reason
+        // anything is stored, so the anchor stays neutral (and their values stay
+        // far below the gate either way).
+        else -> TeacherVerdictSchema.CONFIDENCE_MAX_PPM
+    }
+
+    private fun correctionAnchorPpm(verdict: TeacherVerdict, case: TeacherCase): Int {
         val correction = TeacherKeys.of(verdict.correction)
         if (correction.isEmpty()) return ANCHOR_NONE_PPM
         val anchors = listOf(case.reference, case.before.prediction)
@@ -120,9 +195,42 @@ class ConfidenceCalibrator(
         return if (anchors.any { it == correction }) ANCHOR_MATCH_PPM else ANCHOR_MISS_PPM
     }
 
+    /**
+     * The support for a PASS: does the prediction the teacher approves agree with
+     * something that is not itself?
+     *
+     * The store's `SYNAPSE_MEMORY` entry is skipped — `observe()` writes it from
+     * this very prediction, so it would agree with itself and hand every PASS a
+     * free 1.0 (the same hole, one level down).
+     */
+    private fun passAnchorPpm(case: TeacherCase, stored: TeacherStoredFact?): Int {
+        val prediction = TeacherKeys.of(case.before.prediction)
+        if (prediction.isEmpty()) return PASS_ANCHOR_NONE_PPM
+        val memory = stored?.takeIf { it.independent }?.let { TeacherKeys.of(it.text) }
+        if (!memory.isNullOrEmpty()) {
+            return if (memory == prediction) ANCHOR_MATCH_PPM else ANCHOR_MISS_PPM
+        }
+        val reference = TeacherKeys.of(case.reference)
+        if (reference.isNotEmpty()) {
+            return if (reference == prediction) ANCHOR_MATCH_PPM else ANCHOR_MISS_PPM
+        }
+        return PASS_ANCHOR_NONE_PPM
+    }
+
     companion object {
         const val ANCHOR_MATCH_PPM = 1_000_000
         const val ANCHOR_MISS_PPM = 500_000
         const val ANCHOR_NONE_PPM = 750_000
+
+        /**
+         * A PASS with nothing to check it against.
+         *
+         * Under the weights above (`0.5·claim + 0.2·anchor` when no token was
+         * measured), any anchor of 0.75 or more lets a claim of 1.0 alone clear
+         * the 0.65 gate. 0.6 cannot: 0.5 + 0.2·0.6 = 0.62 < 0.65. It sits just
+         * under the gate so the *number* is what refuses the promotion, not a
+         * special case buried in the bridge.
+         */
+        const val PASS_ANCHOR_NONE_PPM = 600_000
     }
 }

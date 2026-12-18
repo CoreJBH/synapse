@@ -122,6 +122,7 @@
     <string name="bg_exit_note">Stops the run and background learning, then closes Synapse.</string>
     <string name="bg_cycles">cycles %1$d · last %2$s ago · %3$s</string>
     <string name="bg_cycle_error">%1$d cycle(s) failed · last: %2$s</string>
+    <string name="bg_wake_error">wake lock: %1$d failure(s) · last: %2$s</string>
     <string name="bg_cycles_none">cycles %1$d · no cycle finished yet · %2$s</string>
     <string name="bg_title">Background auto-learning</string>
     <string name="bg_toggle_on">on</string>

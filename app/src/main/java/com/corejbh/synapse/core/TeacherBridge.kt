@@ -1060,7 +1060,15 @@ class TeacherBridge(
         val parsedVerdict = (parsed as TeacherParse.Accepted).verdict
         // ① confidence calibration: what the teacher claimed vs what the gate
         // will see. The gate itself keeps comparing with 0.65 ppm.
-        val confidencePpm = calibrator.calibrate(parsedVerdict, case, signal)
+        //
+        // v0.6.4: the calibration also sees the fact the store holds for this
+        // topic, because a PASS is an approval of *that* fact — with nothing
+        // stored there is nothing to approve, and a claim alone must not clear
+        // the gate (see `ConfidenceCalibrator`). One read, reused by the store
+        // branches below, so the calibration and the write cannot disagree.
+        val current = store.get(case.before.topic)
+        val storedFact = current?.let { TeacherStoredFact(it.text, it.originTag) }
+        val confidencePpm = calibrator.calibrate(parsedVerdict, case, signal, storedFact)
         val verdict = parsedVerdict.copy(confidencePpm = confidencePpm)
         fun keep(reason: String) = quarantine.add(
             TeacherQuarantineEntry(
@@ -1112,7 +1120,6 @@ class TeacherBridge(
                     tally.quarantined++
                     keep("confidence-below-gate")
                 } else {
-                    val current = store.get(case.before.topic)
                     if (current != null && current.originTag == OriginTag.USER_EXPLICIT) {
                         tally.blocked++
                         keep("user-explicit")
@@ -1149,7 +1156,6 @@ class TeacherBridge(
                     }
 
                     else -> {
-                        val current = store.get(case.before.topic)
                         if (current != null && current.originTag == OriginTag.USER_EXPLICIT) {
                             tally.blocked++
                             keep("user-explicit")

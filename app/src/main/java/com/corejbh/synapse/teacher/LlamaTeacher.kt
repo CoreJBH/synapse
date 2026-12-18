@@ -73,7 +73,7 @@ class LlamaTeacher(
 
         val session = ensureLoaded(file) ?: return ""
 
-        val stats = FloatArray(3)
+        val stats = FloatArray(5)
         val startedNs = System.nanoTime()
         val raw = runCatching {
             runtime.judge(
@@ -97,11 +97,19 @@ class LlamaTeacher(
         // that includes tokenising and decoding the prompt. Fall back to the
         // stopwatch when the engine did not fill the stats array.
         val latency = if (stats[2].isNaN() || stats[2] <= 0f) measuredMs else stats[2].toLong()
+        // v0.6.4: index 1 is the mean over the `correction`'s tokens only, taken
+        // after the grammar's mask; index 3 is the schema's own mean (log only) and
+        // index 4 counts the tokens the first mean was taken over. A PASS has no
+        // content token at all, so its mean is NaN — "nothing measured", which the
+        // calibrator must not read as confidence 1.0.
         val meanLogprob = stats[1].takeIf { !it.isNaN() && !it.isInfinite() }
+        val structuralLogprob = stats[3].takeIf { !it.isNaN() && !it.isInfinite() }
         signal = TeacherSignal(
             meanLogprob = meanLogprob,
             tokens = if (stats[0].isNaN()) 0 else stats[0].toInt(),
             latencyMs = latency,
+            contentTokens = if (stats[4].isNaN() || stats[4] <= 0f) 0 else stats[4].toInt(),
+            structuralLogprob = structuralLogprob,
         )
         if (raw.isBlank()) {
             // A blank answer is a malformed one from the bridge's point of view;

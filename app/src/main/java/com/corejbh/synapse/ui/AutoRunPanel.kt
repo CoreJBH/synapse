@@ -398,6 +398,19 @@ private fun BackgroundLearningRow(
                 modifier = Modifier.padding(top = 4.dp),
             )
         }
+        // v0.6.4 — the wake lock's own failures, next to the cycle's. A phone
+        // whose PARTIAL_WAKE_LOCK cannot be taken still learns (the lock is not
+        // fatal), but it sleeps between cycles, which looks like "it is running
+        // and nothing happens" unless this row says so.
+        if (progress.wakeErrors > 0) {
+            Text(
+                stringResource(R.string.bg_wake_error, progress.wakeErrors, progress.lastWakeError),
+                color = SynapseWarn,
+                fontSize = 9.sp,
+                fontFamily = FontFamily.Monospace,
+                modifier = Modifier.padding(top = 4.dp),
+            )
+        }
 
         // 종료 — the way out that works from the running state too (v0.6.2). The
         // sequence is `core.ExitPlanner`'s: cancel the run, checkpoint + sweep the

@@ -39,6 +39,13 @@ data class BgProgress(
     val errors: Int = 0,
     /** Why the last of those threw, for the card and the Lab line. */
     val lastError: String = "",
+    /**
+     * v0.6.4 — times the `PARTIAL_WAKE_LOCK` could not be taken, renewed or
+     * released, and why the last one failed. A lock that silently fails is a
+     * loop that silently sleeps: the count is what makes it visible on a device.
+     */
+    val wakeErrors: Int = 0,
+    val lastWakeError: String = "",
 ) {
 
     /** `run 100 ms · rest 1000 ms · #7` — the card's detail line. */
@@ -115,6 +122,21 @@ object BgProgressBoard {
             it.copy(
                 errors = it.errors + 1,
                 lastError = message,
+                lastCycleAtMs = atMs,
+            )
+        }
+    }
+
+    /**
+     * The wake lock failed (v0.6.4). Counted separately from a failed cycle: the
+     * cycle may have finished its work while the CPU was allowed to sleep through
+     * the next one, which is a different problem with a different fix.
+     */
+    fun onWakeError(message: String, atMs: Long = System.currentTimeMillis()) {
+        _state.update {
+            it.copy(
+                wakeErrors = it.wakeErrors + 1,
+                lastWakeError = message,
                 lastCycleAtMs = atMs,
             )
         }

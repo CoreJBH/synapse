@@ -28,6 +28,10 @@
 #                   shaping — the GBNF handed to llama.cpp matches the schema the
 #                   Kotlin parser enforces, an oversized field is clipped without
 #                   breaking UTF-8, and a truncated answer is not a verdict.
+#   teacher_logprob_gate — v0.6.4: the teacher's *measurement* — a schema token is
+#                   not evidence (only the `correction` value is averaged), and a
+#                   token's log-probability is taken over the candidates the
+#                   grammar and top-k left, not over the raw vocabulary.
 #
 # Uses g++ (Ubuntu / CI), then clang++, then a zig cc/c++ shim if neither is
 # installed. Exit code 0 means every gate in every binary passed.
@@ -94,6 +98,9 @@ build golden_replay "$ROOT/native-tests/golden_replay_test.cpp" $SRC
 # The teacher's shaping is pure C++ (no llama.cpp, no JNI), so the phone's
 # prompt builder is the one this gate compiles.
 build teacher_gate "$ROOT/native-tests/teacher_prompt_test.cpp" "$CORE/teacher_prompt.cpp"
+# Same trick for the measurement side (v0.6.4): the classifier and the post-mask
+# log-probability are pure C++17, so the phone's numbers are the tested ones.
+build teacher_logprob_gate "$ROOT/native-tests/teacher_logprob_gate_test.cpp" "$CORE/teacher_logprob.cpp"
 
 run() {
   name=$1
@@ -114,6 +121,7 @@ run autorun_gate
 run accel_gate
 run golden_replay
 run teacher_gate
+run teacher_logprob_gate
 
 echo
 echo "========================================================="

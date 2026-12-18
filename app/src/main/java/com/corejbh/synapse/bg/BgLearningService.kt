@@ -12,6 +12,7 @@ import android.os.Build
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
+import android.util.Log
 import androidx.core.app.NotificationCompat
 import com.corejbh.synapse.BuildConfig
 import com.corejbh.synapse.MainActivity
@@ -40,7 +41,9 @@ import com.corejbh.synapse.core.LearningCommandPlan
 import com.corejbh.synapse.core.NotificationPalette
 import com.corejbh.synapse.core.TeacherTurnFlow
 import com.corejbh.synapse.core.ThermalSample
+import com.corejbh.synapse.core.WakeLockPolicy
 import com.corejbh.synapse.core.WakeSleep
+import com.corejbh.synapse.core.WakeToken
 import com.corejbh.synapse.core.formatBgLearnLine
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -152,6 +155,17 @@ class BgLearningService : Service() {
 
     /** v0.6.3: the one PARTIAL_WAKE_LOCK (Synapse:BgLearning), held only while learning. */
     private lateinit var wakeLock: BgWakeLockLease
+
+    /**
+     * v0.6.4: the wake-lock generation this cycle owns, carried from `cycleOnce`
+     * to the release paths. A late `finally` from an earlier cycle holds an older
+     * token, and `BgWakeLockLease.release` refuses it (and counts it) instead of
+     * dropping the lock the current cycle just took. Written from the loop's
+     * thread, cleared from the main thread on stop / destroy.
+     */
+    @Volatile
+    private var cycleToken: WakeToken? = null
+
     private var cycleIndex = 0
     private var lastCycle: BgCycle? = null
 
@@ -174,10 +188,18 @@ class BgLearningService : Service() {
         wakeLock = BgWakeLockLease(AndroidWakeLockDriver(this))
     }
 
-    /** Release the wake lock now; safe before `onCreate` finished and on any thread. */
+    /**
+     * Release the wake lock now; safe before `onCreate` finished and on any thread.
+     *
+     * v0.6.4: `releaseAll`, not `release` — this is the stop / destroy / timeout /
+     * error path, and a generation guard that could not be bypassed here would
+     * leave the CPU awake whenever the owning token had gone out of scope. The
+     * token is dropped with it, so the next cycle starts a new generation.
+     */
     private fun releaseWakeLock() {
+        cycleToken = null
         if (!::wakeLock.isInitialized) return
-        runCatching { wakeLock.release() }
+        runCatching { wakeLock.releaseAll() }
     }
 
     private fun wakeLockHeld(): Boolean =
@@ -397,7 +419,15 @@ class BgLearningService : Service() {
         // before the checkpoint write and the 5 s poll.
         // A wake-lock failure (a revoked permission, a weird OEM) is recorded by the
         // cycle guard; it must not stop the learning cycle itself.
-        runCatching { wakeLock.apply(step, decision.mode, loopRunning = !stopping) }
+        // v0.6.4: recorded *visibly* — the cycle guard used to swallow it, so a
+        // phone whose lock failed every cycle looked exactly like one that held it.
+        cycleToken = try {
+            wakeLock.apply(step, decision.mode, loopRunning = !stopping, current = cycleToken)
+        } catch (t: Throwable) {
+            cycleToken = null
+            recordWakeLockError(t, sample, decision)
+            null
+        }
 
         when (step.card) {
             BgCard.NONE -> {
@@ -438,6 +468,31 @@ class BgLearningService : Service() {
                 runCycle(app.worker, decision)
                 delay(decision.restMs)
             }
+        }
+    }
+
+    /**
+     * The wake lock could not be taken, renewed or released.
+     *
+     * v0.6.4 — Gilbert's review point: `runCatching { wakeLock.apply(...) }` made
+     * the failure invisible, so a phone whose lock threw on every cycle (a revoked
+     * permission, an OEM-specific restriction) looked to Kaya exactly like one that
+     * held it: `wake=0` lines with no reason and no counter. The cycle still runs —
+     * losing the lock must not lose the learning — but the failure is now on every
+     * surface a device check reads: `BgProgressBoard` (the Lab row), `bg_learn.log`
+     * (one `wake-error` line) and logcat.
+     */
+    private fun recordWakeLockError(t: Throwable, sample: ThermalSample, decision: GuardDecision) {
+        val message = BgCycleGuard.describe(t)
+        BgProgressBoard.onWakeError(message)
+        val tag = WakeLockPolicy.TAG
+        runCatching { Log.w(tag, "wake lock failure: $message", t) }
+        runCatching {
+            val worker = SynapseApplication.of(this).worker
+            // The cause goes in the event field: `reason=` is the guard's own word and
+            // is only printed on a Cooldown line, so an error line that used it would
+            // say `event=wake-error` and lose what actually failed.
+            appendLog(worker, sample, decision, "wake-error: $message", message)
         }
     }
 
