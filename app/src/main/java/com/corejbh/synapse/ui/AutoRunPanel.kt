@@ -424,6 +424,18 @@ private fun BackgroundLearningRow(
                 modifier = Modifier.padding(top = 4.dp),
             )
         }
+        // v0.6.7 — a teacher drain is judging right now on its own job, off the
+        // learning cycle: the cycle counter above keeps moving while this says
+        // the Qwen inference is what the phone is busy with.
+        if (progress.draining) {
+            Text(
+                stringResource(R.string.bg_draining),
+                color = SynapseCyan,
+                fontSize = 9.sp,
+                fontFamily = FontFamily.Monospace,
+                modifier = Modifier.padding(top = 4.dp),
+            )
+        }
 
         // 종료 — the way out that works from the running state too (v0.6.2). The
         // sequence is `core.ExitPlanner`'s: cancel the run, checkpoint + sweep the

@@ -118,7 +118,9 @@ class SynapseApplication : Application() {
         )
         teacher = TeacherBridge.forDevice(
             kv = kv,
-            core = SynapseTeacherCore(core),
+            // v0.6.7: the drain runs outside CoreWorker; its short engine touches
+            // go through the worker (see SynapseTeacherCore).
+            core = SynapseTeacherCore(worker),
             engine = engine,
             telemetry = telemetry,
             calibrator = ConfidenceCalibrator(),

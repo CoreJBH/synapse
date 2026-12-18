@@ -199,6 +199,36 @@ class BgProgressTest {
     }
 
     @Test
+    fun aDrainInFlightIsPublishedAndClearedByStopAndRestart() {
+        // v0.6.7 — the teacher drain runs off the learning cycle; the board says
+        // a judge is in flight while the cycle counter keeps moving.
+        BgProgressBoard.onStart()
+        BgProgressBoard.onCycle(GuardMode.NORMAL, 100, 1000, atMs = 1_000)
+        BgProgressBoard.onDraining(true)
+        assertTrue("the board says a drain is running", BgProgressBoard.state.value.draining)
+        assertEquals("the cycle count stays readable", 1, BgProgressBoard.state.value.cycles)
+
+        // The same value changes nothing.
+        val same = BgProgressBoard.state.value
+        BgProgressBoard.onDraining(true)
+        assertEquals(same, BgProgressBoard.state.value)
+
+        // The drain ended.
+        BgProgressBoard.onDraining(false)
+        assertFalse(BgProgressBoard.state.value.draining)
+
+        // PAUSE / STOP clears it immediately.
+        BgProgressBoard.onDraining(true)
+        BgProgressBoard.onStop()
+        assertFalse("onStop clears draining", BgProgressBoard.state.value.draining)
+
+        // A restarted loop begins clean too.
+        BgProgressBoard.onDraining(true)
+        BgProgressBoard.onStart()
+        assertFalse("a restart clears draining", BgProgressBoard.state.value.draining)
+    }
+
+    @Test
     fun aDrainHoldIsPublishedAndClearedOnCoolStopAndRestart() {
         BgProgressBoard.onStart()
         BgProgressBoard.onDrainPaused("THROTTLE")

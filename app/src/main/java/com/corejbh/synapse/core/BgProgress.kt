@@ -57,6 +57,13 @@ data class BgProgress(
      * `event=teacher-drain-paused reason=…`.
      */
     val drainPaused: String = "",
+    /**
+     * v0.6.7 — a Wake-Sleep teacher drain is judging right now on its own job,
+     * off the learning cycle. The cycle counter keeps moving while this is true;
+     * the flag says why the phone is busy with a Qwen inference for tens of
+     * seconds and that the loop itself is not stuck.
+     */
+    val draining: Boolean = false,
 ) {
 
     /** `run 100 ms · rest 1000 ms · #7` — the card's detail line. */
@@ -98,7 +105,14 @@ object BgProgressBoard {
     /** The loop is up: a card may now say it is learning, with no cycle behind it yet. */
     fun onStart(mode: GuardMode = GuardMode.NORMAL, runMs: Long = 0L, restMs: Long = 0L) {
         _state.update {
-            it.copy(learning = true, mode = mode, runMs = runMs, restMs = restMs, drainPaused = "")
+            it.copy(
+                learning = true,
+                mode = mode,
+                runMs = runMs,
+                restMs = restMs,
+                drainPaused = "",
+                draining = false,
+            )
         }
     }
 
@@ -126,6 +140,17 @@ object BgProgressBoard {
     fun onDrainPaused(reason: String) {
         _state.update {
             if (it.drainPaused == reason) it else it.copy(drainPaused = reason)
+        }
+    }
+
+    /**
+     * v0.6.7 — a teacher drain is running (true) or has ended / been cancelled
+     * (false). The Lab row and Auto Run panel read this to say a Qwen inference
+     * is in flight while the cycle counter keeps moving.
+     */
+    fun onDraining(active: Boolean) {
+        _state.update {
+            if (it.draining == active) it else it.copy(draining = active)
         }
     }
 
@@ -185,9 +210,12 @@ object BgProgressBoard {
         }
     }
 
-    /** The loop is gone; the counts stay, so "it ran 42 cycles" survives the stop. */
+    /**
+     * The loop is gone; the counts stay, so "it ran 42 cycles" survives the stop.
+     * v0.6.7: a stopped loop is not draining either.
+     */
     fun onStop() {
-        _state.update { it.copy(learning = false, drainPaused = "") }
+        _state.update { it.copy(learning = false, drainPaused = "", draining = false) }
     }
 
     /** Test / fresh-install reset. */

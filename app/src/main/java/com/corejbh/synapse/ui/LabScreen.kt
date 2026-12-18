@@ -880,7 +880,10 @@ private fun TeacherBlock(teacher: TeacherBridge, worker: CoreWorker, pulse: Int)
         LabButton(stringResource(R.string.teacher_judge), !busy) {
             busy = true
             scope.launch {
-                val r = worker.withCore { teacher.drain() }
+                // v0.6.7: the drain runs outside CoreWorker (the judge is a
+                // tens-of-seconds inference); its short engine touches go through
+                // the worker themselves. Never call drain() inside withCore.
+                val r = withContext(Dispatchers.IO) { teacher.drain() }
                 live.refresh()
                 note = when {
                     r.disabled -> offNote
@@ -915,6 +918,8 @@ private fun TeacherBlock(teacher: TeacherBridge, worker: CoreWorker, pulse: Int)
         LabButton(stringResource(R.string.teacher_rollback), !busy && status.lastBatchId != 0L) {
             busy = true
             scope.launch {
+                // Rollback stays inside one withCore block (its restore + flush
+                // see CoreWorker.onCoreThread and take the raw core — v0.6.7).
                 val r = worker.withCore { teacher.rollbackLast() }
                 live.refresh()
                 note = when {
@@ -941,6 +946,15 @@ private fun TeacherBlock(teacher: TeacherBridge, worker: CoreWorker, pulse: Int)
     // background loop keeps learning. Shown only while a hold is in effect.
     if (status.drainPaused.isNotEmpty()) {
         KeyValueRow(stringResource(R.string.teacher_drain_paused), status.drainPaused)
+    }
+    // v0.6.7 — the judge is running right now on the background drain job. The
+    // cycle counter keeps moving underneath it; this row says where the tens of
+    // seconds are going instead of leaving the queue looking stalled.
+    if (status.draining) {
+        KeyValueRow(
+            stringResource(R.string.teacher_draining),
+            stringResource(R.string.teacher_draining_running),
+        )
     }
 
     // The three measurements from the brief, each as a number: latency, the

@@ -18,11 +18,26 @@ import java.util.concurrent.Executors
  */
 class CoreWorker(val core: SynapseCore) {
 
+    /**
+     * v0.6.7 — the one thread `withCore` runs on. `SynapseTeacherCore` checks
+     * [onCoreThread] so a call made from inside a `withCore` block (a rollback,
+     * a chat turn's snapshot) takes the raw core — the mutex is already held on
+     * this thread and the mutex is not re-entrant.
+     */
+    @Volatile
+    private var coreThread: Thread? = null
+
     private val executor = Executors.newSingleThreadExecutor { r ->
-        Thread(r, "synapse-core").apply { isDaemon = true }
+        Thread(r, "synapse-core").apply {
+            isDaemon = true
+            coreThread = this
+        }
     }
     private val dispatcher = executor.asCoroutineDispatcher()
     private val gate = Mutex()
+
+    /** True on the thread currently inside a `withCore` block (the mutex is held). */
+    val onCoreThread: Boolean get() = Thread.currentThread() === coreThread
 
     suspend fun <T> withCore(block: (SynapseCore) -> T): T =
         withContext(dispatcher) { gate.withLock { block(core) } }

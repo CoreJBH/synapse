@@ -124,6 +124,7 @@
     <string name="bg_cycle_error">%1$d cycle(s) failed · last: %2$s</string>
     <string name="bg_wake_error">wake lock: %1$d failure(s) · last: %2$s</string>
     <string name="bg_drain_paused">teacher drain paused · %1$s (learning continues)</string>
+    <string name="bg_draining">teacher drain running · learning continues</string>
     <string name="bg_cycles_none">cycles %1$d · no cycle finished yet · %2$s</string>
     <string name="bg_title">Background auto-learning</string>
     <string name="bg_toggle_on">on</string>
@@ -250,6 +251,8 @@
     <string name="teacher_metrics_reset">Reset metrics</string>
     <string name="teacher_engine_state">engine state</string>
     <string name="teacher_drain_paused">drain paused</string>
+    <string name="teacher_draining">drain</string>
+    <string name="teacher_draining_running">running (learning continues)</string>
     <string name="teacher_latency">latency</string>
     <string name="teacher_malformed">malformed answers</string>
     <string name="teacher_gate">quarantined at 0.65</string>

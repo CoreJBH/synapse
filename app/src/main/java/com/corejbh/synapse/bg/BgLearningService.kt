@@ -32,6 +32,7 @@ import com.corejbh.synapse.core.RunHandoff
 import com.corejbh.synapse.core.BgSession
 import com.corejbh.synapse.core.BgSessionGate
 import com.corejbh.synapse.core.BgStep
+import com.corejbh.synapse.core.BgTeacherDrain
 import com.corejbh.synapse.core.BgWakeLockLease
 import com.corejbh.synapse.core.CoreWorker
 import com.corejbh.synapse.core.GuardDecision
@@ -131,7 +132,11 @@ class BgLearningService : Service() {
      * True while the card is lent to an Auto Run (`ACTION_RUN` .. `ACTION_RUN_END`).
      * The learning loop stays stopped for the whole time, because the run owns the
      * engine and its own numbers have to stay clean.
+     *
+     * v0.6.7: volatile — the background drain job reads it on `Dispatchers.IO` to
+     * abort after a judge that was already in flight when the run took the card.
      */
+    @Volatile
     private var runHost = false
 
     /**
@@ -166,8 +171,17 @@ class BgLearningService : Service() {
     @Volatile
     private var cycleToken: WakeToken? = null
 
+    /** Written by the loop thread; read from the drain thread for the log line. */
+    @Volatile
     private var cycleIndex = 0
     private var lastCycle: BgCycle? = null
+
+    /**
+     * v0.6.7 — the Wake-Sleep teacher drain runs here, on its own job and off
+     * `CoreWorker`, so a tens-of-seconds Qwen judge cannot hold up the cycle
+     * counter (the device's `#12` stall). One drain at a time.
+     */
+    private lateinit var teacherDrain: BgTeacherDrain
 
     /**
      * v0.6.6 — the thermal hold last published for the teacher drain (`"THROTTLE"`
@@ -193,6 +207,28 @@ class BgLearningService : Service() {
         // and it is what tells a sticky restart apart from a user pause.
         controller = BgLearningController(BgLearningSwitch.isEnabled(this))
         wakeLock = BgWakeLockLease(AndroidWakeLockDriver(this))
+        // v0.6.7 — the background teacher drain: single-flight on Dispatchers.IO.
+        val app = SynapseApplication.of(this)
+        teacherDrain = BgTeacherDrain(
+            scope = scope,
+            pending = { app.teacher.pendingCount() },
+            teacherEnabled = { app.teacher.teacherEnabled },
+            drain = { abort -> app.teacher.drain(WakeSleep.BATCH, abort) },
+            onDraining = { active ->
+                // Both surfaces: the Lab row / Auto Run panel read the board, the
+                // teacher block reads the bridge snapshot.
+                BgProgressBoard.onDraining(active)
+                runCatching { app.teacher.noteDraining(active) }
+            },
+            onResult = { decision, _, batch ->
+                val sample = runCatching { SynapseApplication.sampleThermal(this) }
+                    .getOrElse { ThermalSample(-1, Float.NaN, -1) }
+                appendLog(
+                    app.worker, sample, decision, "teacher",
+                    "drain judged=${batch.judged} applied=${batch.applied} quarantined=${batch.quarantined}",
+                )
+            },
+        )
     }
 
     /**
@@ -588,6 +624,10 @@ class BgLearningService : Service() {
     private fun stopLoop() {
         job?.cancel()
         job = null
+        // v0.6.7 — the teacher drain belongs to this loop: cancel it with it
+        // (user Pause/Stop, onTimeout, onDestroy, or an Auto Run taking the card)
+        // and clear the draining indicator right away.
+        if (::teacherDrain.isInitialized) teacherDrain.cancel()
         // v0.6.3: immediate release on every caller of stopLoop — user pause/stop
         // (stopForUser), onTimeout (handleTimeout), onDestroy, and the Auto Run host
         // taking the service. Idempotent with the loop's own `finally`.
@@ -687,9 +727,6 @@ class BgLearningService : Service() {
         var total = 0
         val teachNow = BgDuty.teachesOn(cycleIndex)
         val teacher = SynapseApplication.of(this).teacher
-        var drainedApplied = 0
-        var drainedQuarantined = 0
-        var drainedJudged = 0
         worker.withCore { core ->
             val budgetNs = decision.runMs * 1_000_000L
             var t0 = System.nanoTime()
@@ -714,38 +751,12 @@ class BgLearningService : Service() {
                 }
                 core.save()
             }
-            // Stage B (fix pass ③): Wake-Sleep. The queue used to be filled and
-            // never drained — only the Lab button judged anything. The loop runs
-            // only while the phone is calm, which is exactly when a batch is
-            // allowed; [WakeSleep] says how often, and stays silent on PAUSE and
-            // while the teacher is off. This is inside the worker lock, so a
-            // chat turn can never run beside it.
-            if (WakeSleep.shouldDrain(
-                    decision.mode, cycleIndex,
-                    teacher.pendingCount(), teacher.teacherEnabled,
-                )
-            ) {
-                val batch = runCatching { teacher.drain(WakeSleep.BATCH) }.getOrNull()
-                if (batch != null) {
-                    drainedJudged = batch.judged
-                    drainedApplied = batch.applied
-                    drainedQuarantined = batch.quarantined
-                }
-            }
         }
         val cycle = if (teachNow) BgCycle(serial, hits, total) else null
         lastCycle = cycle ?: lastCycle
         val sample = SynapseApplication.sampleThermal(app)
         appendLog(worker, sample, decision, "", "", 0, cycle, started)
-        if (drainedJudged > 0) {
-            // One line per drain that actually judged something: the Wake-Sleep
-            // pass is visible in `bg_learn.log` instead of only in the Lab
-            // counters.
-            appendLog(
-                worker, sample, decision, "teacher",
-                "drain judged=$drainedJudged applied=$drainedApplied quarantined=$drainedQuarantined",
-            )
-        }
+        val finishedCycle = cycleIndex
         cycleIndex++
         // v0.6.2: the number the card and Lab both show. Written after the cycle's
         // own log line, so a cycle counts as done only once its work and its
@@ -755,6 +766,20 @@ class BgLearningService : Service() {
             runMs = decision.runMs,
             restMs = decision.restMs,
         )
+        // Stage B (fix pass ③): Wake-Sleep. The queue used to be filled and
+        // never drained — only the Lab button judged anything.
+        //
+        // v0.6.7 — **outside `CoreWorker`**, on its own single-flight job: the
+        // old drain sat inside the `withCore` block above, so a 52 s Qwen judge
+        // held the engine lock and froze the cycle counter at the cadence cycle
+        // (`#12`). `WakeSleep.shouldDrain` still decides when (NORMAL every 6th
+        // cycle, BURST after cycle 0, never THROTTLE/PAUSE, never with the
+        // teacher off or the queue empty); `BgTeacherDrain` guarantees one at a
+        // time and flips `draining` on start and end. The SNN/HDC cycle goes on
+        // at `run 100 ms / rest 1000 ms` while the judge runs.
+        if (!runHost && !stopping && ::teacherDrain.isInitialized) {
+            teacherDrain.afterCycle(decision, finishedCycle) { stopping || runHost }
+        }
     }
 
     // -------------------------------------------------------- notifications
@@ -884,15 +909,19 @@ class BgLearningService : Service() {
             wakeHeld = wakeLockHeld(),
         )
         val file = File(filesDir, LOG_NAME)
-        try {
-            if (file.length() > LOG_MAX_BYTES) {
-                val old = File(filesDir, "$LOG_NAME.1")
-                old.delete()
-                file.renameTo(old)
+        // v0.6.7: the cycle log and the drain job's `event=teacher` line are
+        // written from two threads now — one line at a time.
+        synchronized(LOG_LOCK) {
+            try {
+                if (file.length() > LOG_MAX_BYTES) {
+                    val old = File(filesDir, "$LOG_NAME.1")
+                    old.delete()
+                    file.renameTo(old)
+                }
+                file.appendText(line + "\n")
+            } catch (t: Throwable) {
+                // Logging must never take the service down.
             }
-            file.appendText(line + "\n")
-        } catch (t: Throwable) {
-            // Logging must never take the service down.
         }
     }
 
@@ -901,6 +930,9 @@ class BgLearningService : Service() {
         const val NOTIFICATION_ID = 4101
         const val LOG_NAME = "bg_learn.log"
         const val LOG_MAX_BYTES = 256 * 1024
+
+        /** v0.6.7: serializes `bg_learn.log` appends from the loop and the drain job. */
+        private val LOG_LOCK = Any()
         const val PAUSE_POLL_MS = 5_000L
 
         /** How long the loop waits after a cycle threw, so a failing cycle cannot spin. */
