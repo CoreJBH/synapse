@@ -349,4 +349,50 @@ class TeacherCalibrationTest {
         assertTrue("0.7 with the same tokens is quarantined", lowerCalibrated < TeacherVerdictSchema.CONFIDENCE_GATE_PPM)
         assertTrue(lowerCalibrated < calibrated)
     }
+
+    // ------------------------------------------------- v0.6.5 regression tests
+    //
+    // A CORRECT whose token log-probability signal is NaN must not pass on
+    // claim + anchor alone. Before the fix `tokenConfidencePpm` returned null for
+    // NaN, the token weight vanished, and a claim of 1.0 anchored to the reference
+    // blended to (500·1.0 + 200·1.0) / 700 = 1.0 — a promotion with no measured
+    // token behind it. A reported signal with no usable mean (LlamaTeacher maps
+    // NaN to null) is the same hole on the real engine path.
+
+    @Test
+    fun aCorrectWithAnInvalidTokenSignalCannotPassOnClaimAndAnchorAlone() {
+        val v = verdict(TeacherVerdictKind.CORRECT, "콩이", 1_000_000)
+        val invalidSignals = listOf(
+            TeacherSignal(meanLogprob = Float.NaN, tokens = 30, contentTokens = 4),
+            TeacherSignal(meanLogprob = Float.POSITIVE_INFINITY, tokens = 30, contentTokens = 4),
+            TeacherSignal(meanLogprob = Float.NEGATIVE_INFINITY, tokens = 30, contentTokens = 4),
+            TeacherSignal(meanLogprob = null, tokens = 30, contentTokens = 0),
+        )
+        for (signal in invalidSignals) {
+            val calibrated = calibrator.calibrate(v, case(), signal, null)
+            assertTrue(
+                "CORRECT claim 1.0 + anchor 1.0 with $signal became $calibrated",
+                calibrated < TeacherVerdictSchema.CONFIDENCE_GATE_PPM,
+            )
+            assertEquals(0, calibrated)
+        }
+    }
+
+    @Test
+    fun anAbsentSignalStillLeavesTheRuleBasedPathOpen() {
+        // A rule-based teacher reports no signal at all (`signal == null`) and its
+        // numbers are exact by construction: the existing claim + anchor path stays.
+        val v = verdict(TeacherVerdictKind.CORRECT, "콩이", 700_000)
+        assertEquals(700_000, calibrator.calibrate(v, case(), null, null))
+        assertFalse(ConfidenceCalibrator.hasInvalidTokenSignal(v, null))
+        assertTrue(
+            ConfidenceCalibrator.hasInvalidTokenSignal(v, TeacherSignal(meanLogprob = Float.NaN)),
+        )
+        // A PASS has no content token, so a NaN mean there is expected — the
+        // anchor ceiling handles it, not this guard.
+        val pass = verdict(TeacherVerdictKind.PASS, "", 900_000)
+        assertFalse(
+            ConfidenceCalibrator.hasInvalidTokenSignal(pass, TeacherSignal(meanLogprob = Float.NaN)),
+        )
+    }
 }

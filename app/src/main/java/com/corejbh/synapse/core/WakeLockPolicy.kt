@@ -287,6 +287,5 @@ class BgWakeLockLease(
         }
         if (current != null && renew(current)) return token
         return acquire()
-        return acquire()
     }
 }

@@ -836,6 +836,61 @@ class TeacherBridgeTest {
         assertNull(b.memory("강아지 이름")?.takeIf { it.originTag == OriginTag.TEACHER_HINT })
     }
 
+    // ------------------------------ v0.6.5 — NaN token signal on a CORRECT
+
+    @Test
+    fun aCorrectionWithANanTokenSignalIsQuarantinedNotTaught() {
+        // claim 1.0, correction repeats the reference (anchor 1.0), but the token
+        // signal is NaN: before the fix the token weight vanished and claim+anchor
+        // alone cleared 0.65 → taught. Now it is quarantined.
+        val core = FakeCore().apply {
+            prediction = "보리"
+            serial = 5
+            scorePpm = 900_000
+        }
+        val engine = ScriptedTeacher(
+            verdict(TeacherVerdictKind.CORRECT, "콩이", confidencePpm = 1_000_000),
+        ).apply { signal = TeacherSignal(meanLogprob = Float.NaN, tokens = 30, contentTokens = 4) }
+        val b = calibratedBridge(core, engine)
+        b.observe(
+            "강아지 이름", userStated = false, reason = OfferReason.POST_TURN, reference = "콩이",
+        )
+
+        val r = b.drain()
+
+        assertEquals("a NaN token signal may not be applied", 0, r.applied)
+        assertEquals(1, r.quarantined)
+        assertTrue("nothing was taught", core.taught.isEmpty())
+        assertNull(b.memory("강아지 이름")?.takeIf { it.originTag == OriginTag.TEACHER_HINT })
+        assertEquals("invalid-token-signal", b.quarantined().single().reason)
+    }
+
+    @Test
+    fun aCorrectionWithNoContentMeasurementIsQuarantinedEvenWithoutTheCalibrator() {
+        // What LlamaTeacher actually reports when the engine's content mean was
+        // NaN: NaN becomes null, the signal object is still there. Even the
+        // identity-calibrated bridge refuses to teach on claim + anchor alone.
+        val core = FakeCore().apply {
+            prediction = "보리"
+            serial = 5
+            scorePpm = 900_000
+        }
+        val engine = ScriptedTeacher(
+            verdict(TeacherVerdictKind.CORRECT, "콩이", confidencePpm = 1_000_000),
+        ).apply { signal = TeacherSignal(meanLogprob = null, tokens = 30, contentTokens = 0) }
+        val b = bridge(core, engine)
+        b.observe(
+            "강아지 이름", userStated = false, reason = OfferReason.POST_TURN, reference = "콩이",
+        )
+
+        val r = b.drain()
+
+        assertEquals(0, r.applied)
+        assertEquals(1, r.quarantined)
+        assertTrue(core.taught.isEmpty())
+        assertEquals("invalid-token-signal", b.quarantined().single().reason)
+    }
+
     @Test
     fun aCorrectionThatRepeatsTheReferenceStillApplies() {
         // The fix must not close the good path: claim 0.9, tokens p ≈ 0.95, and the

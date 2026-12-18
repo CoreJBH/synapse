@@ -1144,6 +1144,16 @@ class TeacherBridge(
 
             TeacherVerdictKind.CORRECT -> {
                 when {
+                    // v0.6.5: a CORRECT whose reported token measurement is NaN /
+                    // unusable may not pass on claim + anchor alone. The calibrator
+                    // already returns 0 for it; this explicit branch keeps the same
+                    // guarantee when the calibrator is None and makes the reason
+                    // visible in quarantine.
+                    ConfidenceCalibrator.hasInvalidTokenSignal(verdict, signal) -> {
+                        tally.quarantined++
+                        keep("invalid-token-signal")
+                    }
+
                     // Kaya's gate: < 0.65 is quarantined, promotions stay 0.
                     verdict.confidencePpm < TeacherVerdictSchema.CONFIDENCE_GATE_PPM -> {
                         tally.quarantined++

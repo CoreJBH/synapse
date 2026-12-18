@@ -41,6 +41,12 @@ import kotlin.math.exp
  * PASS — an approval cannot be more confident than the support for it, however
  * loudly the model claims otherwise.
  *
+ * **v0.6.5 — the NaN hole.** For a `CORRECT`, a NaN token mean (or a reported
+ * signal whose mean is missing) used to be treated as "no signal": the token
+ * weight was dropped and `claim + anchor` alone could clear `0.65`. A `CORRECT`
+ * with an invalid token signal now calibrates to 0 and is quarantined; an absent
+ * signal (`signal == null`, the rule-based path) is unchanged.
+ *
  * Everything here is pure Kotlin and integer/`Float` math over an answer the
  * engine already produced, so the JVM test can drive exact boundaries.
  */
@@ -117,6 +123,18 @@ class ConfidenceCalibrator(
         stored: TeacherStoredFact?,
     ): Int {
         val raw = verdict.confidencePpm.coerceIn(0, TeacherVerdictSchema.CONFIDENCE_MAX_PPM)
+
+        // v0.6.5 — a CORRECT may not fall back to claim + anchor when its token
+        // measurement is unusable. `tokenConfidencePpm` treats NaN/±inf as "no
+        // signal" (null), which is right for a PASS with no content token and for
+        // an engine without logits, but for a CORRECT it silently dropped the
+        // 300-weight token term: a claim of 0.95 anchored to the reference then
+        // blended to (0.5·0.95 + 0.2·1.0) / 0.7 ≈ 0.96 and cleared the 0.65 gate.
+        // A NaN is not "no logits": the engine answered through the measured
+        // path and the measurement failed (or a reported signal has no content
+        // mean — the same case, after LlamaTeacher maps NaN to null). That answer
+        // is quarantined, never promoted.
+        if (hasInvalidTokenSignal(verdict, signal)) return 0
 
         val tokenPpm = tokenConfidencePpm(signal?.meanLogprob)
         val anchorPpm = anchorPpm(verdict, case, stored)
@@ -218,6 +236,24 @@ class ConfidenceCalibrator(
     }
 
     companion object {
+        /**
+         * A CORRECT whose reported token signal cannot support it.
+         *
+         * `signal == null` is "no signal at all" (rule-based teacher, or an engine
+         * without logits) and keeps the existing claim + anchor arithmetic. A
+         * non-null signal with `meanLogprob` NaN, ±inf, or null (LlamaTeacher maps
+         * a NaN content mean to null) is an engine that was asked to measure and
+         * did not produce a usable number: for a CORRECT that is an invalid
+         * measurement, not a missing one, and must not pass on claim + anchor
+         * alone. A PASS has no content token, so its null mean is expected and is
+         * handled by the anchor ceiling instead.
+         */
+        fun hasInvalidTokenSignal(verdict: TeacherVerdict, signal: TeacherSignal?): Boolean {
+            if (verdict.kind != TeacherVerdictKind.CORRECT || signal == null) return false
+            val mean = signal.meanLogprob ?: return true
+            return !mean.isFinite()
+        }
+
         const val ANCHOR_MATCH_PPM = 1_000_000
         const val ANCHOR_MISS_PPM = 500_000
         const val ANCHOR_NONE_PPM = 750_000

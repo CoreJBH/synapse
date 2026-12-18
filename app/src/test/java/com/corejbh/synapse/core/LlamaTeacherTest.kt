@@ -374,6 +374,28 @@ class LlamaTeacherTest {
     }
 
     @Test
+    fun aNanContentMeanFromTheEngineIsQuarantinedNotTaught() {
+        // v0.6.5 — the production shape of the NaN hole: the engine's content mean
+        // is NaN, LlamaTeacher maps it to null in a reported signal, and a CORRECT
+        // at claim 1.0 with a matching reference must not fall back to claim +
+        // anchor alone. Content tokens were reported (4), so this is an invalid
+        // measurement, not a rule-based engine without logits.
+        val runtime = FakeLlama(
+            answer = json(correction = "콩이", confidence = "1"),
+            stats = floatArrayOf(30f, Float.NaN, 900f, -0.2f, 4f),
+        )
+        val r = rig(runtime, model = modelFile())
+        offer(r.bridge, "강아지 이름은 뭐야", reference = "콩이")
+        val result = r.bridge.drain()
+
+        assertEquals(1, result.judged)
+        assertEquals(0, result.applied)
+        assertEquals(1, result.quarantined)
+        assertEquals(0, r.core.taught.size)
+        assertNotNull(r.bridge.quarantined().firstOrNull { it.reason == "invalid-token-signal" })
+    }
+
+    @Test
     fun garbageFromTheModelIsMalformedNotPassed() {
         // A model that ignores the sampler: prose, a truncated object, a wrong-shape
         // object. Every one of them must be a parse failure, and the rate counts it.

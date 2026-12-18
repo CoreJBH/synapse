@@ -1,4 +1,4 @@
-# HANDOFF — Synapse MVP + Stage 1 + Stage 2 + Stage A + Stage B (+ fix pass) + two-phone sync + the Qwen 0.5B teacher + the in-app model download + the v0.6.2 stop/exit pass + the v0.6.3 wake lock / teacher-ANR pass + the v0.6.4 confidence-gate / wake-lock-generation pass (C++17 SNN · LifeHD 2-tier HDC · LSM reservoir · NEON int8 dot · burst learning · fast-check · on-device teacher bridge · **llama.cpp teacher engine with GBNF and telemetry** · **one-button, checksum-verified Qwen download** · Chat + Lab (2 destinations, 4 cards) · Auto Run · Background learning · SYNSYNC1 · approved splash · **live teacher rows · background cycle counter · Stop / Exit from the running state** · **PARTIAL_WAKE_LOCK `Synapse:BgLearning` · lock-free teacher status / drain** · **content-only, post-mask teacher log-probability · PASS anchored to the fact it reinforces · wake-lock generation tokens**) 
+# HANDOFF — Synapse MVP + Stage 1 + Stage 2 + Stage A + Stage B (+ fix pass) + two-phone sync + the Qwen 0.5B teacher + the in-app model download + the v0.6.2 stop/exit pass + the v0.6.3 wake lock / teacher-ANR pass + the v0.6.4 confidence-gate / wake-lock-generation pass + the v0.6.5 NaN-signal / duplicate-return pass (C++17 SNN · LifeHD 2-tier HDC · LSM reservoir · NEON int8 dot · burst learning · fast-check · on-device teacher bridge · **llama.cpp teacher engine with GBNF and telemetry** · **one-button, checksum-verified Qwen download** · Chat + Lab (2 destinations, 4 cards) · Auto Run · Background learning · SYNSYNC1 · approved splash · **live teacher rows · background cycle counter · Stop / Exit from the running state** · **PARTIAL_WAKE_LOCK `Synapse:BgLearning` · lock-free teacher status / drain** · **content-only, post-mask teacher log-probability · PASS anchored to the fact it reinforces · wake-lock generation tokens**) 
 
 For Kaya and Iris. Everything below is in `CoreJBH/synapse@main`.
 No release was published and `CoreJBH.github.io` was not touched.
@@ -26,6 +26,7 @@ No release was published and `CoreJBH.github.io` was not touched.
 | **v0.6.2 stop / exit + live rows** (Stop a run in flight, Exit from the shade card **and** Lab, live teacher rows, a background cycle counter on the card) | `core/ExitPlan.kt`, `core/BgProgress.kt`, `core/BgCycleGuard.kt`, `core/TeacherLiveStatus.kt`, `ExitApp.kt`, `ui/AutoRunPanel.kt`, `ui/LabScreen.kt`, `bg/BgLearningService.kt`, `MainActivity.kt` | done, 26 JVM tests (§5f) |
 | **v0.6.3 wake lock + teacher ANR fix** (`PARTIAL_WAKE_LOCK` `Synapse:BgLearning` held only while learning and released at once on Cooldown / pause / stop / timeout / destroy / loop `finally`; `TeacherBridge.status()` lock-free via atomic snapshot and `drain()` no longer holds the bridge monitor during `engine.judge(...)`; Lab pulse reads off the main thread) | `core/WakeLockPolicy.kt`, `bg/AndroidWakeLock.kt`, `bg/BgLearningService.kt`, `core/ThermalGuard.kt`, `core/TeacherBridge.kt`, `ui/LabScreen.kt`, `AndroidManifest.xml` | done, 17 JVM tests (§5g; the lease API changed in v0.6.4 — §5h) |
 | **v0.6.4 confidence gate + wake-lock generation** (teacher `meanLogprob` over the `correction`'s tokens only and after the grammar's mask; a `PASS` anchored to the fact it would reinforce and capped by that anchor, so a claim of 0.95 with nothing behind it cannot clear `0.65`; `BgWakeLockLease` with `synchronized` state, monotonic `generation`, `WakeToken`, `releaseAll()` and a counted `staleReleases`; a wake-lock failure is recorded in Lab (`bg_wake_error` row) / `bg_learn.log` / logcat instead of swallowed) | `core/TeacherCalibration.kt`, `core/TeacherBridge.kt`, `teacher/LlamaTeacher.kt`, `teacher/NativeLlama.kt`, `app/src/main/cpp/llama_jni.cpp`, **new** `app/src/main/cpp/teacher_logprob.{h,cpp}`, **new** `native-tests/teacher_logprob_gate_test.cpp`, `core/WakeLockPolicy.kt`, `core/BgProgress.kt`, `bg/BgLearningService.kt`, `ui/AutoRunPanel.kt`, `res/values*/strings.xml`, `tools/run_cpp_tests.sh`, `app/src/main/cpp/CMakeLists.txt` | done, 315 JVM tests + 8 C++ gates (§5h) |
+| **v0.6.5 NaN token signal + duplicate return** (`BgWakeLockLease.apply()` duplicate unreachable `return acquire()` removed; a `CORRECT` with a NaN / ±inf / missing token mean inside a reported signal calibrates to 0 and is quarantined as `invalid-token-signal` instead of passing on claim + anchor) | `core/WakeLockPolicy.kt`, `core/TeacherCalibration.kt`, `core/TeacherBridge.kt`; tests `TeacherCalibrationTest`, `TeacherBridgeTest`, `LlamaTeacherTest`; `app/build.gradle.kts` | done, 320 JVM tests + 8 C++ gates (§5i) |
 | App | `app/src/main/java/com/corejbh/synapse/**` | **Chat / Lab only** (v0.4.2: Lab holds 4 cards — Auto Run · Brain state · Bench & gates · Sync) |
 | Strings | `res/values`, `res/values-ko`, `res/values-ja` | en / ko / ja, system locale (download states included) |
 | Icon | `res/drawable/ic_launcher_foreground.xml` + background, `mipmap-anydpi-v26/` | black + `#00E5FF` chip + neuron tail |
@@ -1593,6 +1594,54 @@ t4  next cycle re-acquires (self-healing, but t3–t4 may sleep)
 
 ---
 
+## 5i. v0.6.5 — the duplicate return and the NaN token signal (0.6.5-teacher)
+
+JBH's `[auto-20261218]` instruction: two fixes only; queue/rollback persistence
+stays out of this version again.
+
+### ① `BgWakeLockLease.apply()` had a duplicate, unreachable `return acquire()`
+
+The last two lines of `apply()` were both `return acquire()`; the second could
+never run. Deleted. No behaviour change: `WakeLockPolicyTest` still pins the
+single acquisition path and the generation guard.
+
+### ② A `CORRECT` with a NaN token signal could clear 0.65 on claim + anchor
+
+`ConfidenceCalibrator.tokenConfidencePpm` treats NaN/±inf as "no signal" (null),
+so the token weight (300) dropped out of the blend. For a `PASS` that is harmless
+— the anchor is a ceiling — but for a `CORRECT` it left
+`blend = (500·claim + 200·anchor) / 700`: claim 1.0 plus an anchor of 1.0 (the
+correction repeats the reference) blended to 1.0 and cleared the gate with no
+measured token behind it. `LlamaTeacher` maps a NaN content mean from JNI to
+`meanLogprob = null` inside a reported `TeacherSignal`, which hit the same path.
+
+**What changed**
+
+| Piece | Where | What it does |
+| --- | --- | --- |
+| `ConfidenceCalibrator.hasInvalidTokenSignal(verdict, signal)` | `core/TeacherCalibration.kt` | true only for a `CORRECT` with a **reported** signal (`signal != null`) whose `meanLogprob` is null, NaN or ±inf. `signal == null` (rule-based engine / no logits) is unchanged, and a `PASS` with a null mean is still the normal no-content-token case handled by the anchor ceiling |
+| `ConfidenceCalibrator.calibrate` | same | an invalid token signal on a `CORRECT` calibrates to **0** (below the 0.65 gate); claim + anchor alone can no longer pass it |
+| `TeacherBridge.settleCase` | `core/TeacherBridge.kt` | explicit `CORRECT` branch before the gate: quarantined with reason `invalid-token-signal` (also protects a bridge whose calibrator is `None`) |
+
+### Tests
+
+- **JVM (`./gradlew testDebugUnitTest`): 320 tests, 0 failures** (was 315).
+  `TeacherCalibrationTest` 26 (was 24):
+  `aCorrectWithAnInvalidTokenSignalCannotPassOnClaimAndAnchorAlone` (NaN, ±inf,
+  and a reported signal with a null mean → 0) and
+  `anAbsentSignalStillLeavesTheRuleBasedPathOpen`. `TeacherBridgeTest` 39 (was
+  37): `aCorrectionWithANanTokenSignalIsQuarantinedNotTaught` and
+  `aCorrectionWithNoContentMeasurementIsQuarantinedEvenWithoutTheCalibrator`.
+  `LlamaTeacherTest` 15 (was 14):
+  `aNanContentMeanFromTheEngineIsQuarantinedNotTaught` — the production shape
+  (JNI NaN → `LlamaTeacher` null → bridge quarantine).
+- **C++ (`./tools/run_cpp_tests.sh`): 8 gates, FULL GATE PASSED** (71 checks;
+  unchanged — no C++ was touched). `./tools/fast_check.sh`: FAST-CHECK PASSED.
+- `./gradlew assembleDebug --offline`: pass; debug APK **15.1 MB**
+  (15,108,561 B), `versionCode 18`, `versionName 0.6.5-teacher`.
+
+---
+
 ## 3. JNI (`core/SynapseNative.kt` ↔ `jni_bridge.cpp`)
 
 One global engine for the process; `SynapseCore` wraps it.
@@ -2072,6 +2121,14 @@ and the fixed order makes all 14 pass.
 ## 6. Verified vs still owed
 
 **Verified here**
+- **v0.6.5 NaN token signal + duplicate return (§5i): 320 JVM tests + 8 C++
+  gates (71 checks)** — the duplicate `return acquire()` is gone; a `CORRECT`
+  whose reported token signal is NaN/±inf/missing calibrates to 0 and is
+  quarantined as `invalid-token-signal` in `TeacherCalibrationTest` (26),
+  `TeacherBridgeTest` (39) and `LlamaTeacherTest` (15, the JNI-NaN production
+  path). `./tools/run_cpp_tests.sh`, `./tools/fast_check.sh`,
+  `./gradlew testDebugUnitTest` and `./gradlew assembleDebug` pass at
+  `versionCode 18` / `0.6.5-teacher`; debug APK 15,108,561 B.
 - **v0.6.4 confidence gate + wake-lock generation (§5h): 315 JVM tests + 8 C++
   gates (71 checks)** — the new `teacher_logprob_gate` (43 checks) pins the
   content/structure split and the post-mask log-probability; `WakeLockPolicyTest`
