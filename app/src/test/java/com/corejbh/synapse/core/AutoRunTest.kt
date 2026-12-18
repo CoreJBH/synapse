@@ -413,6 +413,45 @@ class AutoRunTest {
     }
 
     @Test
+    fun aTeacherDrainPauseLineCarriesTheThermalReason() {
+        // v0.6.6 — at THROTTLE (38–41 °C) Wake-Sleep holds the teacher queue and
+        // the service writes what held it, in the same words the Lab row uses.
+        val sample = ThermalSample(2, 39.3f, 64)
+        val decision = ThermalGuard.decide(sample).copy(reason = "THROTTLE")
+        assertEquals(GuardMode.THROTTLE, decision.mode)
+        val line = formatBgLearnLine(
+            atMs = 1_766_000_000_000L,
+            appVersion = "0.6.6-teacher(19)",
+            seed = 42,
+            sample = sample,
+            decision = decision,
+            cycleIndex = 3,
+            cycle = null,
+            event = "teacher-drain-paused",
+            wakeHeld = true,
+        )
+        assertTrue(line.contains("mode=THROTTLE"))
+        assertTrue(line.contains("battTempC=39.3"))
+        assertTrue(line.contains("event=teacher-drain-paused"))
+        assertTrue(line.contains("reason=THROTTLE"))
+        assertTrue(line.contains("cycle=3"))
+        // The resumed line closes the episode and carries no reason.
+        val resumed = formatBgLearnLine(
+            atMs = 1_766_000_060_000L,
+            appVersion = "0.6.6-teacher(19)",
+            seed = 42,
+            sample = ThermalSample(0, 33.0f, 60),
+            decision = ThermalGuard.decide(ThermalSample(0, 33.0f, 60)),
+            cycleIndex = 9,
+            cycle = null,
+            event = "teacher-drain-resumed",
+            wakeHeld = true,
+        )
+        assertTrue(resumed.contains("event=teacher-drain-resumed"))
+        assertFalse(resumed.contains("reason="))
+    }
+
+    @Test
     fun isoUtcIsStableAndUtc() {
         assertEquals("1970-01-01T00:00:00Z", isoUtc(0L))
         assertEquals("2026-12-14T09:28:28Z", isoUtc(1_797_240_508_000L))

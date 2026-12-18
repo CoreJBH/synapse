@@ -590,6 +590,8 @@ data class TeacherStatus(
     val lastBatchId: Long,
     /** Which engine is answering right now — the model, or the rule-based fallback and why. */
     val engineState: String = "",
+    /** v0.6.6 — why Wake-Sleep is holding the queue (`"THROTTLE"` / `"PAUSE"`), `""` when not held. */
+    val drainPaused: String = "",
     /** Calibration · malformed · latency · thermal · memory, as [TeacherTelemetrySummary]. */
     val telemetry: TeacherTelemetrySummary = TeacherTelemetrySummary(),
 ) {
@@ -713,7 +715,17 @@ class TeacherBridge(
         var reinforced = 0
         var parseFailures = 0
         var mutated = false
+
+        /** v0.6.6 — one `teacher.log` note per judged case: outcome, reason, confidence. */
+        val notes = ArrayList<String>()
     }
+
+    /**
+     * v0.6.6 — why Wake-Sleep is holding the teacher queue: `"THROTTLE"` /
+     * `"PAUSE"` while the phone is hot with cases waiting, `""` otherwise. Set by
+     * [noteDrainPaused] from `BgLearningService`; read by [buildStatus].
+     */
+    private var drainPaused: String = ""
 
     init {
         statusSnapshot.set(buildStatus())
@@ -879,6 +891,19 @@ class TeacherBridge(
         return next
     }
 
+    /**
+     * v0.6.6 — Wake-Sleep is holding the teacher queue for [reason]
+     * (`"THROTTLE"` / `"PAUSE"`), or `""` when the hold has ended. Called from
+     * `BgLearningService` at the transition only; the Lab teacher block reads it
+     * through [status] so the row says why the queue is not draining.
+     */
+    @Synchronized
+    fun noteDrainPaused(reason: String) {
+        if (drainPaused == reason) return
+        drainPaused = reason
+        refreshStatus()
+    }
+
     /** Called with the bridge monitor held (or at construction). */
     private fun buildStatus(): TeacherStatus = TeacherStatus(
         enabled = teacherEnabled,
@@ -896,6 +921,7 @@ class TeacherBridge(
         engine = engine.name,
         lastBatchId = lastBatchId,
         engineState = health?.stateLabel ?: engine.name,
+        drainPaused = drainPaused,
         telemetry = telemetry.summary(),
     )
 
@@ -995,9 +1021,47 @@ class TeacherBridge(
                     "judged=${cases.size} applied=${result.applied} quarantined=${result.quarantined} " +
                     "rejected=${result.rejected} parse=${result.parseFailures} " + telemetry.report()
             )
+            // v0.6.6 — one line per judged case, right after the batch summary.
+            // The batch totals said `quarantined=1` but never *why*; a case-level
+            // line carries the verdict, the outcome, the gate reason and the
+            // calibrated confidence (e.g. a rehearsal with no reference:
+            // `verdict=UNCERTAIN outcome=quarantined reason=uncertain ... ref=0
+            // claim=0.48 calibrated=0.48`).
+            for (note in tally.notes) logLine?.invoke("batch=$batchId $note")
             return result
         }
     }
+
+    /**
+     * One `teacher.log` line for a settled case (v0.6.6).
+     *
+     * `offer` names where the case came from (`POST_TURN` / `IDLE_CHARGING`),
+     * `ref` / `pred` say whether the case had a reference or a prediction to
+     * compare against, and `claim` → `calibrated` is the gate's arithmetic.
+     * The topic is clipped to keep one line one record.
+     */
+    private fun caseNote(
+        case: TeacherCase,
+        verdictKind: String,
+        claimPpm: Int,
+        calibratedPpm: Int,
+        outcome: String,
+        reason: String,
+        signal: TeacherSignal?,
+        latencyMs: Long,
+    ): String {
+        val latency = signal?.latencyMs?.takeIf { it > 0 } ?: latencyMs
+        val topic = case.before.topic.replace(Regex("\\s+"), " ").take(48)
+        return "case=${case.id} offer=${case.reason} verdict=$verdictKind outcome=$outcome" +
+            " reason=$reason claim=${ppmFixed(claimPpm)} calibrated=${ppmFixed(calibratedPpm)}" +
+            " tokens=${signal?.tokens ?: 0} content=${signal?.contentTokens ?: 0}" +
+            " ref=${if (case.reference.isBlank()) 0 else 1}" +
+            " pred=${if (case.before.prediction.isBlank()) 0 else 1}" +
+            " lat=${latency}ms topic=$topic"
+    }
+
+    /** 480_000 → "0.48" — the same two-decimal form the Lab prints. */
+    private fun ppmFixed(ppm: Int): String = String.format(Locale.ROOT, "%.2f", ppm / 1_000_000.0)
 
     /** Take up to [limit] cases and give the batch its id, under the bridge monitor. */
     @Synchronized
@@ -1054,6 +1118,7 @@ class TeacherBridge(
                     raw = rawForAudit,
                 )
             )
+            tally.notes += caseNote(case, "MALFORMED", 0, 0, "quarantined", parsed.reason, signal, latencyMs)
             return
         }
 
@@ -1081,6 +1146,18 @@ class TeacherBridge(
                 raw = rawForAudit,
             )
         )
+        // v0.6.6 — one `teacher.log` line per case, next to the batch summary:
+        // whether it was applied / reinforced / blocked / quarantined and the
+        // exact reason (e.g. a rehearsal with no reference → `verdict=UNCERTAIN
+        // outcome=quarantined reason=uncertain` at 0.48, a PASS below the gate →
+        // `verdict=PASS outcome=quarantined reason=confidence-below-gate`, a
+        // supported PASS → `verdict=PASS outcome=reinforced reason=pass-reinforced`).
+        fun note(outcome: String, reason: String) {
+            tally.notes += caseNote(
+                case, verdict.kind.name, parsedVerdict.confidencePpm, confidencePpm,
+                outcome, reason, signal, latencyMs,
+            )
+        }
 
         telemetry.onCall(
             TeacherCallRecord(
@@ -1101,6 +1178,7 @@ class TeacherBridge(
         if (verdict.originTag !in TeacherVerdictSchema.APPLICABLE_TAGS) {
             tally.rejected++
             keep("claimed-authority")
+            note("rejected", "claimed-authority")
             return
         }
 
@@ -1108,21 +1186,25 @@ class TeacherBridge(
             TeacherVerdictKind.REJECT -> {
                 tally.rejected++
                 keep("verdict-reject")
+                note("rejected", "verdict-reject")
             }
 
             TeacherVerdictKind.UNCERTAIN -> {
                 tally.quarantined++
                 keep("uncertain")
+                note("quarantined", "uncertain")
             }
 
             TeacherVerdictKind.PASS -> {
                 if (verdict.confidencePpm < TeacherVerdictSchema.CONFIDENCE_GATE_PPM) {
                     tally.quarantined++
                     keep("confidence-below-gate")
+                    note("quarantined", "confidence-below-gate")
                 } else {
                     if (current != null && current.originTag == OriginTag.USER_EXPLICIT) {
                         tally.blocked++
                         keep("user-explicit")
+                        note("blocked", "user-explicit")
                     } else if (current != null) {
                         val next = current.copy(
                             confidencePpm = maxOf(current.confidencePpm, verdict.confidencePpm),
@@ -1135,9 +1217,11 @@ class TeacherBridge(
                         entries += entry
                         tally.reinforced++
                         tally.mutated = true
+                        note("reinforced", "pass-reinforced")
                     } else {
                         // Nothing stored to reward: the PASS is honest but inert.
                         tally.reinforced++
+                        note("reinforced", "pass-no-fact")
                     }
                 }
             }
@@ -1152,29 +1236,34 @@ class TeacherBridge(
                     ConfidenceCalibrator.hasInvalidTokenSignal(verdict, signal) -> {
                         tally.quarantined++
                         keep("invalid-token-signal")
+                        note("quarantined", "invalid-token-signal")
                     }
 
                     // Kaya's gate: < 0.65 is quarantined, promotions stay 0.
                     verdict.confidencePpm < TeacherVerdictSchema.CONFIDENCE_GATE_PPM -> {
                         tally.quarantined++
                         keep("confidence-below-gate")
+                        note("quarantined", "confidence-below-gate")
                     }
 
                     verdict.correction.isBlank() -> {
                         tally.rejected++
                         keep("blank-correction")
+                        note("rejected", "blank-correction")
                     }
 
                     else -> {
                         if (current != null && current.originTag == OriginTag.USER_EXPLICIT) {
                             tally.blocked++
                             keep("user-explicit")
+                            note("blocked", "user-explicit")
                         } else {
                             val serial = core.applyCorrection(verdict.correction)
                             if (serial < 0) {
                                 // The engine refused (learning off): nothing was promoted.
                                 tally.rejected++
                                 keep("engine-refused")
+                                note("rejected", "engine-refused")
                                 return
                             }
                             val next = TeacherMemory(
@@ -1193,9 +1282,11 @@ class TeacherBridge(
                                 entries += entry
                                 tally.applied++
                                 tally.mutated = true
+                                note("applied", "gate-passed")
                             } else {
                                 tally.blocked++
                                 keep("user-explicit")
+                                note("blocked", "user-explicit")
                             }
                         }
                     }

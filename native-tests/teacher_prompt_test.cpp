@@ -134,6 +134,23 @@ void answer_extraction() {
     check("an empty answer is not an answer", synapse::teacher::extract_verdict("") == "");
     check("a bare empty object is returned as-is (the parser refuses it)",
           synapse::teacher::extract_verdict("{}") == "{}");
+
+    // v0.6.6 — the judge stops the moment the first complete object closes; the
+    // predicate it checks after every token is this one. Empty until the closing
+    // brace arrives, then the whole object, then stable whatever follows.
+    std::string streamed;
+    bool closed_early = false;
+    for (std::size_t i = 0; i < clean.size(); ++i) {
+        streamed.push_back(clean[i]);
+        if (i + 1 < clean.size() && !synapse::teacher::extract_verdict(streamed).empty()) {
+            closed_early = true;
+        }
+    }
+    check("an object is not complete before its closing brace", !closed_early);
+    check("an object is complete the moment its closing brace arrives",
+          synapse::teacher::extract_verdict(streamed) == clean);
+    check("a closed object stays complete with tokens still to come",
+          synapse::teacher::extract_verdict(clean + "\n{}") == clean);
 }
 
 }  // namespace

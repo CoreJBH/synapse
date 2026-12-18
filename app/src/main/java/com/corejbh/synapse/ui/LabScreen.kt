@@ -937,6 +937,11 @@ private fun TeacherBlock(teacher: TeacherBridge, worker: CoreWorker, pulse: Int)
     KeyValueRow(stringResource(R.string.teacher_blocked), "${status.blockedUser}")
     KeyValueRow(stringResource(R.string.teacher_engine), status.engine)
     KeyValueRow(stringResource(R.string.teacher_engine_state), engineState)
+    // v0.6.6 — why Wake-Sleep is holding the queue (`THROTTLE` / `PAUSE`) while the
+    // background loop keeps learning. Shown only while a hold is in effect.
+    if (status.drainPaused.isNotEmpty()) {
+        KeyValueRow(stringResource(R.string.teacher_drain_paused), status.drainPaused)
+    }
 
     // The three measurements from the brief, each as a number: latency, the
     // malformed rate, and the 0.65 quarantine rate, then thermal and memory.

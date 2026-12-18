@@ -46,6 +46,17 @@ data class BgProgress(
      */
     val wakeErrors: Int = 0,
     val lastWakeError: String = "",
+    /**
+     * v0.6.6 — why Wake-Sleep is holding the teacher queue right now
+     * (`"THROTTLE"` / `"PAUSE"` while the phone is hot with cases waiting,
+     * `""` when it is not held).
+     *
+     * `[device-20261219-0220]` showed `39.3 °C` with the queue held: the loop
+     * was still learning at THROTTLE, the Qwen drain was deliberately skipped,
+     * and nothing on screen said so. The same word goes to `bg_learn.log` as
+     * `event=teacher-drain-paused reason=…`.
+     */
+    val drainPaused: String = "",
 ) {
 
     /** `run 100 ms · rest 1000 ms · #7` — the card's detail line. */
@@ -57,10 +68,15 @@ data class BgProgress(
     companion object {
         /** The one duty-cycle format: card detail and Lab line never drift apart. */
         fun duty(mode: GuardMode, runMs: Long, restMs: Long, cycles: Int): String = buildString {
-            // Burst is the one mode the shade should call by name: it learns four
-            // times harder than NORMAL, and that is worth seeing.
-            if (mode == GuardMode.BURST) append("burst · ")
-            append("run $runMs ms · rest $restMs ms")
+            when (mode) {
+                // Burst is the one mode the shade should call by name: it learns
+                // four times harder than NORMAL, and that is worth seeing.
+                GuardMode.BURST -> append("burst · run $runMs ms · rest $restMs ms")
+                // v0.6.6: a guard pause has no duty cycle to show. `run 0 ms ·
+                // rest 0 ms` read as a stuck loop; say what it really is.
+                GuardMode.PAUSE -> append("cooldown · paused")
+                GuardMode.NORMAL, GuardMode.THROTTLE -> append("run $runMs ms · rest $restMs ms")
+            }
             append(" · #$cycles")
         }
     }
@@ -82,7 +98,34 @@ object BgProgressBoard {
     /** The loop is up: a card may now say it is learning, with no cycle behind it yet. */
     fun onStart(mode: GuardMode = GuardMode.NORMAL, runMs: Long = 0L, restMs: Long = 0L) {
         _state.update {
-            it.copy(learning = true, mode = mode, runMs = runMs, restMs = restMs)
+            it.copy(learning = true, mode = mode, runMs = runMs, restMs = restMs, drainPaused = "")
+        }
+    }
+
+    /**
+     * v0.6.6 — the guard's decision for the cycle that is about to run, shown
+     * **now** instead of after the cycle finishes.
+     *
+     * [onCycle] is what moves [BgProgress.cycles] (a fact about finished work),
+     * but the duty cycle was only ever written there — so a first cycle waiting
+     * inside a teacher drain, or any cycle before it finished, kept showing
+     * `run 0 ms · rest 0 ms` while the guard had already chosen 20/800 at 39.3 °C.
+     * The cycle count still moves only on a finished cycle.
+     */
+    fun onDecision(mode: GuardMode, runMs: Long, restMs: Long) {
+        _state.update {
+            if (it.mode == mode && it.runMs == runMs && it.restMs == restMs) it
+            else it.copy(mode = mode, runMs = runMs, restMs = restMs)
+        }
+    }
+
+    /**
+     * v0.6.6 — Wake-Sleep is holding the teacher queue for [reason]
+     * (`"THROTTLE"` / `"PAUSE"`), or `""` when it is not held.
+     */
+    fun onDrainPaused(reason: String) {
+        _state.update {
+            if (it.drainPaused == reason) it else it.copy(drainPaused = reason)
         }
     }
 
@@ -144,7 +187,7 @@ object BgProgressBoard {
 
     /** The loop is gone; the counts stay, so "it ran 42 cycles" survives the stop. */
     fun onStop() {
-        _state.update { it.copy(learning = false) }
+        _state.update { it.copy(learning = false, drainPaused = "") }
     }
 
     /** Test / fresh-install reset. */

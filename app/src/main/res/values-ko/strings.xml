@@ -123,6 +123,7 @@
     <string name="bg_cycles">사이클 %1$d회 · 마지막 %2$s 전 · %3$s</string>
     <string name="bg_cycle_error">사이클 %1$d회 실패 · 마지막: %2$s</string>
     <string name="bg_wake_error">웨이크락 %1$d회 실패 · 마지막: %2$s</string>
+    <string name="bg_drain_paused">교사 드레인 일시 중단 · %1$s (학습 계속)</string>
     <string name="bg_cycles_none">사이클 %1$d회 · 아직 완료된 사이클 없음 · %2$s</string>
     <string name="bg_title">백그라운드 자동 학습</string>
     <string name="bg_toggle_on">켜짐</string>
@@ -248,6 +249,7 @@
     <string name="teacher_reload">모델 해제</string>
     <string name="teacher_metrics_reset">측정 초기화</string>
     <string name="teacher_engine_state">엔진 상태</string>
+    <string name="teacher_drain_paused">교사 드레인 중단</string>
     <string name="teacher_latency">추론 시간</string>
     <string name="teacher_malformed">형식 깨짐</string>
     <string name="teacher_gate">0.65 격리율</string>

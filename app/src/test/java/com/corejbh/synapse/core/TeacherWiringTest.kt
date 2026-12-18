@@ -124,13 +124,18 @@ class TeacherWiringTest {
 
     private var tick = 0L
 
-    private fun bridge(core: TeacherCoreApi, engine: TeacherEngine): TeacherBridge =
+    private fun bridge(
+        core: TeacherCoreApi,
+        engine: TeacherEngine,
+        logLine: ((String) -> Unit)? = null,
+    ): TeacherBridge =
         TeacherBridge(
             store = TeacherMemoryStore(MapKV()),
             quarantine = QuarantineStore(MapKV()),
             engine = engine,
             core = core,
             clock = { 10_000L + (tick++) },
+            logLine = logLine,
         ).also { it.teacherEnabled = true }
 
     private fun verdict(
@@ -341,20 +346,124 @@ class TeacherWiringTest {
 
     @Test
     fun wakeSleepDrainsOnBurstAndPeriodicallyOtherwise() {
-        // A cool charging phone: every cycle that has work.
-        assertTrue(WakeSleep.shouldDrain(GuardMode.BURST, 0, 1, true))
+        // v0.6.6 — cycle 0 is the teach + save cycle and never drains; a drain
+        // needs cycleIndex > 0.
+        assertFalse("cycle 0 never drains, even in burst", WakeSleep.shouldDrain(GuardMode.BURST, 0, 1, true))
+        assertFalse("cycle 0 never drains on normal", WakeSleep.shouldDrain(GuardMode.NORMAL, 0, 1, true))
+        // A cool charging phone: every cycle after the first that has work.
+        assertTrue(WakeSleep.shouldDrain(GuardMode.BURST, 1, 1, true))
         assertTrue(WakeSleep.shouldDrain(GuardMode.BURST, 5, 8, true))
-        // NORMAL / THROTTLE: every IDLE_EVERYth cycle only.
-        assertTrue(WakeSleep.shouldDrain(GuardMode.NORMAL, 0, 1, true))
+        // NORMAL: every IDLE_EVERYth cycle only (6, 12, …).
         assertFalse(WakeSleep.shouldDrain(GuardMode.NORMAL, 1, 1, true))
+        assertTrue(WakeSleep.shouldDrain(GuardMode.NORMAL, WakeSleep.IDLE_EVERY, 1, true))
+        assertFalse(WakeSleep.shouldDrain(GuardMode.NORMAL, WakeSleep.IDLE_EVERY + 1, 1, true))
+        // v0.6.6 — THROTTLE (38–41 °C) never drains: the device report's 39.3 °C.
+        assertFalse(WakeSleep.shouldDrain(GuardMode.THROTTLE, 1, 1, true))
         assertFalse(WakeSleep.shouldDrain(GuardMode.THROTTLE, 5, 1, true))
-        assertTrue(WakeSleep.shouldDrain(GuardMode.THROTTLE, WakeSleep.IDLE_EVERY, 1, true))
+        assertFalse(WakeSleep.shouldDrain(GuardMode.THROTTLE, WakeSleep.IDLE_EVERY, 1, true))
+        assertFalse(WakeSleep.shouldDrain(GuardMode.THROTTLE, 600, 8, true))
         // PAUSE: the phone asked for quiet.
         assertFalse(WakeSleep.shouldDrain(GuardMode.PAUSE, 0, 8, true))
+        assertFalse(WakeSleep.shouldDrain(GuardMode.PAUSE, 12, 8, true))
         // Nothing to do, or the teacher is off.
-        assertFalse(WakeSleep.shouldDrain(GuardMode.BURST, 0, 0, true))
-        assertFalse(WakeSleep.shouldDrain(GuardMode.BURST, 0, 8, false))
-        assertFalse(WakeSleep.shouldDrain(GuardMode.NORMAL, 0, 8, false))
+        assertFalse(WakeSleep.shouldDrain(GuardMode.BURST, 1, 0, true))
+        assertFalse(WakeSleep.shouldDrain(GuardMode.BURST, 1, 8, false))
+        assertFalse(WakeSleep.shouldDrain(GuardMode.NORMAL, 12, 8, false))
+    }
+
+    @Test
+    fun wakeSleepDrainsOneCaseAtATime() {
+        // v0.6.6 — BATCH 4 → 1: one slow judge delays the loop by one case.
+        assertEquals(1, WakeSleep.BATCH)
+        val core = FakeCore().apply {
+            prediction = ""
+            serial = -1
+            novel = true
+        }
+        val b = bridge(core, RuleBasedTeacher())
+        for (i in 0 until 3) {
+            TeacherTurnFlow.rehearsal(b, "사실 $i") {
+                core.applyCorrection("사실 $i")
+                core.prediction = ""
+                core.serial = -1
+            }
+        }
+        assertEquals(3, b.pendingCount())
+        assertTrue(WakeSleep.shouldDrain(GuardMode.BURST, 1, b.pendingCount(), b.teacherEnabled))
+        b.drain(WakeSleep.BATCH)
+        assertEquals("one case per pass, two still waiting", 2, b.pendingCount())
+    }
+
+    @Test
+    fun aThermalHoldNamesWhyTheQueueIsNotDraining() {
+        // v0.6.6 — pending > 0 and the teacher is on, but the phone is hot:
+        assertTrue(WakeSleep.thermalHold(GuardMode.THROTTLE, 1, true) == "THROTTLE")
+        assertTrue(WakeSleep.thermalHold(GuardMode.PAUSE, 3, true) == "PAUSE")
+        // Cool modes are not a hold (NORMAL between drains is cadence).
+        assertEquals("", WakeSleep.thermalHold(GuardMode.NORMAL, 5, true))
+        assertEquals("", WakeSleep.thermalHold(GuardMode.BURST, 5, true))
+        // Nothing queued or teacher off: not a hold either.
+        assertEquals("", WakeSleep.thermalHold(GuardMode.THROTTLE, 0, true))
+        assertEquals("", WakeSleep.thermalHold(GuardMode.THROTTLE, 5, false))
+        assertEquals("", WakeSleep.thermalHold(GuardMode.PAUSE, 5, false))
+        // A hot phone with work never drains, so the hold and the decision agree.
+        assertEquals(
+            WakeSleep.shouldDrain(GuardMode.THROTTLE, 12, 5, true),
+            WakeSleep.thermalHold(GuardMode.THROTTLE, 5, true).isEmpty(),
+        )
+    }
+
+    @Test
+    fun aThrottledPhoneKeepsLearningWhileTheTeacherQueueWaits() {
+        // Kaya QA ②: at 39.3 °C the background loop keeps running its 20 ms
+        // learning cycles; only the teacher drain is held. The queued case is not
+        // lost, the teacher is never called while the phone is hot, and when the
+        // phone cools the NORMAL cadence drains it.
+        val core = FakeCore()
+        val teacher = ScriptedTeacher(verdict(TeacherVerdictKind.CORRECT, "콩이"))
+        val b = bridge(core, teacher)
+        b.observe("강아지 이름은 콩이야", userStated = false, reason = OfferReason.IDLE_CHARGING, reference = "콩이")
+        assertEquals(1, b.pendingCount())
+
+        var learningCycles = 0
+        for (cycleIndex in 0 until 20) {
+            // One background cycle under a THROTTLE guard decision.
+            learningCycles++
+            assertFalse(
+                "cycle $cycleIndex: THROTTLE must not drain (drain would delay the learning cycle)",
+                WakeSleep.shouldDrain(GuardMode.THROTTLE, cycleIndex, b.pendingCount(), b.teacherEnabled),
+            )
+            assertEquals(
+                "cycle $cycleIndex: the hold is named",
+                "THROTTLE",
+                WakeSleep.thermalHold(GuardMode.THROTTLE, b.pendingCount(), b.teacherEnabled),
+            )
+        }
+        assertEquals("all 20 learning cycles ran", 20, learningCycles)
+        assertEquals("the teacher was never called while hot", 0, teacher.seen.size)
+        assertEquals("the case waited and was not lost", 1, b.pendingCount())
+
+        // The phone cools to NORMAL (cycle 6 is a cadence drain): the hold ends,
+        // and one case is judged.
+        assertEquals("", WakeSleep.thermalHold(GuardMode.NORMAL, b.pendingCount(), b.teacherEnabled))
+        assertTrue(WakeSleep.shouldDrain(GuardMode.NORMAL, WakeSleep.IDLE_EVERY, b.pendingCount(), b.teacherEnabled))
+        val r = b.drain(WakeSleep.BATCH)
+        assertEquals(1, r.judged)
+        assertEquals(1, teacher.seen.size)
+        assertEquals(0, b.pendingCount())
+    }
+
+    @Test
+    fun theBridgeShowsTheDrainHoldUntilTheHoldEnds() {
+        val b = bridge(FakeCore(), RuleBasedTeacher())
+        assertEquals("", b.status().drainPaused)
+        b.noteDrainPaused("THROTTLE")
+        assertEquals("THROTTLE", b.status().drainPaused)
+        // A status refresh from a later state change keeps the hold.
+        b.observe("강아지 이름은 콩이야", userStated = false, reason = OfferReason.POST_TURN, reference = "콩이")
+        assertEquals("THROTTLE", b.status().drainPaused)
+        b.noteDrainPaused("")
+        assertEquals("", b.status().drainPaused)
     }
 
     @Test
@@ -377,12 +486,99 @@ class TeacherWiringTest {
         assertEquals("three rehearsals wait", 3, b.pendingCount())
 
         // A cycle that Wake-Sleep says may drain.
-        assertTrue(WakeSleep.shouldDrain(GuardMode.BURST, 0, b.pendingCount(), b.teacherEnabled))
-        val batch = b.drain(WakeSleep.BATCH)
+        assertTrue(WakeSleep.shouldDrain(GuardMode.BURST, 1, b.pendingCount(), b.teacherEnabled))
+        val batch = b.drain(8)
 
         assertTrue(batch.judged > 0)
         assertEquals("the queue was worked off in one pass", 0, b.pendingCount())
         assertEquals(3, batch.judged)
+    }
+
+    // -------------------------------------------- v0.6.6 teacher.log per case
+
+    @Test
+    fun aCaseWithNoReferenceLogsWhyItWasQuarantined() {
+        // The device report's shape: a background (IDLE_CHARGING) case with no
+        // reference, judged UNCERTAIN at 0.48 by the rule-based fallback and
+        // quarantined. The batch line only said `quarantined=1`; the per-case line
+        // says which verdict, which outcome and why.
+        val lines = mutableListOf<String>()
+        val core = FakeCore().apply { prediction = ""; serial = -1; novel = true }
+        val b = bridge(core, RuleBasedTeacher(), logLine = { lines += it })
+        b.observe(
+            prompt = "오늘 회의는 세 시에 시작해",
+            userStated = false,
+            reason = OfferReason.IDLE_CHARGING,
+            reference = "",
+        )
+        val r = b.drain()
+        assertEquals(1, r.quarantined)
+        assertEquals(0, r.applied)
+        val note = lines.single { it.contains("case=") }
+        assertTrue(note, note.contains("offer=IDLE_CHARGING"))
+        assertTrue(note, note.contains("verdict=UNCERTAIN"))
+        assertTrue(note, note.contains("outcome=quarantined"))
+        assertTrue(note, note.contains("reason=uncertain"))
+        assertTrue(note, note.contains("ref=0"))
+        assertTrue(note, note.contains("claim=0.48"))
+        assertTrue(note, note.contains("calibrated=0.48"))
+    }
+
+    @Test
+    fun appliedPassAndGateQuarantineEachLogTheirTransition() {
+        // ① an applied CORRECT: `outcome=applied reason=gate-passed`.
+        run {
+            val lines = mutableListOf<String>()
+            val core = FakeCore().apply {
+                prediction = "오늘 회의는 세 시에 시작해"
+                serial = 1
+                scorePpm = 820_000
+                novel = false
+            }
+            val b = bridge(core, RuleBasedTeacher(), logLine = { lines += it })
+            TeacherTurnFlow.chatTurn(b, "오늘 회의는 네 시에 시작해") {
+                core.applyCorrection("오늘 회의는 네 시에 시작해")
+            }
+            assertEquals(1, b.drain().applied)
+            val note = lines.single { it.contains("case=") }
+            assertTrue(note, note.contains("verdict=CORRECT"))
+            assertTrue(note, note.contains("outcome=applied"))
+            assertTrue(note, note.contains("reason=gate-passed"))
+            assertTrue(note, note.contains("offer=POST_TURN"))
+            assertTrue(note, note.contains("ref=1"))
+        }
+
+        // ② a PASS below the 0.65 gate: quarantined, with the gate named.
+        run {
+            val lines = mutableListOf<String>()
+            val core = FakeCore()
+            val b = bridge(core, ScriptedTeacher(verdict(TeacherVerdictKind.PASS, confidencePpm = 500_000)), logLine = { lines += it })
+            b.observe("강아지 이름", userStated = false, reason = OfferReason.POST_TURN, reference = "콩이")
+            assertEquals(1, b.drain().quarantined)
+            val note = lines.single { it.contains("case=") }
+            assertTrue(note, note.contains("verdict=PASS"))
+            assertTrue(note, note.contains("outcome=quarantined"))
+            assertTrue(note, note.contains("reason=confidence-below-gate"))
+        }
+
+        // ③ a PASS with an earlier taught fact behind it: reinforced.
+        run {
+            val lines = mutableListOf<String>()
+            val core = FakeCore()
+            val engine = ScriptedTeacher(verdict(TeacherVerdictKind.CORRECT, "콩이"))
+            val b = bridge(core, engine, logLine = { lines += it })
+            b.observe("강아지 이름", userStated = false, reason = OfferReason.POST_TURN, reference = "콩이")
+            assertEquals(1, b.drain().applied)
+            lines.clear()
+            engine.answer(verdict(TeacherVerdictKind.PASS, confidencePpm = 900_000))
+            core.prediction = "콩이"
+            b.observe("강아지 이름", userStated = false, reason = OfferReason.POST_TURN, reference = "콩이")
+            assertEquals(1, b.drain().reinforced)
+            val note = lines.single { it.contains("case=") }
+            assertTrue(note, note.contains("verdict=PASS"))
+            assertTrue(note, note.contains("outcome=reinforced"))
+            assertTrue(note, note.contains("reason=pass-reinforced"))
+        }
     }
 
     // ---------------------------- ④ every engine move that is not a chat turn

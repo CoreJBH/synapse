@@ -169,6 +169,13 @@ class BgLearningService : Service() {
     private var cycleIndex = 0
     private var lastCycle: BgCycle? = null
 
+    /**
+     * v0.6.6 — the thermal hold last published for the teacher drain (`"THROTTLE"`
+     * / `"PAUSE"` / `""`). Loop thread only; kept so one transition writes one
+     * `teacher-drain-paused` line instead of one per cycle.
+     */
+    private var lastDrainHold: String = ""
+
     /** OFF -> ON race guard: only the newest start session may stop the service. */
     private val gate = BgSessionGate()
 
@@ -369,6 +376,8 @@ class BgLearningService : Service() {
     // ------------------------------------------------------------- the loop
     private fun startLoop() {
         if (job?.isActive == true) return
+        // A fresh loop starts with no drain hold; `onStart` clears the board's copy.
+        lastDrainHold = ""
         // The progress record says "a loop is up" before the first cycle, so a card
         // that has not counted a cycle yet reads `#0` instead of nothing.
         BgProgressBoard.onStart()
@@ -413,6 +422,24 @@ class BgLearningService : Service() {
             releaseWakeLock()
             return
         }
+        // v0.6.6: the progress board reflects the guard's decision *now*, before
+        // the cycle's work (which may wait on a teacher drain) — so the card and
+        // the Lab row never sit on `run 0 ms · rest 0 ms` while the guard has
+        // already chosen 20/800 at 39.3 °C. The cycle count still moves only on a
+        // finished cycle ([BgProgressBoard.onCycle]).
+        BgProgressBoard.onDecision(decision.mode, decision.runMs, decision.restMs)
+        // v0.6.6 — a hot phone holds the teacher queue (Wake-Sleep skips the drain
+        // on THROTTLE/PAUSE). The learning cycle keeps going; the hold is said out
+        // loud on the Lab row, the teacher block and `bg_learn.log`.
+        val teacher = app.teacher
+        val hold = if (step.card == BgCard.NONE) {
+            // The user turned learning off underneath the loop: nothing is held,
+            // the NONE branch below is about to stop the service.
+            ""
+        } else {
+            WakeSleep.thermalHold(decision.mode, teacher.pendingCount(), teacher.teacherEnabled)
+        }
+        noteDrainHold(app, sample, decision, hold)
         // v0.6.3: hold PARTIAL_WAKE_LOCK only while learning (NORMAL/BURST/THROTTLE).
         // LEARNING acquires (first cycle) or re-arms the 10-min timeout (each cycle);
         // COOLDOWN (thermal / battery guard pause) and NONE release it right here,
@@ -468,6 +495,39 @@ class BgLearningService : Service() {
                 runCycle(app.worker, decision)
                 delay(decision.restMs)
             }
+        }
+    }
+
+    /**
+     * Publishes the thermal hold on the teacher drain (v0.6.6).
+     *
+     * `[device-20261219-0220]` had `39.3 °C` with the queue held: the loop kept
+     * learning at THROTTLE, the teacher never drained, and nothing said the skip
+     * was deliberate. On the transition this writes one
+     * `event=teacher-drain-paused reason=THROTTLE` line to `bg_learn.log`, puts
+     * the same word on the Lab row ([BgProgressBoard.onDrainPaused]) and in the
+     * teacher block ([com.corejbh.synapse.core.TeacherBridge.noteDrainPaused]).
+     * When the phone cools, one `teacher-drain-resumed` line closes the episode.
+     */
+    private fun noteDrainHold(
+        app: SynapseApplication,
+        sample: ThermalSample,
+        decision: GuardDecision,
+        hold: String,
+    ) {
+        if (hold == lastDrainHold) return
+        val wasHeld = lastDrainHold.isNotEmpty()
+        lastDrainHold = hold
+        BgProgressBoard.onDrainPaused(hold)
+        runCatching { app.teacher.noteDrainPaused(hold) }
+        if (hold.isNotEmpty()) {
+            appendLog(app.worker, sample, decision, "teacher-drain-paused", hold)
+            runCatching {
+                Log.i(WakeLockPolicy.TAG, "teacher-drain-paused reason=$hold (learning continues)")
+            }
+        } else if (wasHeld) {
+            appendLog(app.worker, sample, decision, "teacher-drain-resumed", "")
+            runCatching { Log.i(WakeLockPolicy.TAG, "teacher-drain-resumed") }
         }
     }
 
@@ -532,6 +592,12 @@ class BgLearningService : Service() {
         // (stopForUser), onTimeout (handleTimeout), onDestroy, and the Auto Run host
         // taking the service. Idempotent with the loop's own `finally`.
         releaseWakeLock()
+        // v0.6.6: a stopped loop is not holding anything; clear the drain-hold word
+        // from the teacher block as well (the board clears it in `onStop`).
+        if (lastDrainHold.isNotEmpty()) {
+            lastDrainHold = ""
+            runCatching { SynapseApplication.of(this).teacher.noteDrainPaused("") }
+        }
         // The loop is gone; the counts stay, so "it ran 42 cycles" survives the
         // stop and a card that reappears starts from a visible number.
         BgProgressBoard.onStop()

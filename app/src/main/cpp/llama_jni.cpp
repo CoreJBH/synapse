@@ -545,29 +545,39 @@ Java_com_corejbh_synapse_teacher_NativeLlama_nativeJudge(JNIEnv * env, jobject, 
         llama_sampler_chain_params sparams = llama_sampler_chain_default_params();
         sparams.no_perf = true;
         llama_sampler * chain = llama_sampler_chain_init(sparams);
+        llama_sampler * grammar = nullptr;
         struct SamplerGuard {
             llama_sampler * chain;
+            llama_sampler * grammar;
             ~SamplerGuard() {
                 if (chain != nullptr) llama_sampler_free(chain);
+                if (grammar != nullptr) llama_sampler_free(grammar);
             }
-        } sampler_guard{chain};
+        } sampler_guard{chain, nullptr};
         if (chain == nullptr) {
             note_problem("SAMPLER_INIT_FAILED");
             return to_jstring(env, "");
         }
 
-        // Grammar first: every other sampler sees only the tokens the schema
-        // still allows, so penalties and top-k cannot steer the answer out of
-        // shape. A grammar that fails to parse is reported rather than ignored —
-        // an unconstrained teacher would silently produce malformed answers.
+        // v0.6.6 — the grammar sampler is applied on its own, before the rest of
+        // the chain, and the tokens it masks (-infinity) are compacted out before
+        // penalties / top_k / top_p see the array. The allowed set and the
+        // post-mask distribution `masked_logprob` measures are the same ones
+        // v0.6.4 defined; the difference is that the chain no longer walks
+        // ~151k forbidden entries on every token (Qwen 0.5B's vocabulary is
+        // 151,936 tokens) while the grammar is in one of its structured states
+        // (keys, literals, punctuation), where only a handful of tokens are
+        // actually allowed. A grammar that fails to parse is reported rather than
+        // ignored — an unconstrained teacher would silently produce malformed
+        // answers.
         if (!grammar_text.empty()) {
-            llama_sampler * grammar = llama_sampler_init_grammar(session->vocab,
-                                                                 grammar_text.c_str(), "root");
+            grammar = llama_sampler_init_grammar(session->vocab,
+                                                 grammar_text.c_str(), "root");
             if (grammar == nullptr) {
                 note_problem("GRAMMAR_INVALID");
                 return to_jstring(env, "");
             }
-            llama_sampler_chain_add(chain, grammar);
+            sampler_guard.grammar = grammar;
         }
         llama_sampler_chain_add(chain, llama_sampler_init_penalties(
             llama_vocab_n_tokens(session->vocab), 64, 1.05f, 0.0f, 0.0f));
@@ -591,9 +601,17 @@ Java_com_corejbh_synapse_teacher_NativeLlama_nativeJudge(JNIEnv * env, jobject, 
         // *given what the model was allowed to say* — the old code took it over
         // the raw vocabulary, where ~151k forbidden tokens held almost all of the
         // mass.
+        //
+        // v0.6.6: both vectors live outside the loop and are reused on every
+        // token — `candidates` is allocated once at `n_vocab` (the sampler chain
+        // reorders it in place through `cur_p`, so the loop refills the id and
+        // logit for each entry) and `kept_logits` is reserved before the first
+        // token, so a token costs one fill + one copy of the kept (≤ top-k)
+        // candidates and zero heap allocation.
         const int32_t n_vocab = vocab_size_of(session->vocab);
         std::vector<llama_token_data> candidates(static_cast<size_t>(n_vocab));
         std::vector<float> kept_logits;
+        kept_logits.reserve(64);
         synapse::teacher::VerdictStreamClassifier classifier;
         synapse::teacher::LogprobTally tally;
 
@@ -612,6 +630,23 @@ Java_com_corejbh_synapse_teacher_NativeLlama_nativeJudge(JNIEnv * env, jobject, 
                 /* .selected = */ -1,
                 /* .sorted   = */ false,
             };
+            if (grammar != nullptr) {
+                llama_sampler_apply(grammar, &cur_p);
+                // Drop the -infinity entries the grammar just masked, in place.
+                size_t allowed = 0;
+                for (size_t i = 0; i < cur_p.size; ++i) {
+                    if (std::isfinite(cur_p.data[i].logit)) {
+                        cur_p.data[allowed++] = cur_p.data[i];
+                    }
+                }
+                cur_p.size = allowed;
+                cur_p.selected = -1;
+                cur_p.sorted = false;
+            }
+            if (cur_p.size == 0) {
+                note_problem("GRAMMAR_ALLOWED_NOTHING");
+                break;
+            }
             llama_sampler_apply(chain, &cur_p);
             if (cur_p.selected < 0 || static_cast<size_t>(cur_p.selected) >= cur_p.size) {
                 note_problem("SAMPLER_SELECTED_NOTHING");
@@ -624,6 +659,7 @@ Java_com_corejbh_synapse_teacher_NativeLlama_nativeJudge(JNIEnv * env, jobject, 
                 kept_logits.data(), kept_logits.size(), static_cast<size_t>(cur_p.selected));
 
             llama_sampler_accept(chain, id);
+            if (grammar != nullptr) llama_sampler_accept(grammar, id);
             if (llama_vocab_is_eog(session->vocab, id)) break;
             ++generated_count;
 
@@ -641,6 +677,14 @@ Java_com_corejbh_synapse_teacher_NativeLlama_nativeJudge(JNIEnv * env, jobject, 
             output.append(pending, 0, usable);
             pending.erase(0, usable);
             if (output.size() > kAnswerMaxChars) break;
+            // v0.6.6 — stop the moment the first complete JSON object closes.
+            // The five-field verdict is one flat object: once its closing `}`
+            // has been emitted the answer is whole, and every further token is
+            // wasted decode time (the 96,138 ms judge in
+            // `[device-20261219-0220]`). `extract_verdict` is the same predicate
+            // the return below uses, so "stopped here" and "returned this"
+            // cannot disagree; a `}` inside the correction string does not count.
+            if (!extract_verdict(output).empty()) break;
 
             llama_batch batch = llama_batch_get_one(&id, 1);
             if (llama_decode(session->ctx, batch) != 0) {

@@ -252,7 +252,14 @@ fun formatBgLearnLine(
     sb.append(" rest=").append(decision.restMs)
     sb.append(" cycle=").append(cycleIndex)
     if (event.isNotEmpty()) sb.append(" event=").append(event)
-    if (decision.mode == GuardMode.PAUSE) sb.append(" reason=").append(decision.reason)
+    // v0.6.6: a THROTTLE line carries no pause reason of its own, so the thermal
+    // drain hold (`event=teacher-drain-paused reason=THROTTLE`) prints its reason
+    // here as well — the word in the log is the word on the Lab row.
+    if (decision.mode == GuardMode.PAUSE ||
+        (event == "teacher-drain-paused" && decision.reason.isNotEmpty())
+    ) {
+        sb.append(" reason=").append(decision.reason)
+    }
     if (resumedAtMs > 0) sb.append(" resumedAt=").append(isoUtc(resumedAtMs))
     if (cycle != null) {
         sb.append(" teach=").append(cycle.teachText)

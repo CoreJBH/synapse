@@ -34,7 +34,7 @@ class LlamaTeacher(
     private val runtime: LlamaRuntime = JniLlamaRuntime,
     private val modelFile: () -> File?,
     private val health: TeacherHealth = TeacherHealth(),
-    private val contextSize: Int = 2048,
+    private val contextSize: Int = DEFAULT_CONTEXT_SIZE,
     private val threads: Int = DEFAULT_THREADS,
     private val maxTokens: Int = DEFAULT_MAX_TOKENS,
     private val temperature: Float = 0.3f,
@@ -190,11 +190,35 @@ class LlamaTeacher(
     }
 
     companion object {
-        /** A phone core count minus one, bounded: the UI thread still has to run. */
-        val DEFAULT_THREADS: Int = (Runtime.getRuntime().availableProcessors() - 1).coerceIn(2, 6)
+        /**
+         * v0.6.6 — four threads, not `cores - 1`.
+         *
+         * `[device-20261219-0220]` measured a 96,138 ms judge on a phone where
+         * `cores - 1` put 6–7 threads across every big and little core: a big
+         * core waits on the slowest little core for every matrix multiply, so
+         * adding threads made each token slower. Coradian (the app this engine
+         * comes from) runs its local model on 4 threads; the same cap is used
+         * here.
+         */
+        const val DEFAULT_THREADS = 4
 
-        /** 128 tokens is enough for a five-field object and bounds a runaway model. */
-        const val DEFAULT_MAX_TOKENS = 128
+        /**
+         * v0.6.6 — 512 tokens of context, was 2048.
+         *
+         * The teacher prompt is a short instruction plus three lines clipped to
+         * 300 bytes (`teacher_prompt.h`) and a five-field verdict of under 96
+         * tokens; 2048 only bought a larger KV cache and more attention work per
+         * token on the phone. A prompt that does not fit is refused as
+         * `PROMPT_TOO_LONG` (blank → rule-based fallback), never truncated.
+         */
+        const val DEFAULT_CONTEXT_SIZE = 512
+
+        /**
+         * v0.6.6 — 96 tokens (was 128). The grammar closes the object before
+         * that, and `llama_jni.cpp` now stops the moment it does; this is only
+         * the runaway bound.
+         */
+        const val DEFAULT_MAX_TOKENS = 96
 
         const val DEFAULT_BATCH = 256
 

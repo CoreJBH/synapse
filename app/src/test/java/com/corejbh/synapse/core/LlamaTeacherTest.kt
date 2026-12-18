@@ -99,6 +99,9 @@ class LlamaTeacherTest {
         var loads = 0
         var frees = 0
         var inspects = 0
+        var lastContextSize = -1
+        var lastThreads = -1
+        var lastMaxTokens = -1
         val prompts = mutableListOf<Triple<String, String, String>>()
         val grammars = mutableListOf<String>()
 
@@ -106,6 +109,8 @@ class LlamaTeacherTest {
 
         override fun load(path: String, contextSize: Int, threads: Int, batch: Int): Long {
             loads++
+            lastContextSize = contextSize
+            lastThreads = threads
             return loadResult
         }
 
@@ -126,6 +131,7 @@ class LlamaTeacherTest {
         ): String {
             prompts += Triple(prompt, prediction, reference)
             grammars += grammar
+            lastMaxTokens = maxTokens
             onJudge?.invoke(prompt)
             for (i in stats.indices) stats[i] = this.stats.getOrElse(i) { Float.NaN }
             return answer
@@ -234,6 +240,29 @@ class LlamaTeacherTest {
      * discover that there is nothing to judge with is a cost the common case
      * should not pay.
      */
+    @Test
+    fun theTeacherAsksForFourThreadsASmallContextAndNinetySixTokens() {
+        // v0.6.6 — [device-20261219-0220] measured a 96,138 ms judge on a phone
+        // where cores-1 put 6–7 threads across big and little cores with a 2048
+        // context and 128 tokens. The teacher now loads like Coradian: 4 threads,
+        // 512 context, 96 tokens max (the grammar closes the object before that and
+        // the JNI loop stops there).
+        assertEquals(4, LlamaTeacher.DEFAULT_THREADS)
+        assertEquals(512, LlamaTeacher.DEFAULT_CONTEXT_SIZE)
+        assertEquals(96, LlamaTeacher.DEFAULT_MAX_TOKENS)
+
+        val runtime = FakeLlama(answer = json(confidence = "0.9"))
+        val r = rig(runtime, model = modelFile())
+        offer(r.bridge, "강아지 이름은 콩이야")
+        val result = r.bridge.drain()
+
+        assertEquals(1, result.judged)
+        assertEquals(1, runtime.loads)
+        assertEquals("context size handed to llama_load", 512, runtime.lastContextSize)
+        assertEquals("thread count handed to llama_load", 4, runtime.lastThreads)
+        assertEquals("max tokens handed to the judge", 96, runtime.lastMaxTokens)
+    }
+
     @Test
     fun aMissingModelIsDecidedBeforeTheEngineIsAsked() {
         val runtime = FakeLlama()

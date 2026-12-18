@@ -1,4 +1,4 @@
-# HANDOFF — Synapse MVP + Stage 1 + Stage 2 + Stage A + Stage B (+ fix pass) + two-phone sync + the Qwen 0.5B teacher + the in-app model download + the v0.6.2 stop/exit pass + the v0.6.3 wake lock / teacher-ANR pass + the v0.6.4 confidence-gate / wake-lock-generation pass + the v0.6.5 NaN-signal / duplicate-return pass (C++17 SNN · LifeHD 2-tier HDC · LSM reservoir · NEON int8 dot · burst learning · fast-check · on-device teacher bridge · **llama.cpp teacher engine with GBNF and telemetry** · **one-button, checksum-verified Qwen download** · Chat + Lab (2 destinations, 4 cards) · Auto Run · Background learning · SYNSYNC1 · approved splash · **live teacher rows · background cycle counter · Stop / Exit from the running state** · **PARTIAL_WAKE_LOCK `Synapse:BgLearning` · lock-free teacher status / drain** · **content-only, post-mask teacher log-probability · PASS anchored to the fact it reinforces · wake-lock generation tokens**) 
+# HANDOFF — Synapse MVP + Stage 1 + Stage 2 + Stage A + Stage B (+ fix pass) + two-phone sync + the Qwen 0.5B teacher + the in-app model download + the v0.6.2 stop/exit pass + the v0.6.3 wake lock / teacher-ANR pass + the v0.6.4 confidence-gate / wake-lock-generation pass + the v0.6.5 NaN-signal / duplicate-return pass + the v0.6.6 progress / thermal-drain-hold / teacher-latency pass (C++17 SNN · LifeHD 2-tier HDC · LSM reservoir · NEON int8 dot · burst learning · fast-check · on-device teacher bridge · **llama.cpp teacher engine with GBNF and telemetry** · **one-button, checksum-verified Qwen download** · Chat + Lab (2 destinations, 4 cards) · Auto Run · Background learning · SYNSYNC1 · approved splash · **live teacher rows · background cycle counter · Stop / Exit from the running state** · **PARTIAL_WAKE_LOCK `Synapse:BgLearning` · lock-free teacher status / drain** · **content-only, post-mask teacher log-probability · PASS anchored to the fact it reinforces · wake-lock generation tokens** · **guard decision shown before the cycle ends · THROTTLE holds the teacher drain · 4 threads / 512 ctx / early JSON stop**) 
 
 For Kaya and Iris. Everything below is in `CoreJBH/synapse@main`.
 No release was published and `CoreJBH.github.io` was not touched.
@@ -27,6 +27,7 @@ No release was published and `CoreJBH.github.io` was not touched.
 | **v0.6.3 wake lock + teacher ANR fix** (`PARTIAL_WAKE_LOCK` `Synapse:BgLearning` held only while learning and released at once on Cooldown / pause / stop / timeout / destroy / loop `finally`; `TeacherBridge.status()` lock-free via atomic snapshot and `drain()` no longer holds the bridge monitor during `engine.judge(...)`; Lab pulse reads off the main thread) | `core/WakeLockPolicy.kt`, `bg/AndroidWakeLock.kt`, `bg/BgLearningService.kt`, `core/ThermalGuard.kt`, `core/TeacherBridge.kt`, `ui/LabScreen.kt`, `AndroidManifest.xml` | done, 17 JVM tests (§5g; the lease API changed in v0.6.4 — §5h) |
 | **v0.6.4 confidence gate + wake-lock generation** (teacher `meanLogprob` over the `correction`'s tokens only and after the grammar's mask; a `PASS` anchored to the fact it would reinforce and capped by that anchor, so a claim of 0.95 with nothing behind it cannot clear `0.65`; `BgWakeLockLease` with `synchronized` state, monotonic `generation`, `WakeToken`, `releaseAll()` and a counted `staleReleases`; a wake-lock failure is recorded in Lab (`bg_wake_error` row) / `bg_learn.log` / logcat instead of swallowed) | `core/TeacherCalibration.kt`, `core/TeacherBridge.kt`, `teacher/LlamaTeacher.kt`, `teacher/NativeLlama.kt`, `app/src/main/cpp/llama_jni.cpp`, **new** `app/src/main/cpp/teacher_logprob.{h,cpp}`, **new** `native-tests/teacher_logprob_gate_test.cpp`, `core/WakeLockPolicy.kt`, `core/BgProgress.kt`, `bg/BgLearningService.kt`, `ui/AutoRunPanel.kt`, `res/values*/strings.xml`, `tools/run_cpp_tests.sh`, `app/src/main/cpp/CMakeLists.txt` | done, 315 JVM tests + 8 C++ gates (§5h) |
 | **v0.6.5 NaN token signal + duplicate return** (`BgWakeLockLease.apply()` duplicate unreachable `return acquire()` removed; a `CORRECT` with a NaN / ±inf / missing token mean inside a reported signal calibrates to 0 and is quarantined as `invalid-token-signal` instead of passing on claim + anchor) | `core/WakeLockPolicy.kt`, `core/TeacherCalibration.kt`, `core/TeacherBridge.kt`; tests `TeacherCalibrationTest`, `TeacherBridgeTest`, `LlamaTeacherTest`; `app/build.gradle.kts` | done, 320 JVM tests + 8 C++ gates (§5i) |
+| **v0.6.6 device report `[device-20261219-0220]`** (the guard's decision is shown on `BgProgressBoard` the moment it is made — `onDecision` — and PAUSE reads `cooldown · paused` instead of `run 0/rest 0`; `WakeSleep` never drains on cycle 0 or on THROTTLE, `BATCH` 4 → 1; a thermal hold is named on the Lab rows and in `bg_learn.log` as `event=teacher-drain-paused reason=THROTTLE` / `teacher-drain-resumed`; `LlamaTeacher` 4 threads / 512 context / 96 tokens; `llama_jni.cpp` applies the grammar on its own, compacts the masked `-inf` entries before penalties/top_k/top_p, reuses its two vectors, and **breaks as soon as the first complete JSON object closes**; `teacher.log` gains one line per judged case with `outcome=` and `reason=`) | `core/BgProgress.kt`, `core/ThermalGuard.kt`, `core/TeacherWiring.kt`, `bg/BgLearningService.kt`, `core/TeacherBridge.kt`, `teacher/LlamaTeacher.kt`, `app/src/main/cpp/llama_jni.cpp`, `ui/AutoRunPanel.kt`, `ui/LabScreen.kt`, `res/values*/strings.xml`, `native-tests/teacher_prompt_test.cpp`; tests `BgProgressTest`, `TeacherWiringTest`, `LlamaTeacherTest`, `AutoRunTest`; `app/build.gradle.kts` | done, 331 JVM tests + 8 C++ gates / 74 checks (§5j) |
 | App | `app/src/main/java/com/corejbh/synapse/**` | **Chat / Lab only** (v0.4.2: Lab holds 4 cards — Auto Run · Brain state · Bench & gates · Sync) |
 | Strings | `res/values`, `res/values-ko`, `res/values-ja` | en / ko / ja, system locale (download states included) |
 | Icon | `res/drawable/ic_launcher_foreground.xml` + background, `mipmap-anydpi-v26/` | black + `#00E5FF` chip + neuron tail |
@@ -1642,6 +1643,99 @@ measured token behind it. `LlamaTeacher` maps a NaN content mean from JNI to
 
 ---
 
+## 5j. v0.6.6 — the cycle counter, the thermal drain hold and the 96 s judge (0.6.6-teacher)
+
+`[device-20261219-0220]` (JBH's screenshot at 02:20) showed three symptoms on the
+phone, battery **39.3 °C** (THROTTLE):
+
+- the card said Learning all day with **0 cycles · #0 · run 0 ms · rest 0 ms**
+  ("백그라운드 사이클 0회·#0·run/rest 0ms");
+- the teacher showed **pending 0 · quarantined 1 · applied 0 · PASS 0**, engine
+  `qwen-gguf→rule-based-device`, latency **p50/p95 96,138 ms**, confidence
+  **0.48 → 0.48**;
+- heap + native 55 → 443 MB.
+
+### ① The cycle counter and its duty never moved before a cycle finished
+
+| Piece | What it did | What changed |
+| --- | --- | --- |
+| `BgProgressBoard` | `onStart()` wrote `runMs = 0, restMs = 0`; only `onCycle()`, the very last line of `runCycle()`, ever wrote `mode / runMs / restMs` again | **new** `onDecision(mode, runMs, restMs)`, called in `cycleOnce()` right after `machine.update(sample)` — before the cycle's work (or a teacher drain) can hold it. `onCycle()` is still the only place `cycles` moves: the count stays a fact about finished work |
+| duty format | `PAUSE` printed `run 0 ms · rest 0 ms` | `BgProgress.duty(PAUSE, …)` is `cooldown · paused · #N`; NORMAL / THROTTLE / BURST are unchanged (`run 100 ms · rest 1000 ms · #7`, `burst · …`) |
+| `WakeSleep.shouldDrain` | cycle 0 drained (`0 % IDLE_EVERY == 0`, BURST unconditional), and `THROTTLE` drained on every 6th cycle — while cycle 0 was also the teach + save cycle (`BgDuty.teachesOn(0)`) | `cycleIndex > 0` required; **only NORMAL and BURST** may drain; THROTTLE (38 °C+) and PAUSE never do |
+| `WakeSleep.BATCH` | 4 cases per drain | **1** — one slow judge delays the loop by one case, not four |
+| thermal hold visibility | at THROTTLE the queue was skipped with nothing said | **new** `WakeSleep.thermalHold(mode, pending, teacherEnabled)` → `"THROTTLE"` / `"PAUSE"` / `""`, and `BgLearningService.noteDrainHold`: at the transition it writes `event=teacher-drain-paused reason=THROTTLE` to `bg_learn.log` (and `teacher-drain-resumed` when the phone cools), sets `BgProgress.drainPaused` (Lab row `bg_drain_paused`, en/ko/ja) and `TeacherBridge.noteDrainPaused` → `TeacherStatus.drainPaused` (Lab teacher row `teacher_drain_paused`). **The learning cycle itself keeps running at THROTTLE** — only the drain is held |
+| log reason | `reason=` printed only for `PAUSE` | `formatBgLearnLine` also prints `reason=` for `teacher-drain-paused`, so the line is `… event=teacher-drain-paused reason=THROTTLE` |
+
+The episode the device hit: cycle 0 taught + saved and then entered `teacher.drain()`
+**inside `worker.withCore`**, holding the heavy inference in front of the very
+first `onCycle()` — so `#0` never moved while the engine wait ran. With cycle 0
+excluded and the drain held at THROTTLE, the first cycle finishes in its 20–100 ms
+and the counter moves.
+
+### ② 96,138 ms judge and the empty-string fallback
+
+| Cause | Fix |
+| --- | --- |
+| `DEFAULT_THREADS = cores - 1` (6–7 threads) across big + little cores: every matmul waits on the slowest little core | `LlamaTeacher.DEFAULT_THREADS = 4` (the Coradian baseline) |
+| `contextSize = 2048`: KV cache + attention cost per token for a prompt + verdict that fits far inside it | `DEFAULT_CONTEXT_SIZE = 512`; a prompt that would not fit is refused as `PROMPT_TOO_LONG` (blank → rule-based fallback), never truncated |
+| `maxTokens = 128` | `DEFAULT_MAX_TOKENS = 96`, now only a runaway bound |
+| the grammar sampler masked all 151,936 vocab entries and then penalties / top_k(40) / top_p / temp walked the whole masked array on every token | `llama_jni.cpp` applies the grammar sampler **on its own** first, compacts the `-infinity` entries out in place, then runs penalties / top_k / top_p / temp / dist on what the grammar still allows. The allowed set and the post-mask distribution are the same ones v0.6.4's `masked_logprob` was defined over — the denominator is still "the candidates the sampler kept" |
+| generation continued to EOG / the 128-token cap after the object was already closed; a cut at `max_new` left `extract_verdict` returning `""` → `FallbackTeacher` → `RuleBasedTeacher` → `UNCERTAIN 0.48` for a no-reference case → quarantined `0.48→0.48` | the loop **breaks the moment `extract_verdict(output)` is non-empty** — the first complete `{…}` ends generation (the same predicate as the return, so "stopped here" and "returned this" cannot disagree; a `}` inside the correction string does not count). `candidates` and `kept_logits` are allocated once outside the token loop (reserved) and reused with zero per-token allocation |
+
+### ③ `teacher.log` now says why a case was quarantined or moved
+
+`TeacherBridge.settleCase` records one note per judged case, and `drain()` writes
+them after the batch summary line (`batch=N case=… offer=… verdict=… outcome=…
+reason=… claim=… calibrated=… tokens=… content=… ref=0|1 pred=0|1 lat=…ms topic=…`).
+The outcomes are `applied` (`reason=gate-passed`), `reinforced`
+(`pass-reinforced` / `pass-no-fact`), `blocked` (`user-explicit`), `quarantined`
+(`uncertain` / `confidence-below-gate` / `invalid-token-signal`) and `rejected`
+(`verdict-reject` / `claimed-authority` / `blank-correction` / `engine-refused`),
+plus `verdict=MALFORMED outcome=quarantined reason=<parse reason>`. The device's
+one quarantined case reads
+`verdict=UNCERTAIN outcome=quarantined reason=uncertain claim=0.48 calibrated=0.48 ref=0`
+— a no-reference case where the fallback could not know better.
+
+### Tests
+
+- **JVM (`./gradlew testDebugUnitTest`): 331 tests, 0 failures** (was 320).
+  `BgProgressTest` 13 (was 10): `aGuardDecisionIsShownBeforeTheFirstCycleFinishes`,
+  `cooldownIsSaidAsCooldownNotAsZeroMilliseconds`,
+  `aDrainHoldIsPublishedAndClearedOnCoolStopAndRestart`. `TeacherWiringTest` 22
+  (was 16): the rewritten Wake-Sleep table (cycle 0 never drains, THROTTLE never
+  drains at any cycle, BURST/NORMAL after cycle 0),
+  `wakeSleepDrainsOneCaseAtATime` (BATCH == 1, 3 → 2 pending after one drain),
+  `aThermalHoldNamesWhyTheQueueIsNotDraining`,
+  `aThrottledPhoneKeepsLearningWhileTheTeacherQueueWaits` (20 THROTTLE cycles run,
+  the teacher is never called, the queued case survives and drains once the phone
+  cools to NORMAL), `theBridgeShowsTheDrainHoldUntilTheHoldEnds`,
+  `aCaseWithNoReferenceLogsWhyItWasQuarantined`, and
+  `appliedPassAndGateQuarantineEachLogTheirTransition` (applied CORRECT,
+  PASS below the gate, supported PASS → reinforced). `AutoRunTest` 22 (was 21):
+  `aTeacherDrainPauseLineCarriesTheThermalReason` (`39.3 °C` THROTTLE line carries
+  `event=teacher-drain-paused reason=THROTTLE`; resumed line carries no reason).
+  `LlamaTeacherTest` 16 (was 15):
+  `theTeacherAsksForFourThreadsASmallContextAndNinetySixTokens` (load gets 512 /
+  4, judge gets 96, and the three constants are pinned).
+- **C++ (`./tools/run_cpp_tests.sh`): 8 gates, 74 checks (was 71)** — three new
+  `teacher_gate` checks: an object is not complete before its closing brace, is
+  complete the moment the brace arrives (the early-stop predicate), and stays
+  complete with trailing tokens still to come. `./tools/fast_check.sh`: pass.
+- `./gradlew assembleDebug --offline`: pass, native `llama_jni.cpp` rebuilt for
+  arm64-v8a; debug APK **15.1 MB** (15,138,037 B), `versionCode 19`,
+  `versionName 0.6.6-teacher`.
+
+**Owed on the phone — CI and the JVM cannot time llama.cpp:**
+
+- the real latency after 4 threads / 512 context / early stop, and that the
+  `qwen-gguf→rule-based-device` fallback stops appearing on a normal case.
+- `event=teacher-drain-paused reason=THROTTLE` on a hot phone, and the cycle count
+  moving at THROTTLE while the queue is held.
+- a prompt long enough to exceed 512 tokens is refused as `PROMPT_TOO_LONG` and
+  falls back (not yet observed on the phone).
+
+---
+
 ## 3. JNI (`core/SynapseNative.kt` ↔ `jni_bridge.cpp`)
 
 One global engine for the process; `SynapseCore` wraps it.
@@ -2121,6 +2215,16 @@ and the fixed order makes all 14 pass.
 ## 6. Verified vs still owed
 
 **Verified here**
+- **v0.6.6 device report `[device-20261219-0220]` (§5j): 331 JVM tests + 8 C++
+  gates (74 checks)** — the guard decision is on `BgProgressBoard` before a cycle
+  finishes and PAUSE reads `cooldown · paused`; Wake-Sleep never drains on cycle 0
+  or THROTTLE and hands one case at a time; a thermal hold shows on the Lab rows
+  and in `bg_learn.log` (`event=teacher-drain-paused reason=THROTTLE`);
+  `LlamaTeacher` loads 512 context / 4 threads / 96 tokens; `llama_jni.cpp`
+  compacts grammar-masked entries before the chain and stops at the first complete
+  JSON object; `teacher.log` has a per-case outcome/reason line. `./tools/run_cpp_tests.sh`,
+  `./tools/fast_check.sh`, `./gradlew testDebugUnitTest` and `./gradlew assembleDebug`
+  pass at `versionCode 19` / `0.6.6-teacher`; debug APK 15,138,037 B.
 - **v0.6.5 NaN token signal + duplicate return (§5i): 320 JVM tests + 8 C++
   gates (71 checks)** — the duplicate `return acquire()` is gone; a `CORRECT`
   whose reported token signal is NaN/±inf/missing calibrates to 0 and is

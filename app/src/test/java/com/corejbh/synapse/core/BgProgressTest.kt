@@ -151,7 +151,68 @@ class BgProgressTest {
         BgProgressBoard.onStart()
         repeat(5) { BgProgressBoard.onCycle(GuardMode.NORMAL, 100, 1000) }
         BgProgressBoard.onError("boom")
+        BgProgressBoard.onDrainPaused("THROTTLE")
         BgProgressBoard.reset()
         assertEquals(BgProgress(), BgProgressBoard.state.value)
+    }
+
+    // ------------------------------------------ v0.6.6 decision shown immediately
+
+    @Test
+    fun aGuardDecisionIsShownBeforeTheFirstCycleFinishes() {
+        // The device report showed `#0 · run 0 ms · rest 0 ms` all day because the
+        // duty cycle was only written when a cycle finished — and the first one
+        // was waiting on a 96 s teacher drain. The guard's decision is published
+        // as soon as it is made; the cycle count still moves only on a finished
+        // cycle (a fact about completed work).
+        BgProgressBoard.onStart()
+        BgProgressBoard.onDecision(GuardMode.THROTTLE, 20, 800)
+
+        val s = BgProgressBoard.state.value
+        assertEquals("no cycle has finished yet", 0, s.cycles)
+        assertEquals(GuardMode.THROTTLE, s.mode)
+        assertEquals(20L, s.runMs)
+        assertEquals(800L, s.restMs)
+        assertEquals("run 20 ms · rest 800 ms · #0", s.duty())
+        assertTrue("no zeroed duty while the cycle is running", s.duty().contains("run 20 ms"))
+
+        // The finished cycle still moves the count and keeps the duty it ran under.
+        BgProgressBoard.onCycle(GuardMode.THROTTLE, 20, 800, atMs = 5_000)
+        assertEquals(1, BgProgressBoard.state.value.cycles)
+        assertEquals("run 20 ms · rest 800 ms · #1", BgProgressBoard.state.value.duty())
+    }
+
+    @Test
+    fun cooldownIsSaidAsCooldownNotAsZeroMilliseconds() {
+        // On PAUSE the guard's decision really has run 0 / rest 0. Shown as a duty
+        // cycle it read as a stuck loop, so the one duty format names the pause.
+        BgProgressBoard.onStart()
+        repeat(2) { BgProgressBoard.onCycle(GuardMode.NORMAL, 100, 1000, atMs = 1_000) }
+        BgProgressBoard.onDecision(GuardMode.PAUSE, 0, 0)
+
+        val s = BgProgressBoard.state.value
+        assertEquals(GuardMode.PAUSE, s.mode)
+        assertEquals("cooldown · paused · #2", s.duty())
+        assertFalse("a paused loop no longer shows `0 ms`", s.duty().contains("0 ms"))
+        assertEquals("the count it had stays", 2, s.cycles)
+        assertEquals("cooldown · paused · #2", BgProgress.duty(GuardMode.PAUSE, 0, 0, 2))
+    }
+
+    @Test
+    fun aDrainHoldIsPublishedAndClearedOnCoolStopAndRestart() {
+        BgProgressBoard.onStart()
+        BgProgressBoard.onDrainPaused("THROTTLE")
+        assertEquals("THROTTLE", BgProgressBoard.state.value.drainPaused)
+
+        // The hold ends when the phone cools: the reason is cleared.
+        BgProgressBoard.onDrainPaused("")
+        assertEquals("", BgProgressBoard.state.value.drainPaused)
+
+        // A stop clears it (a stopped loop holds nothing); the next start begins clean.
+        BgProgressBoard.onDrainPaused("PAUSE")
+        BgProgressBoard.onStop()
+        assertEquals("", BgProgressBoard.state.value.drainPaused)
+        BgProgressBoard.onStart()
+        assertEquals("", BgProgressBoard.state.value.drainPaused)
     }
 }

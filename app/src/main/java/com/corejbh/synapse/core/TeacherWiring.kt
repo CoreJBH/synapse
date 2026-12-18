@@ -274,21 +274,43 @@ object TeacherTurnFlow {
  *
  * | guard mode | drain |
  * | --- | --- |
- * | `BURST` (charging or screen off, cool) | every cycle that has work — this is the calmest the phone ever is |
- * | `NORMAL` / `THROTTLE` | every [IDLE_EVERY]th cycle (≈ 6 s at NORMAL's 1.1 s cycle) |
+ * | `BURST` (charging or screen off, cool) | every cycle after the first that has work — this is the calmest the phone ever is |
+ * | `NORMAL` (cool) | every [IDLE_EVERY]th cycle (cycle 6, 12, … — never cycle 0) |
+ * | `THROTTLE` (38 °C+) | never — v0.6.6: a hot phone in the middle of a 96 s Qwen judge was the device report, so the drain waits for NORMAL/BURST; the learning cycle keeps running |
  * | `PAUSE` (hot, or battery < 20 %) | never — the phone asked for quiet |
  * | teacher OFF, or nothing queued | never |
  *
  * Draining is not free: it parses a verdict per case and may teach the engine.
  * Doing it on a cool, charging phone is the whole point of calling it sleep.
+ *
+ * v0.6.6, from `[device-20261219-0220]`:
+ *
+ *  - **cycle 0 never drains.** `BgDuty.teachesOn(0)` is true, so the first cycle
+ *    both taught + saved and — because `0 % IDLE_EVERY == 0` and BURST was
+ *    unconditional — also handed the queue to Qwen. On the phone the first
+ *    completed cycle was therefore held behind a 96 s inference and the cycle
+ *    counter stayed at `#0` all day. Every drain now needs `cycleIndex > 0`.
+ *  - **THROTTLE never drains.** At 38–41 °C (the report's 39.3 °C) the guard
+ *    asks for 20 ms of learning per 800 ms; an inference there is the hottest and
+ *    slowest thing the app can do and the phone is already struggling to shed
+ *    heat. Only NORMAL and BURST drain.
+ *  - **[BATCH] is 1.** One case per pass, so one slow judge delays the loop by
+ *    one case instead of four before the next cycle can run.
+ *
+ * When the queue has work, the teacher is on, and the guard is the reason it is
+ * not draining, [thermalHold] names that reason so the Lab row and `bg_learn.log`
+ * can say `teacher-drain-paused reason=THROTTLE` instead of looking stuck.
  */
 object WakeSleep {
 
-    /** Cycles between drains on NORMAL / THROTTLE. */
+    /** Cycles between drains on NORMAL. */
     const val IDLE_EVERY = 6
 
-    /** Cases handed to one drain. Bounded, so Wake-Sleep never stalls the loop. */
-    const val BATCH = 4
+    /**
+     * Cases handed to one drain (v0.6.6: was 4). Bounded to one, so Wake-Sleep
+     * never stalls the background loop behind more than a single inference.
+     */
+    const val BATCH = 1
 
     fun shouldDrain(
         mode: GuardMode,
@@ -298,10 +320,28 @@ object WakeSleep {
     ): Boolean {
         if (!teacherEnabled) return false
         if (pending <= 0) return false
+        // Cycle 0 is the teach + save cycle; it must finish before any judge.
+        if (cycleIndex <= 0) return false
         return when (mode) {
-            GuardMode.PAUSE -> false
+            GuardMode.PAUSE, GuardMode.THROTTLE -> false
             GuardMode.BURST -> true
-            GuardMode.NORMAL, GuardMode.THROTTLE -> cycleIndex % IDLE_EVERY == 0
+            GuardMode.NORMAL -> cycleIndex % IDLE_EVERY == 0
+        }
+    }
+
+    /**
+     * v0.6.6 — the thermal reason the queue is being held, or `""` when it is
+     * not a thermal hold: `"THROTTLE"` at 38–41 °C, `"PAUSE"` when the guard
+     * paused. Empty when the teacher is off, nothing is queued, or the phone is
+     * cool (a NORMAL cycle between periodic drains is cadence, not a hold).
+     */
+    fun thermalHold(mode: GuardMode, pending: Int, teacherEnabled: Boolean): String {
+        if (!teacherEnabled) return ""
+        if (pending <= 0) return ""
+        return when (mode) {
+            GuardMode.THROTTLE -> "THROTTLE"
+            GuardMode.PAUSE -> "PAUSE"
+            GuardMode.NORMAL, GuardMode.BURST -> ""
         }
     }
 }

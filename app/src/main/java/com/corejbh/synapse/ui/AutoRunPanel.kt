@@ -411,6 +411,19 @@ private fun BackgroundLearningRow(
                 modifier = Modifier.padding(top = 4.dp),
             )
         }
+        // v0.6.6 — a thermal hold on the teacher drain. At THROTTLE (38 °C+) the
+        // learning loop keeps running and only the Qwen drain is skipped; this
+        // row says why the queue is not moving instead of leaving it silently
+        // stuck, and `bg_learn.log` carries the same `teacher-drain-paused` line.
+        if (progress.drainPaused.isNotEmpty()) {
+            Text(
+                stringResource(R.string.bg_drain_paused, progress.drainPaused),
+                color = SynapseWarn,
+                fontSize = 9.sp,
+                fontFamily = FontFamily.Monospace,
+                modifier = Modifier.padding(top = 4.dp),
+            )
+        }
 
         // 종료 — the way out that works from the running state too (v0.6.2). The
         // sequence is `core.ExitPlanner`'s: cancel the run, checkpoint + sweep the
