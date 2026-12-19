@@ -2142,6 +2142,174 @@ until Kaya's QA passes.
 - at `temp >= 38 °C` the Reasoning row reads `측정 중` and the answer comes back
   fast without a Qwen call.
 
+## 5o. v0.7.1 — `Synapse 학습방` connection and `학습방 프로토콜 v1` (0.7.1-teacher)
+
+`[learnroom-20261219]`: JBH opened `Synapse 학습방` (`GRP·rmxtxmsjt34`) in Core
+Teams; Iris·Kaya·Gilbert approved the connection design and Kaya fixed the
+implementation gates, then Iris published the **학습방 프로토콜 v1**. This is
+`v0.7.1-teacher` (`versionCode 24`); **no GitHub release** is made until Kaya's QA.
+
+| Piece | What it does |
+| --- | --- |
+| `core/LearningRoom.kt` (**new**) | pure Kotlin: [LearningRoomSchema] (endpoint, room kind, 5-speaker whitelist, gate, backoff, markers), [LearningRoomFilter], [LearningRoomProtocol] (`[SYN-TEACH …]`), [LearningRoomResponse], [LearningRoomCursor] (`sha256(time\|who\|kind\|body)`), [LearningRoomStore]/[LearningRoomJson] (`learning_room.json`), [LearningRoomScheduler], [LearningRoomCheck], [LearningRoomSyncer], [LearningRoomBoard] |
+| `core/LearningRoomManager.kt` (**new**) | phone half: [LearningRoomManager] (config, single-flight, manual/background), [HttpLearningRoomFetcher] (`HttpURLConnection`, no logging of the URL), [SynapseLearningRoomEngine] (one `CoreWorker.withCore` section per item) |
+| `core/LearningScoreManager.kt` | **Kaya's 0.7.0 condition**: `if (!probe.restored) return null` in `runEvaluation` and `if (!record.restored) return null` in `commit` — a snapshot that could not be restored is never committed (no record, no `LearningScoreState` update, no `learning_score.json` write) |
+| `SynapseApplication.kt` | builds `learningRoom` (`learning_room.json`, `LearningRoomStore`, `LearningRoomSyncer(SynapseLearningRoomEngine(worker, teacher))`, `HttpLearningRoomFetcher`, `roomScope`) |
+| `bg/BgLearningService.kt` | at the Wake-Sleep cycle end (after the score offer): `learningRoom.maybeBackgroundSync(charging = sample.charging, idle = !sample.screenOn)` — its own IO job, never holding `CoreWorker` |
+| `ui/LabScreen.kt` + `ui/App.kt` | new **card `05` `Synapse 학습방`**: masked write-only server-key field (`PasswordVisualTransformation`), room ID field (default `rmxtxmsjt34`), `설정 저장`, `학습방 동기화`, and rows `방 ID · 키 · 마지막 동기화 · 학습 · 건너뜀 · 상태` |
+| `res/values*/strings.xml` | `learning_room_*` in en/ko/ja; `badge_no_llm` → v0.7.1 |
+| `app/build.gradle.kts` | `versionCode 24`, `versionName "0.7.1-teacher"` |
+
+### ① Kaya's 0.7.0 condition — `restored == false` commits nothing
+
+`LearningScoreEvaluator.probe()` already reports `ProbeResult.restored =
+core.restoreState(blob)`. `0.7.0` still committed a record with
+`restored = false`. Now `runEvaluation` returns null right after the probe when
+`!probe.restored`, and `commit()` refuses `!record.restored` as well, so
+`LearningScoreState`, the in-memory `state`/board and `learning_score.json` all
+stay byte-for-byte untouched. `LearningScoreTest` adds
+`aFailedRestoreIsMarkedNotRestoredAndAbortsTheCommit` and
+`restoredFalseAbortsCommitAndLeavesPreviousScoreStateAndFileUntouched` (manual
+`runEvaluation` and the `evaluateNow()` job path, then a normal commit once the
+restore works again).
+
+### ② Read scope — strict whitelist, in this order
+
+1. **Room + kind**: only `kind == "GRP·<roomId>·발언"` (default
+   `GRP·rmxtxmsjt34·발언`). Everything else is `DROP_OTHER_KIND`: the general
+   room (`발언`), DMs, `GRP·P`, `읽음`, `입력 중`, `방정보`, other room IDs.
+2. **EVAL isolation BEFORE speaker priority** (`DROP_EVAL`): a body containing
+   `[EVAL]`, `[EVAL-RESULT]` or `originTag=EVAL` (any spacing/case) is dropped —
+   **even when the speaker is 전병헌**. A dropped message never reaches
+   `teach`, `probe`/R-STDP or a memory slot (asserted: 0 teach, 0 probe, 0
+   labels, 0 USER_EXPLICIT records, 0 mutations). Keyword blocking is not used
+   (Kaya: it could hit real questions); the tags are explicit.
+3. **App echo/report** (`DROP_ECHO`): `[SYNAPSE-ECHO]`, `[SYNAPSE-REPORT]` are
+   never re-learned, whoever posted them (future app posts carry these tags; a
+   sender named anything but the five also fails the next step).
+4. **5-speaker whitelist**: `전병헌` → `OWNER` (`USER_EXPLICIT`); `Iris`,
+   `Kaya`, `Gilbert`, `Stein` → `TEAM` (`TEAM_TEACH`). Any other sender (`Dot`,
+   `Synapse`, …) → `DROP_SPEAKER`.
+
+### ③ `학습방 프로토콜 v1`
+
+- **Rule 1**: untagged text is never learned (`TeachParse.Untagged` → skipped).
+- **Rule 2**: one item per message, `id` required. Format
+  `[SYN-TEACH id=<id> by=<author>] Q: <question> A: <answer> check: exact|contains|probe`;
+  single-line (`Q: … A: … check: …`) and multi-line (`Q:`/`A:`/`check:` on their
+  own lines) both parse. A missing header/id/Q/A/check or an unknown `check`
+  value is `Malformed` (skipped, never half-learned).
+- **Dedupe by `id`**: `seenIds` / `learnedIds` (last 512) live in
+  `learning_room.json`; an id seen in the same response, in a later message or
+  in an earlier sync is skipped. `seed-001`..`seed-004` are each learned once.
+- The authority comes from the message's **`who`**, never from `by=`.
+
+### ④ `USER_EXPLICIT` vs `TEAM_TEACH` — the 0.65 gate
+
+- **`전병헌` → `USER_EXPLICIT`**: applied immediately (`teach` + checkpoint,
+  no confidence gate). The fact text is `"<question> <answer>"` and is stored
+  in the teacher store with `recordUserFact(topic = question, text = factText)`
+  → `OriginTag.USER_EXPLICIT`. `LearningScore` reads it through
+  `EvalFact.from(teacher.facts())`: contradicted topic items are invalidated
+  and the correction becomes an Adaptation probe
+  (`ownerCorrectionFromTheRoomDrivesLearningScoreAdaptationAndInvalidation`).
+  `markEngineMutation()` advances the teacher generation so an older rollback
+  checkpoint refuses to restore over it.
+- **`Iris`/`Kaya`/`Gilbert`/`Stein` → `TEAM_TEACH`**: inside **one** locked
+  engine section: `snapshot()` → trial `teach(factText)` → `probe(question)` →
+  measured confidence = `RoomRecall.confidencePpm` (the SNN recall score of the
+  match, or the LifeHD cosine when only LifeHD matched, 0 otherwise) → the item's
+  `check` must pass (`contains`: the recalled label carries the answer; `exact`:
+  the label is the answer or `"<question> <answer>"` ends with it; `probe`: any
+  confident recall). **Kept only when confidence ≥ 650,000 ppm** (the teacher's
+  own `CONFIDENCE_GATE_PPM`); then `save()` + `markEngineMutation()`. Below the
+  gate (649,000 refused, 650,000 kept) — or a failed check, missing snapshot or
+  learning OFF — `restore(blob)` puts the engine back and **no checkpoint is
+  written**, so an ungated item cannot survive a restart. TEAM_TEACH never enters
+  the teacher fact store (only the engine memory + the room ledger).
+
+### ⑤ Atomic cursor and state
+
+- `learning_room.json` (temp → fsync → rename): `lastSeenTime`, `recentHashes`
+  (bounded 128, `sha256("time|who|kind|body")` — kind included, so same-second
+  repeats still hash apart), `seenIds`, `learnedIds`, `lastAttemptAtMs`,
+  `lastSuccessAtMs`, `lastLearned`, `lastSkipped`, `lastError`,
+  `consecutiveFailures`, `totalLearned`. A corrupt file loads as a fresh state.
+- Fresh = `time > lastSeenTime`, plus `time == lastSeenTime` whose hash is not in
+  `recentHashes` (a same-second boundary message arriving after the last sync).
+  Advancing to a new second replaces the hash set; staying in the same second
+  merges it.
+- The cursor advances **only when the state write landed**. If the save fails,
+  the result is `ok = false`, the previous file stays intact and the next sync
+  receives the same messages again. A fetch/HTTP/parse failure records
+  `lastAttemptAtMs` / `lastError` / `consecutiveFailures` through
+  `recordFailure` without touching the cursor.
+
+### ⑥ Schedule and the Lab card
+
+- Manual `학습방 동기화` ignores the schedule (single-flight).
+- Background (`BgLearningService`, Wake-Sleep cycle end): needs a stored key,
+  **idle (`!screenOn`) or charging**, at least **15 minutes** since the last
+  attempt, and after failures an exponential backoff of 15 m → 30 m → 1 h →
+  2 h → 4 h (cap). Success resets `consecutiveFailures` to 0.
+- Lab card `05` shows the masked key field (write-only — never prefilled, cleared
+  after Save; only `hasKey` is shown as `저장됨 · ••••••••`), room ID, and the
+  last sync time / learned / skipped / status (`ok` or the sanitized error).
+
+### ⑦ The server key
+
+- **Never hardcoded** — the endpoint constant is the plain web app URL; the key
+  is appended as `?key=` only at call time. A test walks `src/main/java`,
+  `src/main/res`, `src/test/java` for any `ct-…` literal and asserts the endpoint
+  has no key.
+- **Stored only** in the app-private prefs (`PrefsKV`, MODE_PRIVATE: keys
+  `learning_room_server_key` / `learning_room_id`), entered through the Lab
+  field. Never in `learning_room.json`, never in the board/UI state, never in
+  `lastError` (fetch exceptions are reduced to `io: <SimpleName>` / `http <code>`)
+  and never logged (no `Log.`/`println` in the room sources).
+
+### Tests
+
+- **JVM (`./gradlew testDebugUnitTest`): 427 tests, 0 failures** (was 405; +22)
+  **new** `LearningRoomTest` (20): `onlyTheStudyRoomSpeechKindIsRead`,
+  `nonWhitelistedSpeakerAndAppEchoAreDropped`,
+  `evalIsolationRunsBeforeSpeakerPriorityAndBeforeTeach`,
+  `untaggedMessagesAreNeverLearned`,
+  `protocolV1ParsesSingleLineAndMultilineItems`,
+  `sameIdIsLearnedOnlyOnceAcrossMessagesAndSyncs`,
+  `ownerItemAppliesImmediatelyAsUserExplicit`,
+  `ownerCorrectionFromTheRoomDrivesLearningScoreAdaptationAndInvalidation`,
+  `teamItemNeedsThe065ConfidenceGate`, `checkSemanticsVerifyTheRecalledAnswer`,
+  `cursorKeepsSameSecondBoundaryHashesAndAdvancesInOrder`,
+  `failedSaveLeavesCursorInPlaceSoTheNextSyncRetries`,
+  `failedFetchOrBadResponseRecordsTheFailureWithoutMovingTheCursor`,
+  `backgroundScheduleNeedsIdleOrChargingFifteenMinutesAndBacksOff`,
+  `responseJsonParsesOkAndMessagesAndRejectsBadSchemas`,
+  `stateRoundTripsThroughTheAtomicJsonFile`,
+  `managerSyncsWithStoredConfigAndNeverExposesTheKey`,
+  `managerBackgroundSyncObeysTheSchedule`,
+  `noHardcodedServerKeyAnywhereInSource`, `labAndBackgroundServiceWiring`;
+  `LearningScoreTest` (28, +2): the two `restored == false` tests above;
+  `versionIsBumpedTo071Teacher` now asserts versionCode 24 / `0.7.1-teacher`.
+- **C++ (`./tools/run_cpp_tests.sh`)**: unchanged (no C++ touched); CI runs the 8 gates.
+- `./gradlew assembleDebug --offline`: pass, `versionCode 24`,
+  `versionName 0.7.1-teacher`, local debug APK **15,550,077 B**
+  (SHA-256 `05935d13287f7a19b3ae9f714e93538abe45bb560411b0e20404bd4d6366ea4b`).
+- Implementation commit: `cdc1afa4e7c3efee3dc786f48ea6779a73704e18`.
+
+**Owed on the phone — CI and the JVM cannot drive Compose, the real engine or the network:**
+
+- entering the server key in Lab `05` (masked) and pressing `학습방 동기화`: the
+  Apps Script GET (~2,400 messages) parses, `seed-001`..`seed-004` are learned
+  once each, and a second tap learns 0 (id dedupe + cursor).
+- the real engine's recall score clears (or does not clear) 650,000 ppm for a
+  TEAM_TEACH trial — the JVM proves the gate arithmetic with a scripted recall;
+  the phone proves what a freshly taught fact actually scores.
+- a `전병헌` `[SYN-TEACH …]` correction in the room → the next Learning Score
+  evaluation shows Adaptation graded and the contradicted items invalidated.
+- background sync inside a real Wake-Sleep cycle (idle/charging, 15-minute gap,
+  backoff visible in `learning_room.json` / the Lab `상태` row).
+
 ---
 
 ## 3. JNI (`core/SynapseNative.kt` ↔ `jni_bridge.cpp`)
@@ -2623,6 +2791,24 @@ and the fixed order makes all 14 pass.
 ## 6. Verified vs still owed
 
 **Verified here**
+- **v0.7.1 `Synapse 학습방` + `학습방 프로토콜 v1` + `restored=false` guard (§5o):
+  427 JVM tests + 8 C++ gates (C++ untouched)** — kind whitelist
+  `GRP·rmxtxmsjt34·발언` only; `[EVAL]`/`originTag=EVAL`/`[EVAL-RESULT]`
+  dropped before speaker priority and before teach/probe/memory-slot entry;
+  app echo/report markers dropped; strict 5-speaker whitelist (전병헌
+  USER_EXPLICIT, Iris/Kaya/Gilbert/Stein TEAM_TEACH, everyone else dropped);
+  untagged text never learned; `[SYN-TEACH id=… by=…] Q:/A:/check:` parsed
+  single- and multi-line; id dedupe persisted atomically; TEAM_TEACH trial-taught
+  and kept only at/above the 0.65 gate (649,000 refused, 650,000 kept),
+  USER_EXPLICIT applied immediately and fed to Learning Score as Adaptation +
+  conflict invalidation; atomic `learning_room.json` cursor
+  (`lastSeenTime` + `sha256(time|who|kind|body)` recent hashes, no advance on a
+  failed save); 15-minute minimum + idle/charging + exponential backoff
+  15 m/30 m/1 h/2 h/4 h; server key only in app-private prefs from the masked
+  Lab field (never in source/state/errors/logs); Learning Score commit refused
+  when `restored == false`. `./gradlew testDebugUnitTest` and `./gradlew
+  assembleDebug --offline` pass at `versionCode 24` / `0.7.1-teacher`; local
+  debug APK 15,550,077 B. No release yet (Kaya QA first).
 - **v0.7.0 uncapped Learning Score (`[iq6-20261219]`, §5n): 405 JVM tests + 8
   C++ gates (C++ untouched)** — composite = snapshot-recomputed tier-weighted
   sum of passed items (uncapped; full baseline 165); 12 fixed anchor items
@@ -2796,6 +2982,11 @@ and the fixed order makes all 14 pass.
   (artifact `synapse-debug-apk`).
 
 **Not yet measured — nobody should claim these**
+- A real phone sync of `Synapse 학습방` (`0.7.1-teacher`): the Apps Script GET
+  (~2,400 messages) against the stored key, `seed-001`..`seed-004` learned once
+  each, a second sync learning 0, and the TEAM_TEACH recall score ppm the real
+  engine gives a freshly taught fact against the 0.65 gate (the JVM scripts the
+  recall).
 - v0.6.8 on the phone's own saved blob: installing `0.6.8-teacher` over the existing
   v3 `snn_state.bin` and reading positive `LTP`/`LTD`/`t` in the footer (the C++
   gate emulates the report's numbers; the file is only on the phone).
