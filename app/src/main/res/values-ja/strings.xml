@@ -316,6 +316,7 @@
     <string name="learning_room_key">サーバーキー</string>
     <string name="learning_room_key_hint">サーバーキーを貼り付け (マスク)</string>
     <string name="learning_room_key_saved">保存済み · ••••••••</string>
+    <string name="learning_room_key_saved_len">保存済み (%1$d) · ••••••••</string>
     <string name="learning_room_key_missing">未設定</string>
     <string name="learning_room_key_state">キー</string>
     <string name="learning_room_room_id">部屋 ID</string>

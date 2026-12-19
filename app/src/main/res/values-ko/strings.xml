@@ -316,6 +316,7 @@
     <string name="learning_room_key">서버 키</string>
     <string name="learning_room_key_hint">서버 키 붙여넣기 (가림)</string>
     <string name="learning_room_key_saved">저장됨 · ••••••••</string>
+    <string name="learning_room_key_saved_len">저장됨 (%1$d자) · ••••••••</string>
     <string name="learning_room_key_missing">없음</string>
     <string name="learning_room_key_state">키</string>
     <string name="learning_room_room_id">방 ID</string>

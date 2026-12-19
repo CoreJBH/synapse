@@ -316,6 +316,7 @@
     <string name="learning_room_key">server key</string>
     <string name="learning_room_key_hint">paste the server key (masked)</string>
     <string name="learning_room_key_saved">saved · ••••••••</string>
+    <string name="learning_room_key_saved_len">saved (%1$d) · ••••••••</string>
     <string name="learning_room_key_missing">not set</string>
     <string name="learning_room_key_state">key</string>
     <string name="learning_room_room_id">room ID</string>

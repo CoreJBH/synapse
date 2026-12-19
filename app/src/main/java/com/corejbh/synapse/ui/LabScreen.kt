@@ -789,7 +789,7 @@ private fun LearningRoomCard(manager: LearningRoomManager) {
     }
     KeyValueRow(
         stringResource(R.string.learning_room_key_state),
-        if (ui.hasKey) stringResource(R.string.learning_room_key_saved)
+        if (ui.hasKey) stringResource(R.string.learning_room_key_saved_len, ui.keyLength)
         else stringResource(R.string.learning_room_key_missing),
         !ui.hasKey,
     )

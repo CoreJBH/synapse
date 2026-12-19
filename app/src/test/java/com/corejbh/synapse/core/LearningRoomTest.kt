@@ -1104,6 +1104,85 @@ class LearningRoomTest {
     }
 
     @Test
+    fun pastedBacktickKeyPrefixAndQuotesCleanAndExposeOnlyLength() {
+        val dir = tempDir()
+        val kv = MapKV()
+        val engine = FakeEngine()
+        val st = store(dir)
+        val key = "ct-TEST-KEY-1234"
+        val fetcher = ScriptedFetcher { "{\"ok\":true,\"messages\":[]}" }
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val manager = LearningRoomManager(
+            kv = kv, store = st,
+            syncer = LearningRoomSyncer(st, engine),
+            fetcher = fetcher, scope = scope, clock = { 2_000L },
+        )
+
+        // Pure sanitizer: backticks, mixed quote nesting, a key= / ?key= / &key=
+        // prefix in any case, BOM, spaces, tabs and CRLF — all cleaned.
+        assertEquals(key, sanitizeServerKey("`$key`"))
+        assertEquals(key, sanitizeServerKey("  ``  `$key`  ``  "))
+        assertEquals(key, sanitizeServerKey("`\"'$key'\"`"))
+        assertEquals(key, sanitizeServerKey("key=$key"))
+        assertEquals(key, sanitizeServerKey("?key=$key"))
+        assertEquals(key, sanitizeServerKey("&key=$key"))
+        assertEquals(key, sanitizeServerKey("KEY=$key"))
+        assertEquals(key, sanitizeServerKey("?KeY=`$key`"))
+        assertEquals(key, sanitizeServerKey("\"key=$key\"\r\n"))
+        assertEquals(key, sanitizeServerKey("`?key=\"$key\"`\n"))
+        assertEquals(key, sanitizeServerKey("key=" + key.take(4) + " \n\t " + key.drop(4)))
+        assertEquals("", sanitizeServerKey("```   \n `?key=` ```"))
+        assertEquals(key, sanitizeServerKey(key))
+
+        // Manager save: every wrapper is gone before the prefs are written, and
+        // the board carries the cleaned length only.
+        manager.saveServerKey("  `?key=\"$key\"` \r\n")
+        assertEquals(key, kv.getString(LearningRoomConfigKeys.KEY_SERVER))
+        assertEquals(key, manager.serverKey)
+        assertTrue(manager.hasKey)
+        assertTrue(LearningRoomBoard.state.value.hasKey)
+        assertEquals(key.length, LearningRoomBoard.state.value.keyLength)
+
+        // A wrapped value already in prefs (BOM, mixed quotes, KEY=, backticks,
+        // CRLF inside) is cleaned on read and the sync succeeds with the URL.
+        kv.putString(
+            LearningRoomConfigKeys.KEY_SERVER,
+            "\uFEFF\"KEY=`" + key.take(5) + "\r\n" + key.drop(5) + "`\"",
+        )
+        assertEquals(key, manager.serverKey)
+        runBlocking { manager.syncNow()?.join() }
+        assertEquals(1, fetcher.urls.size)
+        assertEquals(
+            LearningRoomSchema.ENDPOINT + "?key=" + java.net.URLEncoder.encode(key, "UTF-8"),
+            fetcher.urls.single(),
+        )
+        assertEquals("", st.load().lastError)
+
+        // The board exposes only the cleaned key's length — never the key or any
+        // part of it (head, tail or the whole string).
+        val ui = LearningRoomBoard.state.value
+        assertTrue(ui.hasKey)
+        assertEquals(key.length, ui.keyLength)
+        assertEquals("", ui.lastError)
+        assertFalse(ui.toString().contains(key))
+        assertFalse(ui.toString().contains(key.take(6)))
+        assertFalse(ui.toString().contains(key.takeLast(4)))
+        assertFalse(ui.toString().contains("ct-TEST"))
+        assertFalse(File(dir, "learning_room.json").readText().contains(key))
+
+        // A pasted wrapper in prefs is re-counted on publish from the getter.
+        kv.putString(LearningRoomConfigKeys.KEY_SERVER, "`?key=$key`\n")
+        manager.saveRoomId("rmxtxmsjt34")
+        assertEquals(key.length, LearningRoomBoard.state.value.keyLength)
+
+        // Clearing the key zeroes the length too.
+        manager.clearServerKey()
+        assertFalse(LearningRoomBoard.state.value.hasKey)
+        assertEquals(0, LearningRoomBoard.state.value.keyLength)
+        scope.cancel()
+    }
+
+    @Test
     fun managerReportsDetailedReasonsForBadResponses() {
         val dir = tempDir()
         val kv = MapKV()
@@ -1320,6 +1399,8 @@ class LearningRoomTest {
         val lab = File("src/main/java/com/corejbh/synapse/ui/LabScreen.kt").readText()
         assertTrue(lab.contains("PasswordVisualTransformation()"))
         assertFalse(lab.contains("manager.serverKey"))
+        // v0.7.3: the key row shows only hasKey and the cleaned length.
+        assertTrue(lab.contains("R.string.learning_room_key_saved_len, ui.keyLength"))
     }
 
     @Test
@@ -1355,7 +1436,7 @@ class LearningRoomTest {
         // Strings in all three locales.
         val keys = listOf(
             "learning_room_title", "learning_room_sub", "learning_room_key", "learning_room_key_hint",
-            "learning_room_key_saved", "learning_room_key_missing", "learning_room_key_state",
+            "learning_room_key_saved", "learning_room_key_saved_len", "learning_room_key_missing", "learning_room_key_state",
             "learning_room_room_id", "learning_room_room_hint", "learning_room_save",
             "learning_room_sync", "learning_room_syncing", "learning_room_last_sync",
             "learning_room_learned", "learning_room_skipped", "learning_room_status",
@@ -1371,5 +1452,8 @@ class LearningRoomTest {
         assertTrue(ko.contains(">Synapse 학습방<"))
         assertTrue(ko.contains(">학습방 동기화<"))
         assertTrue(ko.contains(">서버 키<"))
+        assertTrue(ko.contains(">저장됨 (%1\$d자) · ••••••••<"))
+        assertTrue(File("src/main/res/values/strings.xml").readText().contains(">saved (%1\$d) · ••••••••<"))
+        assertTrue(File("src/main/res/values-ja/strings.xml").readText().contains(">保存済み (%1\$d) · ••••••••<"))
     }
 }

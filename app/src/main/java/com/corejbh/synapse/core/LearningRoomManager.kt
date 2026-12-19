@@ -12,6 +12,9 @@ import java.net.URL
  * v0.7.1 — the phone half of the **`Synapse 학습방`** connection.
  * v0.7.2 — `bad response` diagnosed: pasted-key cleanup (quotes/newlines), explicit
  * Apps Script redirect following, and detailed key-safe failure reasons.
+ * v0.7.3 — pasted-key cleanup also strips backticks, mixed quote nesting and a
+ * leading `key=` / `?key=` / `&key=`; the UI state carries the cleaned key's
+ * length only (`keyLength`), never the key or part of it.
  *
  * `LearningRoom.kt` is the pure protocol/filter/cursor/sync engine; this file
  * knows the phone: the app-private config (the server key lives ONLY in the
@@ -120,20 +123,41 @@ class HttpLearningRoomFetcher(
 /**
  * v0.7.2 — a pasted server key can arrive wrapped in quotes or with newlines,
  * spaces or a BOM (copied from a chat bubble, a JSON string, a multi-line note).
- * The Apps Script key never contains whitespace or quotes, so all whitespace
- * (including `\r` / `\n`) is removed and matching surrounding "…" / '…'
- * pairs are unwrapped. Applied both when saving and when reading, so a key
- * stored by 0.7.1 with stray quotes is fixed without re-entering it.
+ * v0.7.3 — backticks (code spans), mixed quote nesting and a leading `key=`,
+ * `?key=` or `&key=` (a pasted URL or query fragment) are cleaned too.
+ *
+ * The Apps Script key never contains whitespace, quotes or backticks, so all
+ * whitespace (including `\r` / `\n`) is removed, matching surrounding pairs of
+ * `"…"`, `'…'` or `` `…` `` are unwrapped repeatedly (mixed nesting included),
+ * a leading `key=` / `?key=` / `&key=` is stripped case-insensitively, and the
+ * quote unwrap runs again until nothing changes. Applied both when saving and
+ * when reading, so a key stored by an older version with stray wrappers is
+ * fixed without re-entering it.
  */
 internal fun sanitizeServerKey(raw: String): String {
     var s = raw.replace("\uFEFF", "").filterNot { it.isWhitespace() }
-    while (s.length >= 2 &&
-        ((s.first() == '"' && s.last() == '"') || (s.first() == '\'' && s.last() == '\''))
-    ) {
-        s = s.substring(1, s.length - 1)
+    while (true) {
+        val before = s
+        while (s.length >= 2 && s.first() == s.last() && isKeyQuote(s.first())) {
+            s = s.substring(1, s.length - 1)
+        }
+        s = stripKeyPrefix(s)
+        if (s == before) return s
+    }
+}
+
+private fun isKeyQuote(c: Char): Boolean = c == '"' || c == '\'' || c == '`'
+
+private fun stripKeyPrefix(s: String): String {
+    for (prefix in KEY_PREFIXES) {
+        if (s.regionMatches(0, prefix, 0, prefix.length, ignoreCase = true)) {
+            return s.substring(prefix.length)
+        }
     }
     return s
 }
+
+private val KEY_PREFIXES = listOf("?key=", "&key=", "key=")
 
 /**
  * `CoreWorker` adapter: one locked engine section per applied item so a
@@ -254,6 +278,7 @@ class LearningRoomManager(
 
     private fun uiOf(st: LearningRoomState, syncing: Boolean) = LearningRoomUiState(
         hasKey = hasKey,
+        keyLength = serverKey.length,
         roomId = roomId,
         syncing = syncing,
         lastAttemptAtMs = st.lastAttemptAtMs,

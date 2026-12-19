@@ -797,9 +797,13 @@ class LearningRoomSyncer(
 
 // ---------------------------------------------------------------- board
 
-/** What the Lab card shows. Never carries the server key — only whether one is stored. */
+/**
+ * What the Lab card shows. Never carries the server key or any part of it —
+ * only whether one is stored and its cleaned length (`keyLength`, v0.7.3).
+ */
 data class LearningRoomUiState(
     val hasKey: Boolean = false,
+    val keyLength: Int = 0,
     val roomId: String = LearningRoomSchema.DEFAULT_ROOM_ID,
     val syncing: Boolean = false,
     val lastAttemptAtMs: Long = 0L,
