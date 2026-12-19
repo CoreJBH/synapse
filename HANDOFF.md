@@ -1,4 +1,4 @@
-# HANDOFF — Synapse MVP + Stage 1 + Stage 2 + Stage A + Stage B (+ fix pass) + two-phone sync + the Qwen 0.5B teacher + the in-app model download + the v0.6.2 stop/exit pass + the v0.6.3 wake lock / teacher-ANR pass + the v0.6.4 confidence-gate / wake-lock-generation pass + the v0.6.5 NaN-signal / duplicate-return pass + the v0.6.6 progress / thermal-drain-hold / teacher-latency pass + the v0.6.7 async teacher-drain pass + the v0.6.8 int64-counter / v3-migration / natural-language Chat pass (C++17 SNN · LifeHD 2-tier HDC · LSM reservoir · NEON int8 dot · burst learning · fast-check · on-device teacher bridge · **llama.cpp teacher engine with GBNF and telemetry** · **one-button, checksum-verified Qwen download** · Chat + Lab (2 destinations, 4 cards) · Auto Run · Background learning · SYNSYNC1 · approved splash · **live teacher rows · background cycle counter · Stop / Exit from the running state** · **PARTIAL_WAKE_LOCK `Synapse:BgLearning` · lock-free teacher status / drain** · **content-only, post-mask teacher log-probability · PASS anchored to the fact it reinforces · wake-lock generation tokens** · **guard decision shown before the cycle ends · THROTTLE holds the teacher drain · 4 threads / 512 ctx / early JSON stop**) 
+# HANDOFF — Synapse MVP + Stage 1 + Stage 2 + Stage A + Stage B (+ fix pass) + two-phone sync + the Qwen 0.5B teacher + the in-app model download + the v0.6.2 stop/exit pass + the v0.6.3 wake lock / teacher-ANR pass + the v0.6.4 confidence-gate / wake-lock-generation pass + the v0.6.5 NaN-signal / duplicate-return pass + the v0.6.6 progress / thermal-drain-hold / teacher-latency pass + the v0.6.7 async teacher-drain pass + the v0.6.8 int64-counter / v3-migration / natural-language Chat pass + the v0.6.9 Chat-send coordinator pass (C++17 SNN · LifeHD 2-tier HDC · LSM reservoir · NEON int8 dot · burst learning · fast-check · on-device teacher bridge · **llama.cpp teacher engine with GBNF and telemetry** · **one-button, checksum-verified Qwen download** · Chat + Lab (2 destinations, 4 cards) · Auto Run · Background learning · SYNSYNC1 · approved splash · **live teacher rows · background cycle counter · Stop / Exit from the running state** · **PARTIAL_WAKE_LOCK `Synapse:BgLearning` · lock-free teacher status / drain** · **content-only, post-mask teacher log-probability · PASS anchored to the fact it reinforces · wake-lock generation tokens** · **guard decision shown before the cycle ends · THROTTLE holds the teacher drain · 4 threads / 512 ctx / early JSON stop**) 
 
 For Kaya and Iris. Everything below is in `CoreJBH/synapse@main`.
 No release was published and `CoreJBH.github.io` was not touched.
@@ -29,6 +29,7 @@ No release was published and `CoreJBH.github.io` was not touched.
 | **v0.6.5 NaN token signal + duplicate return** (`BgWakeLockLease.apply()` duplicate unreachable `return acquire()` removed; a `CORRECT` with a NaN / ±inf / missing token mean inside a reported signal calibrates to 0 and is quarantined as `invalid-token-signal` instead of passing on claim + anchor) | `core/WakeLockPolicy.kt`, `core/TeacherCalibration.kt`, `core/TeacherBridge.kt`; tests `TeacherCalibrationTest`, `TeacherBridgeTest`, `LlamaTeacherTest`; `app/build.gradle.kts` | done, 320 JVM tests + 8 C++ gates (§5i) |
 | **v0.6.7 device report `[device-20261219-0727]`** (the Wake-Sleep teacher drain is taken **off the learning cycle** and off `CoreWorker`: `BgTeacherDrain` runs one single-flight drain on `Dispatchers.IO` after `runCycle()` and `WakeSleep.shouldDrain` is true; a 52 s Qwen judge no longer freezes the counter at `#12`; `SynapseTeacherCore` serializes the short drain-time engine touches through `CoreWorker` (with an `onCoreThread` re-entrancy path for rollback), `settleCase` is split into monitor phases so the bridge monitor is never held across `CoreWorker`, and a drain of the queue is abortable/requeued on Pause/Stop/Auto Run; `draining` is shown on `BgProgressBoard` / `TeacherStatus` / Lab / Auto Run panel (en/ko/ja)) | `core/BgTeacherDrain.kt` (new), `core/AndroidTeacher.kt`, `core/AutoRun.kt` (`CoreWorker`), `core/TeacherBridge.kt`, `core/BgProgress.kt`, `bg/BgLearningService.kt`, `SynapseApplication.kt`, `ui/LabScreen.kt`, `ui/AutoRunPanel.kt`, `res/values*/strings.xml`; tests `TeacherDrainTest` (new), `BgProgressTest`; `app/build.gradle.kts` | done, 337 JVM tests + 8 C++ gates / 74 checks (§5k) |
 | **v0.6.8 device report `[chat-20261219-0934]` / `[chat2-20261219]`** (the 32-bit counter wrap fixed: `timestep`/`sequenceId`/`ltp`/`ltd` are `int64_t`/`Long`, saturating at `INT64_MAX`; `SYN1` v4 writes the four int64 counters after the int32 mirrors, and a legacy v3 blob is migrated on load with `static_cast<uint32_t>(raw_i32)` without touching memories/WM/LTM/weights; snapshot buffer 38400 → 38432 with the int64 block; `SyncEnvelope.logicalStep` Long. Chat replies are natural language: `ChatResponder` quotes a recalled memory, acknowledges a taught declaration, or says honestly that it does not know (no-match never invents); the debug ledger is message `meta` only, collapsed behind `Details`, never the bubble body. Optional Qwen auxiliary via `LlamaTeacher.tryReply` — `ReentrantLock.tryLock` + a 1.2 s native timeout + `session->busy` CAS, so a teacher drain judge means an instant recall fallback; `llama_jni.cpp nativeReply` free-form sampling. Strings en/ko/ja) | `core/ChatReply.kt` (new), `core/ChatTurnFlow.kt` (new), `core/EngineCounters.kt` (new), `core/AndroidChat.kt` (new), `core/ChatStore.kt` (`meta`), `ui/ChatScreen.kt`, `ui/Format.kt` (`groupDigits(Long)`), `core/BufferLayout.kt`, `core/SynapseCore.kt`, `core/StateSync.kt`, `core/AndroidSync.kt`, `core/TeacherBridge.kt` (`BeforeSnapshot.hdcLabel/hdcMaxPpm`), `core/TeacherWiring.kt` (`chatTurn` passes the pinned snapshot), `core/AndroidTeacher.kt`, `teacher/LlamaTeacher.kt`, `teacher/LlamaRuntime.kt`, `teacher/NativeLlama.kt`, `app/src/main/cpp/snn_core.{h,cpp}`, `app/src/main/cpp/jni_bridge.cpp`, `app/src/main/cpp/llama_jni.cpp`, `res/values*/strings.xml`, `native-tests/snn_qa_gate_test.cpp`, `native-tests/reservoir_gate_test.cpp`, `native-tests/golden_replay_test.cpp`, `native-tests/golden/replay_v046.txt`; tests `ChatReplyTest` (new), `ChatTurnFlowTest` (new), `EngineCountersTest` (new), `BufferLayoutTest`, `StateSyncTest`, `LlamaTeacherTest`; `app/build.gradle.kts` | done, 370 JVM tests + 8 C++ gates / 101 checks (§5l) |
+| **v0.6.9 Chat-send coordinator** (`0.6.8-teacher` sent `"마"` and only the user bubble showed: the send coroutine lived in `ChatScreen`'s `rememberCoroutineScope()`, which `App.kt` cancelled when `when (screen)` unmounted Chat on a `Chat → Lab → Chat` switch, and the `try … finally` had no `catch`. New `ChatSendCoordinator` lives on `SynapseApplication` with its own scope: the user bubble is appended and a `revision` `StateFlow` bumped synchronously so Chat shows it at once; `sending` is a `StateFlow<Set<String>>` per conversation; the turn is the unchanged `ChatTurnFlow.prepare` + `finish` via `chatTurnRunner`; any non-cancellation `Throwable` appends a clean fallback sentence (`chat_reply_error`, error detail in `meta` only) and always clears `sending`) | new `core/ChatSendCoordinator.kt`, `core/AndroidChat.kt` (`chatReplyStrings` / `chatSendStrings` / `chatTurnRunner`), `ui/ChatScreen.kt`, `ui/App.kt`, `SynapseApplication.kt`, `res/values*/strings.xml`, `app/build.gradle.kts`; tests `ChatSendCoordinatorTest` (new), `ChatReplyTest` | done, 379 JVM tests + 8 C++ gates (no C++ change) (§5m) |
 | **v0.6.6 device report `[device-20261219-0220]`** (the guard's decision is shown on `BgProgressBoard` the moment it is made — `onDecision` — and PAUSE reads `cooldown · paused` instead of `run 0/rest 0`; `WakeSleep` never drains on cycle 0 or on THROTTLE, `BATCH` 4 → 1; a thermal hold is named on the Lab rows and in `bg_learn.log` as `event=teacher-drain-paused reason=THROTTLE` / `teacher-drain-resumed`; `LlamaTeacher` 4 threads / 512 context / 96 tokens; `llama_jni.cpp` applies the grammar on its own, compacts the masked `-inf` entries before penalties/top_k/top_p, reuses its two vectors, and **breaks as soon as the first complete JSON object closes**; `teacher.log` gains one line per judged case with `outcome=` and `reason=`) | `core/BgProgress.kt`, `core/ThermalGuard.kt`, `core/TeacherWiring.kt`, `bg/BgLearningService.kt`, `core/TeacherBridge.kt`, `teacher/LlamaTeacher.kt`, `app/src/main/cpp/llama_jni.cpp`, `ui/AutoRunPanel.kt`, `ui/LabScreen.kt`, `res/values*/strings.xml`, `native-tests/teacher_prompt_test.cpp`; tests `BgProgressTest`, `TeacherWiringTest`, `LlamaTeacherTest`, `AutoRunTest`; `app/build.gradle.kts` | done, 331 JVM tests + 8 C++ gates / 74 checks (§5j) |
 | App | `app/src/main/java/com/corejbh/synapse/**` | **Chat / Lab only** (v0.4.2: Lab holds 4 cards — Auto Run · Brain state · Bench & gates · Sync) |
 | Strings | `res/values`, `res/values-ko`, `res/values-ja` | en / ko / ja, system locale (download states included) |
@@ -1938,6 +1939,70 @@ is `raw.toLong() and 0xFFFF_FFFFL`, `saturatingIncrement` stops at `Long.MAX_VAL
 - with Qwen loaded: a Chat turn while no drain runs (short sentence or a
   fallback at ~1.2 s) and while a drain judge runs (recall sentence appears at
   once, no wait).
+
+---
+
+## 5m. v0.6.9 — a Chat send survives a tab switch (0.6.9-teacher)
+
+Device report after `0.6.8-teacher`: sending `"마"` in Chat showed the user
+bubble and **no core reply**. Cause from the code: `ChatScreen.send()` launched
+the turn in `rememberCoroutineScope()` inside the `ChatScreen` composable, and
+`App.kt`'s `when (screen)` unmounts `ChatScreen` on `Lab` — cancelling the
+in-flight coroutine before `chat.append(core)`; the `try … finally` had no
+`catch`, so any `Throwable` vanished the same way. Iris approved `0.6.9-teacher`
+(`vc22`); Kaya's three QA criteria are the three test groups below.
+
+| Piece | What changed |
+| --- | --- |
+| **new** `core/ChatSendCoordinator.kt` | pure Kotlin, owns the send outside the composition. `send()` (guarded per conversation) appends the user message to `ChatStore` **synchronously**, sets the conversation id in `sending: StateFlow<Set<String>>`, and bumps `revision: StateFlow<Long>` before returning — the user bubble shows at once. The turn runs on the coordinator's `scope` (`ChatTurnRunner`, a suspend SAM returning `ChatTurnReply`), and the core reply is appended to `ChatStore` with `revision` bumped again. `CancellationException` is rethrown (not a turn failure); **any other `Throwable`** appends a clean fallback sentence (`ChatSendStrings.turnFailed()`) with `error=<Class>: <one clipped line>` in `meta` only; `finally` always removes the id from `sending` and bumps `revision`. Message ids are strictly increasing per conversation |
+| `core/AndroidChat.kt` | `chatReplyStrings(context)` (moved from `ChatScreen`), `chatSendStrings(context)` (`chat_echo`, `chat_reply_error`), and `chatTurnRunner(core, worker, teacher, replyModel, sentences)`: the v0.6.8 turn unchanged — `worker.withCore { TeacherTurnFlow.chatTurn(teacher, text) { before -> ChatTurnFlow.prepare(coreNow.chatProbe(), text, before, sentences) } }` then `withContext(Dispatchers.IO) { ChatTurnFlow.finish(prepared, replyModel) }`; body = `reply.text`, ledger = `prepared.detail` → `meta` |
+| `SynapseApplication.kt` | creates `chatSends: ChatSendCoordinator` with `CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)` and the production runner (built after `teacher` / `teacherEngine`). The scope outlives tab switches and activity recreation |
+| `ui/App.kt` | `val chatSends = app.chatSends`; passes `coordinator = chatSends` to `ChatScreen` (no more `worker` / `teacher` / `replyModel` there) |
+| `ui/ChatScreen.kt` | no `rememberCoroutineScope`, no `scope.launch`: `revision` and `sending` are collected (`collectAsState`), `messages = remember(conversationId, revision) { chat.conversation(conversationId)?.messages ?: emptyList() }`, `send()` calls `coordinator.send(conversationId, text, modeSnn)` and clears the input on `true`. On remount after `Lab → Chat` the current `revision` reads the store straight away; `sending` stays accurate because it is the coordinator's state |
+| `res/values*/strings.xml` | `chat_reply_error` (en: "Something went wrong on that turn. Please try again." / ko: "이번 턴을 처리하다 문제가 생겼어요. 다시 시도해 주세요." / ja: "このターンの処理中に問題が発生しました。もう一度お試しください。"); `badge_no_llm` → v0.6.9 |
+| `app/build.gradle.kts` | `versionCode 22`, `versionName "0.6.9-teacher"` |
+
+### Tests
+
+- **JVM (`./gradlew testDebugUnitTest`): 379 tests, 0 failures** (was 370; +9).
+  **new** `ChatSendCoordinatorTest` (9):
+  criterion 1 — `theUserBubbleIsShownBeforeTheTurnFinishes` (user bubble in
+  `ChatStore`, `sending` set and `revision` bumped synchronously while the runner
+  is still blocked on a `CompletableDeferred`; then the reply lands and `sending`
+  clears);
+  criterion 2 — `leavingAndReturningToChatDoesNotCancelTheTurn` (a separate UI
+  scope collecting `revision`/`sending` is cancelled mid-flight; the turn still
+  appends the reply to `ChatStore` and `sending` clears; a remount sees
+  `[user, core]`), `sendingIsPerConversationAndACancelledTurnClearsIt` (a second
+  send in the same conversation is refused in flight, another conversation can
+  send, ids and `sending` clear per conversation), `aCancelledJobAppendsNoFallbackAndStillClearsSending`;
+  criterion 3 — `anUnexpectedFailureAppendsAFriendlyFallbackAndClearsSending`
+  (`IllegalStateException` with a multi-line message → bubble is exactly
+  `turnFailed()`, no exception text/stacktrace/telemetry/newline, `meta` is one
+  clipped `error=IllegalStateException: …` line, `sending` clears, next send
+  works), `anyThrowableIsCaughtNotOnlyRuntimeException` (`AssertionError`);
+  plus `echoModeRepliesWithoutCallingTheEngine`, `blankTextAndUnknownConversationDoNothing`,
+  and `theWiringKeepsTheSendOutOfTheChatComposition` (source checks: no
+  `rememberCoroutineScope`/`scope.launch` in `ChatScreen`, `app.chatSends` in
+  `App.kt`, `ChatSendCoordinator(` + `chatTurnRunner(` in `SynapseApplication`,
+  runner uses `ChatTurnFlow.prepare`/`finish`/`text = reply.text`/`meta = prepared.detail`,
+  and `chat_reply_error` in all three string files).
+  `ChatReplyTest` source check updated to follow the turn from `ChatScreen.kt` to
+  `core/AndroidChat.kt` (runner), keeping the no-debug-keys assertion on ChatScreen.
+- **C++ (`./tools/run_cpp_tests.sh`)**: unchanged (no C++ touched); CI runs the 8 gates.
+- `./gradlew assembleDebug --offline`: pass, `versionCode 22`,
+  `versionName 0.6.9-teacher`, local debug APK **15,150,473 B**
+  (SHA-256 `e8f85be3d1da53fff31c644c533f717524a972411048c91d525a2158034c2763`).
+- Implementation commit: `6736f3a215c482d36499c4d7d7c102dfc270eb34`.
+
+**Owed on the phone — CI and the JVM cannot drive Compose or the real engine:**
+
+- sending `"마"` in Chat and immediately switching `Chat → Lab → Chat`: the
+  reply appears when Chat returns (and is in history after a restart).
+- the same switch during a slow Qwen sentence: reply still lands, `sending` does
+  not stay stuck.
+- a real engine failure (if one occurs) showing the clean fallback line with the
+  detail collapsed behind `Details`.
 
 ---
 
