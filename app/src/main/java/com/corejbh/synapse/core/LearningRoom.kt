@@ -12,12 +12,16 @@ import java.util.Locale
  * v0.7.1 — **`Synapse 학습방`** (`GRP·rmxtxmsjt34`) connection and the
  * **`학습방 프로토콜 v1`** (`[learnroom-20261219]`).
  *
- * The room is the Apps Script meeting room (`CoreJBH/ai-teams`). The app only
- * ever reads it with a GET (`{ok, messages}` where each message is
- * `{time, who, kind, body}`) — it never posts. Everything here is pure Kotlin
- * (no Android, no native call) so `LearningRoomTest` drives exactly the object
- * the phone runs; the phone adapters (HTTP GET, `CoreWorker` engine section,
- * Lab/background wiring) live in `LearningRoomManager.kt`.
+ * The room is the Apps Script meeting room (`CoreJBH/ai-teams`). The app reads
+ * it with a GET (`{ok, messages}` where each message is
+ * `{time, who, kind, body}`). Since v0.7.4 it also posts ONE kind of message —
+ * the app's own `[SYNAPSE-REPORT]` (who `Synapse`) after a sync that handled new
+ * items, so the room can refill what was skipped; the filter drops that marker
+ * before any speaker priority, so a report is never re-learned. Everything here
+ * is pure Kotlin (no Android, no native call) so `LearningRoomTest` drives
+ * exactly the object the phone runs; the phone adapters (HTTP GET/POST,
+ * `CoreWorker` engine section, Lab/background/JobService wiring) live in
+ * `LearningRoomManager.kt` and `bg/LearningRoomSyncJob.kt`.
  *
  * What is read — and what is thrown away
  * --------------------------------------
@@ -68,8 +72,11 @@ object LearningRoomSchema {
     /** The teacher's own gate — a team item below this never stays in memory. */
     const val CONFIDENCE_GATE_PPM = TeacherVerdictSchema.CONFIDENCE_GATE_PPM
 
-    /** Background sync: at most once per 15 minutes. */
-    const val MIN_SYNC_INTERVAL_MS = 15 * 60 * 1000L
+    /**
+     * Background sync (v0.7.4): at most once per 5 minutes, screen on or off,
+     * charging or not — the idle/charging gate was removed.
+     */
+    const val MIN_SYNC_INTERVAL_MS = 5 * 60 * 1000L
 
     /** Exponential backoff after a failed sync: 15 m, 30 m, 1 h, 2 h, 4 h (cap). */
     const val BACKOFF_BASE_MS = 15 * 60 * 1000L
@@ -445,7 +452,7 @@ class LearningRoomStore(private val file: File) {
     }
 
     /**
-     * A failed sync: record the attempt (for the 15-minute / backoff schedule)
+     * A failed sync: record the attempt (for the 5-minute / backoff schedule)
      * and the error, and leave the cursor exactly where it was so the next
      * sync receives the same messages again.
      */
@@ -471,7 +478,12 @@ class LearningRoomStore(private val file: File) {
 /** Hand-written JSON for `learning_room.json` (no Android `org.json` in JVM tests). */
 object LearningRoomJson {
 
-    private const val VERSION = 1
+    /**
+     * v2 (0.7.4-teacher): a v1 file is migrated once on load — `seenIds` is reset
+     * to `learnedIds` and the time cursor is rewound so rejected items are
+     * re-evaluated (see [migrateFromV1]).
+     */
+    const val VERSION = 2
 
     fun encode(state: LearningRoomState): String = buildString {
         append("{\"v\":").append(VERSION)
@@ -503,7 +515,7 @@ object LearningRoomJson {
     @Suppress("UNCHECKED_CAST")
     fun decode(text: String): LearningRoomState? {
         val root = RoomJson.parse(text) as? Map<String, Any?> ?: return null
-        return LearningRoomState(
+        val state = LearningRoomState(
             lastSeenTime = (root["lastSeenTime"] as? String) ?: "",
             recentHashes = strings(root["recentHashes"]),
             seenIds = strings(root["seenIds"]),
@@ -516,7 +528,30 @@ object LearningRoomJson {
             consecutiveFailures = intOf(root["consecutiveFailures"]),
             totalLearned = intOf(root["totalLearned"]),
         )
+        return if (intOf(root["v"]) < VERSION) migrateFromV1(state) else state
     }
+
+    /**
+     * v1 → v2 (0.7.4-teacher) — the one-time retry of items 0.7.3 rejected.
+     *
+     * 0.7.3 recorded every parsed item's id in `seenIds`, kept or not, and the
+     * time cursor moved past it. So a `check: exact` item that failed on the old
+     * comparison (`day1-001/002/004`, `gen-…`) could never be tried again. On the
+     * first load of a v1 file:
+     *  - `seenIds` is reset to `learnedIds`, so only items that were already
+     *    learned stay blocked (they are never taught or recorded twice);
+     *  - the time cursor (`lastSeenTime` / `recentHashes`) is rewound so the next
+     *    sync reads the room back once and re-evaluates the rejected items; the
+     *    ids are added to `seenIds` again as they are handled, so each item is
+     *    retried exactly once.
+     * The file is written back as v2 by the next save, so the migration runs once.
+     */
+    internal fun migrateFromV1(state: LearningRoomState): LearningRoomState =
+        state.copy(
+            seenIds = state.learnedIds.distinct(),
+            lastSeenTime = "",
+            recentHashes = emptyList(),
+        )
 
     private fun strings(v: Any?): List<String> =
         (v as? List<Any?>)?.mapNotNull { it as? String } ?: emptyList()
@@ -541,10 +576,14 @@ data class LearningRoomSyncDecision(val run: Boolean, val reason: String, val wa
 /**
  * When the background sync is allowed (pure, pinned by test):
  *  - only with a stored server key;
- *  - only while the phone is idle (`!screenOn`) or charging;
- *  - never more often than every 15 minutes;
+ *  - never more often than every [LearningRoomSchema.MIN_SYNC_INTERVAL_MS] (5 minutes);
  *  - after failures, an exponential backoff 15 m → 30 m → 1 h → 2 h → 4 h.
- * The manual Lab button ignores all of this.
+ *
+ * v0.7.4: the idle/charging gate is gone — with a key the sync runs whatever the
+ * screen or charger state is. `charging` / `idle` stay in the signature so the
+ * callers (BgLearningService, the JobService) and the schedule tests keep one
+ * entry point; the decision ignores them. The manual Lab button ignores the
+ * schedule as before.
  */
 object LearningRoomScheduler {
 
@@ -555,6 +594,7 @@ object LearningRoomScheduler {
         return maxOf(LearningRoomSchema.MIN_SYNC_INTERVAL_MS, minOf(backoff, LearningRoomSchema.BACKOFF_MAX_MS))
     }
 
+    @Suppress("UNUSED_PARAMETER")
     fun decision(
         state: LearningRoomState,
         nowMs: Long,
@@ -563,7 +603,6 @@ object LearningRoomScheduler {
         hasKey: Boolean,
     ): LearningRoomSyncDecision {
         if (!hasKey) return LearningRoomSyncDecision(false, "no-key")
-        if (!charging && !idle) return LearningRoomSyncDecision(false, "not-idle-charging")
         val gap = requiredGapMs(state.consecutiveFailures)
         val elapsed = if (state.lastAttemptAtMs <= 0L) Long.MAX_VALUE else nowMs - state.lastAttemptAtMs
         if (elapsed < gap) {
@@ -626,11 +665,24 @@ interface LearningRoomEngine {
 /** How a `check:` verifies the recalled label against the item's answer. */
 object LearningRoomCheck {
 
+    /** Matches `A:` in any case; the LAST match is the answer marker of a `"Q: … A: …"` label. */
+    private val ANSWER_MARK = Regex("(?i)A:")
+
     private fun flat(text: String): String =
         text.lowercase(Locale.ROOT)
             .replace(Regex("\\s+"), " ")
             .trim()
             .trim('!', '.', ',', '?', '~', '"', '\'')
+
+    /**
+     * v0.7.4 — the answer part of a recalled `"Q: <question> A: <answer>"` label:
+     * everything after the LAST `A:` (case-insensitive), trimmed; null when the
+     * label has no `A:` marker at all (then the pre-0.7.4 comparison applies).
+     */
+    internal fun answerAfterLastA(label: String): String? {
+        val last = ANSWER_MARK.findAll(label).lastOrNull() ?: return null
+        return label.substring(last.range.last + 1).trim()
+    }
 
     fun passed(check: TeachCheck, answer: String, recall: RoomRecall): Boolean {
         val a = flat(answer)
@@ -639,8 +691,21 @@ object LearningRoomCheck {
         return when (check) {
             // The recalled sentence contains the answer.
             TeachCheck.CONTAINS -> recall.matched && label.contains(a)
-            // The recalled label is the answer itself, or the learned "<question> <answer>" ends with it.
-            TeachCheck.EXACT -> recall.matched && (label == a || label.endsWith(" $a"))
+            // v0.7.4: `teach(factText)` stores the whole `Q: … A: …` label, so an
+            // exact check used to compare the whole recall against just the answer
+            // and fail every time. When the label is `Q: … A: <answer>`, only the
+            // text after the last `A:` is compared (trimmed, case-insensitive)
+            // with the item's answer. A label without `A:` keeps the old rule:
+            // the label is the answer itself, or `"<question> <answer>"` ends in it.
+            TeachCheck.EXACT -> {
+                if (!recall.matched) {
+                    false
+                } else {
+                    val extracted = answerAfterLastA(recall.label)
+                    if (extracted != null) extracted.equals(answer.trim(), ignoreCase = true)
+                    else label == a || label.endsWith(" $a")
+                }
+            }
             // Any confident recall of the taught item.
             TeachCheck.PROBE -> recall.matched
         }
@@ -655,7 +720,54 @@ data class LearningRoomSyncResult(
     val skipped: Int = 0,
     val error: String = "",
     val state: LearningRoomState = LearningRoomState(),
+    /** v0.7.4 — ids kept in THIS pass (for the `[SYNAPSE-REPORT]` learned=[…]). */
+    val learnedIds: List<String> = emptyList(),
+    /** v0.7.4 — ids evaluated and rejected in THIS pass (for the `[SYNAPSE-REPORT]` skipped=[…]). */
+    val skippedIds: List<String> = emptyList(),
 )
+
+/**
+ * v0.7.4 — the closed-loop report the app posts to the study room after a sync
+ * that handled new items, so Kaya can see what stuck (`learned=[…]`), what did
+ * not (`skipped=[…]`) and the cumulative `total` without asking the owner.
+ *
+ * Format (one line, the marker first):
+ * `[SYNAPSE-REPORT] device=<DeviceIds.shortId> v=<versionName> total=<total> learned=[id1,id2] skipped=[id3]`
+ *
+ * It is posted as `who="Synapse"` to `kind="GRP·<roomId>·발언"`. The room
+ * filter drops `[SYNAPSE-REPORT]` (and `who=Synapse`) before any speaker
+ * priority, so a report can never be re-learned. The payload JSON carries the
+ * server key for Apps Script — it must never be logged or copied into state.
+ */
+object LearningRoomReport {
+
+    /** The `who` of the app's own report: not in the 5-speaker whitelist on purpose. */
+    const val WHO = "Synapse"
+
+    fun body(
+        deviceShortId: String,
+        versionName: String,
+        total: Int,
+        learnedIds: List<String>,
+        skippedIds: List<String>,
+    ): String = buildString {
+        append(LearningRoomSchema.APP_REPORT_TAG)
+        append(" device=").append(deviceShortId)
+        append(" v=").append(versionName)
+        append(" total=").append(total)
+        append(" learned=[").append(learnedIds.joinToString(",")).append(']')
+        append(" skipped=[").append(skippedIds.joinToString(",")).append(']')
+    }
+
+    /** `{"key":…,"who":"Synapse","kind":"GRP·<roomId>·발언","body":"[SYNAPSE-REPORT] …"}`. */
+    fun payload(serverKey: String, roomId: String, body: String): String = buildString {
+        append("{\"key\":").append(RoomJson.quote(serverKey))
+        append(",\"who\":").append(RoomJson.quote(WHO))
+        append(",\"kind\":").append(RoomJson.quote(LearningRoomSchema.kindFor(roomId)))
+        append(",\"body\":").append(RoomJson.quote(body))
+        append('}')
+    }
+}
 
 /**
  * One sync pass over the response messages. Pure: the phone hands in the
@@ -693,6 +805,8 @@ class LearningRoomSyncer(
         var skipped = 0
         val seen = LinkedHashSet(before.seenIds)
         val learnedIds = LinkedHashSet(before.learnedIds)
+        val newlyLearned = ArrayList<String>()
+        val newlySkipped = ArrayList<String>()
 
         for (msg in fresh) {
             val disposition = LearningRoomFilter.classify(msg, roomId)
@@ -718,8 +832,13 @@ class LearningRoomSyncer(
             seen += item.id
             if (applied) {
                 learnedIds += item.id
+                newlyLearned += item.id
                 learned++
             } else {
+                // v0.7.4: an item id that was evaluated and rejected in THIS pass.
+                // Duplicates (already seen/learned) are not "skipped" ids: they
+                // were not re-evaluated, so the report does not list them.
+                newlySkipped += item.id
                 skipped++
             }
         }
@@ -743,7 +862,15 @@ class LearningRoomSyncer(
         if (!store.save(next)) {
             return LearningRoomSyncResult(false, learned, skipped, "save failed", before)
         }
-        return LearningRoomSyncResult(true, learned, skipped, "", next)
+        return LearningRoomSyncResult(
+            ok = true,
+            learned = learned,
+            skipped = skipped,
+            error = "",
+            state = next,
+            learnedIds = capList(newlyLearned),
+            skippedIds = capList(newlySkipped),
+        )
     }
 
     /** 전병헌: `USER_EXPLICIT` — apply immediately, no confidence gate. */
@@ -793,6 +920,9 @@ class LearningRoomSyncer(
     private fun capIds(ids: LinkedHashSet<String>): List<String> =
         if (ids.size <= LearningRoomSchema.ID_CAP) ids.toList()
         else ids.toList().takeLast(LearningRoomSchema.ID_CAP)
+
+    private fun capList(ids: List<String>): List<String> =
+        if (ids.size <= LearningRoomSchema.ID_CAP) ids else ids.takeLast(LearningRoomSchema.ID_CAP)
 }
 
 // ---------------------------------------------------------------- board

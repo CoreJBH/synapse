@@ -32,7 +32,7 @@ import java.nio.file.Files
  *   ⑤ atomic cursor — `lastSeenTime` + `sha256(time|who|kind|body)` recent hash
  *      set, same-second boundary, and NO cursor advance when the save fails so
  *      the next sync retries;
- *   ⑥ 15-minute minimum + idle/charging + exponential backoff;
+ *   ⑥ v0.7.4: 5-minute minimum, no idle/charging gate, exponential backoff 15 m→4 h;
  *   ⑦ no hardcoded server key anywhere in source, and the key never reaches the
  *      state file, the UI state or an error string.
  *
@@ -41,6 +41,17 @@ import java.nio.file.Files
  *   redirects are followed explicitly (301/302/303/307/308, ≤ 5 hops, https only);
  *   and every response failure is named — `server: bad key`, `unexpected html`,
  *   `invalid json`, `missing messages` — without ever carrying the key or a URL.
+ *
+ * v0.7.4 adds (group ⑨ below):
+ *   - `check: exact` extracts the answer after the LAST `A:` (case-insensitive)
+ *     of a `Q: … A: <answer>` label and compares it trimmed/case-insensitively;
+ *   - a v1 `learning_room.json` is migrated once (`v` 1 → 2): `seenIds` reset to
+ *     `learnedIds` and the cursor rewound so rejected items (`day1`/`gen` exact)
+ *     are re-evaluated once and learned ids are never taught twice;
+ *   - the `[SYNAPSE-REPORT] device=… v=0.7.4-teacher total=… learned=[…] skipped=[…]`
+ *     POST after new items, best-effort, dropped by the filter (who=Synapse too);
+ *   - the 15-minute OS JobScheduler job (`LearningRoomSyncJobService`) and the
+ *     app-start background sync.
  */
 class LearningRoomTest {
 
@@ -745,30 +756,35 @@ class LearningRoomTest {
     // ---------------------------------------------- ⑥ schedule & backoff
 
     @Test
-    fun backgroundScheduleNeedsIdleOrChargingFifteenMinutesAndBacksOff() {
+    fun backgroundScheduleIgnoresIdleChargingRunsEveryFiveMinutesAndBacksOff() {
         val now = 10_000_000L
         val base = LearningRoomState()
 
+        // v0.7.4 — 5-minute minimum, no idle/charging gate.
+        assertEquals(5 * 60_000L, LearningRoomSchema.MIN_SYNC_INTERVAL_MS)
+
         // No key → never.
         assertEquals("no-key", LearningRoomScheduler.decision(base, now, charging = true, idle = true, hasKey = false).reason)
-        // Awake and not charging → not now.
-        assertEquals("not-idle-charging", LearningRoomScheduler.decision(base, now, charging = false, idle = false, hasKey = true).reason)
-        // Either idle (!screenOn) or charging is enough.
+        assertEquals("no-key", LearningRoomScheduler.decision(base, now, charging = false, idle = false, hasKey = false).reason)
+
+        // With a key the screen/charger state does not matter: awake and not charging runs too.
+        assertTrue(LearningRoomScheduler.decision(base, now, charging = false, idle = false, hasKey = true).run)
+        assertEquals("ok", LearningRoomScheduler.decision(base, now, charging = false, idle = false, hasKey = true).reason)
         assertTrue(LearningRoomScheduler.decision(base, now, charging = false, idle = true, hasKey = true).run)
         assertTrue(LearningRoomScheduler.decision(base, now, charging = true, idle = false, hasKey = true).run)
-        // First attempt (no previous attempt) runs.
-        assertTrue(LearningRoomScheduler.decision(base, now, charging = false, idle = true, hasKey = true).run)
+        assertTrue(LearningRoomScheduler.decision(base, now, charging = true, idle = true, hasKey = true).run)
 
-        // 15-minute minimum interval.
-        val recent = base.copy(lastAttemptAtMs = now - 14 * 60_000L - 59_000L)
-        val tooSoon = LearningRoomScheduler.decision(recent, now, charging = true, idle = true, hasKey = true)
+        // 5-minute minimum interval (success path).
+        val recent = base.copy(lastAttemptAtMs = now - 4 * 60_000L - 59_000L)
+        val tooSoon = LearningRoomScheduler.decision(recent, now, charging = false, idle = false, hasKey = true)
         assertFalse(tooSoon.run)
         assertEquals("too-soon", tooSoon.reason)
         assertEquals(1_000L, tooSoon.waitMs)
-        assertTrue(LearningRoomScheduler.decision(recent.copy(lastAttemptAtMs = now - 15 * 60_000L), now, true, true, true).run)
+        assertTrue(LearningRoomScheduler.decision(recent.copy(lastAttemptAtMs = now - 5 * 60_000L), now, false, false, true).run)
+        assertTrue(LearningRoomScheduler.decision(recent.copy(lastAttemptAtMs = now - 10 * 60_000L), now, false, false, true).run)
 
-        // Exponential backoff after failures: 15 m → 30 m → 1 h → 2 h → 4 h (cap).
-        assertEquals(15 * 60_000L, LearningRoomScheduler.requiredGapMs(0))
+        // Exponential backoff after failures stays 15 m → 30 m → 1 h → 2 h → 4 h (cap).
+        assertEquals(5 * 60_000L, LearningRoomScheduler.requiredGapMs(0))
         assertEquals(15 * 60_000L, LearningRoomScheduler.requiredGapMs(1))
         assertEquals(30 * 60_000L, LearningRoomScheduler.requiredGapMs(2))
         assertEquals(60 * 60_000L, LearningRoomScheduler.requiredGapMs(3))
@@ -777,15 +793,15 @@ class LearningRoomTest {
         assertEquals(240 * 60_000L, LearningRoomScheduler.requiredGapMs(9))
 
         val failed = base.copy(lastAttemptAtMs = now - 20 * 60_000L, consecutiveFailures = 2)
-        val backoff = LearningRoomScheduler.decision(failed, now, charging = true, idle = true, hasKey = true)
+        val backoff = LearningRoomScheduler.decision(failed, now, charging = false, idle = false, hasKey = true)
         assertFalse(backoff.run)
         assertEquals("backoff", backoff.reason)
         assertEquals(10 * 60_000L, backoff.waitMs)
-        val afterBackoff = LearningRoomScheduler.decision(failed.copy(lastAttemptAtMs = now - 30 * 60_000L), now, true, true, true)
+        val afterBackoff = LearningRoomScheduler.decision(failed.copy(lastAttemptAtMs = now - 30 * 60_000L), now, false, false, true)
         assertTrue(afterBackoff.run)
         assertEquals("backoff-ok", afterBackoff.reason)
-        // Even a long time later, idle/charging is still required.
-        assertEquals("not-idle-charging", LearningRoomScheduler.decision(failed.copy(lastAttemptAtMs = 0L), now, charging = false, idle = false, hasKey = true).reason)
+        // Even a long time later the idle/charging state is irrelevant.
+        assertTrue(LearningRoomScheduler.decision(failed.copy(lastAttemptAtMs = 0L), now, charging = false, idle = false, hasKey = true).run)
     }
 
     // ------------------------------------------------- JSON response/store
@@ -940,11 +956,11 @@ class LearningRoomTest {
         assertEquals(state, st.load())
         assertFalse(File(st.tempPath).exists())
         val raw = st.readRaw()!!
-        assertTrue(raw.startsWith("{\"v\":1"))
+        assertTrue(raw.startsWith("{\"v\":2"))
         assertTrue(raw.contains("\"lastSeenTime\":\"2026-12-19 14:07:40\""))
 
         // Corrupt or missing file → fresh state, no crash.
-        File(dir, "learning_room.json").writeText("{\"v\":1,\"lastSeenTime\":")
+        File(dir, "learning_room.json").writeText("{\"v\":2,\"lastSeenTime\":")
         assertEquals(LearningRoomState(), st.load())
         assertEquals(LearningRoomState(), store(tempDir()).load())
     }
@@ -1310,53 +1326,464 @@ class LearningRoomTest {
             fetcher = fetcher, scope = scope, clock = { now },
         )
 
-        // Awake & not charging → no sync job.
-        assertNull(manager.maybeBackgroundSync(charging = false, idle = false))
-        assertTrue(fetcher.urls.isEmpty())
-
-        // Idle → runs once.
-        val first = manager.maybeBackgroundSync(charging = false, idle = true)
+        // v0.7.4 — awake & not charging still runs: the idle/charging gate is gone.
+        val first = manager.maybeBackgroundSync(charging = false, idle = false)
         assertNotNull(first)
         runBlocking { first?.join() }
         assertEquals(1, fetcher.urls.size)
         assertEquals(now, st.load().lastAttemptAtMs)
 
-        // 5 minutes later → still inside the 15-minute minimum.
-        now += 5 * 60_000L
-        assertNull(manager.maybeBackgroundSync(charging = true, idle = true))
+        // 4 minutes later → still inside the 5-minute minimum.
+        now += 4 * 60_000L
+        assertNull(manager.maybeBackgroundSync(charging = false, idle = false))
         assertEquals(1, fetcher.urls.size)
 
-        // 15 minutes after the last attempt → allowed again.
-        now += 10 * 60_000L
-        val second = manager.maybeBackgroundSync(charging = true, idle = false)
+        // 5 minutes after the last attempt → allowed again, screen on and not charging.
+        now += 1 * 60_000L
+        val second = manager.maybeBackgroundSync(charging = false, idle = false)
         assertNotNull(second)
         runBlocking { second?.join() }
         assertEquals(2, fetcher.urls.size)
 
-        // Failure 1 → the next gap is still the 15-minute minimum.
+        // Failure 1 → the next gap is the 15-minute backoff base.
         fetcher.fn = { throw LearningRoomHttpException(500) }
-        now += 15 * 60_000L
-        val third = manager.maybeBackgroundSync(charging = true, idle = false)
+        now += 5 * 60_000L
+        val third = manager.maybeBackgroundSync(charging = false, idle = false)
         assertNotNull(third)
         runBlocking { third?.join() }
         assertEquals(1, st.load().consecutiveFailures)
         now += 5 * 60_000L
-        assertNull(manager.maybeBackgroundSync(charging = true, idle = false))
+        assertNull(manager.maybeBackgroundSync(charging = false, idle = false))
         // Failure 2 → 30-minute backoff: 20 minutes after it is still refused.
         now += 10 * 60_000L
-        val fourthFail = manager.maybeBackgroundSync(charging = true, idle = false)
+        val fourthFail = manager.maybeBackgroundSync(charging = false, idle = false)
         assertNotNull(fourthFail)
         runBlocking { fourthFail?.join() }
         assertEquals(2, st.load().consecutiveFailures)
         now += 20 * 60_000L
-        assertNull(manager.maybeBackgroundSync(charging = true, idle = false))
+        assertNull(manager.maybeBackgroundSync(charging = false, idle = false))
         now += 10 * 60_000L
         fetcher.fn = { """{"ok":true,"messages":[]}""" }
-        val fifth = manager.maybeBackgroundSync(charging = true, idle = false)
+        val fifth = manager.maybeBackgroundSync(charging = false, idle = false)
         assertNotNull(fifth)
         runBlocking { fifth?.join() }
         assertEquals(0, st.load().consecutiveFailures)
         scope.cancel()
+    }
+
+    // ------------------------------------------ ⑨ v0.7.4 exact·migration·report
+
+    @Test
+    fun exactCheckExtractsTheAnswerAfterTheLastA() {
+        fun recall(label: String, serial: Int = 1, score: Int = 800_000) =
+            RoomRecall(serial = serial, scorePpm = score, label = label)
+
+        // v0.7.4 — a `Q: … A: <answer>` recalled label is compared by its answer
+        // part only, after the LAST A: (case-insensitive), trimmed.
+        val q = "256 나누기 16은 얼마인가? 숫자만 답하라."
+        assertTrue(LearningRoomCheck.passed(TeachCheck.EXACT, "16", recall("Q: $q A: 16")))
+        assertTrue(LearningRoomCheck.passed(TeachCheck.EXACT, "16", recall("Q: $q A:16")))
+        assertTrue(LearningRoomCheck.passed(TeachCheck.EXACT, "16", recall("Q: $q A:   16   ")))
+        assertTrue(LearningRoomCheck.passed(TeachCheck.EXACT, " 16 ", recall("Q: $q A:16")))
+        assertFalse(LearningRoomCheck.passed(TeachCheck.EXACT, "16", recall("Q: $q A: 16개")))
+        assertFalse(LearningRoomCheck.passed(TeachCheck.EXACT, "16", recall("Q: $q A: 17")))
+        assertFalse(LearningRoomCheck.passed(TeachCheck.EXACT, "16", recall("Q: $q A: ")))
+
+        // Case-insensitive on both sides of the A: comparison.
+        assertTrue(LearningRoomCheck.passed(TeachCheck.EXACT, "Seoul", recall("Q: What is the capital? A: seoul")))
+        assertTrue(LearningRoomCheck.passed(TeachCheck.EXACT, "seoul", recall("q: capital of korea? a: SEOUL")))
+        assertFalse(LearningRoomCheck.passed(TeachCheck.EXACT, "Seoul", recall("Q: What is the capital? A: Busan")))
+
+        // The LAST A: wins when the question itself contains an "A:".
+        assertTrue(LearningRoomCheck.passed(TeachCheck.EXACT, "8", recall("Q: A: something? A: 8")))
+        assertFalse(LearningRoomCheck.passed(TeachCheck.EXACT, "something", recall("Q: A: something? A: 8")))
+
+        // No A: marker → the pre-0.7.4 rule is unchanged (answer itself, or the
+        // taught "<question> <answer>" ends in it — 18 is not 8, 8개 is not 8).
+        assertTrue(LearningRoomCheck.passed(TeachCheck.EXACT, "8", recall("8")))
+        assertTrue(LearningRoomCheck.passed(TeachCheck.EXACT, "8", recall("사과 3개, 배 5개에서 과일은 총 몇 개인가? 8")))
+        assertFalse(LearningRoomCheck.passed(TeachCheck.EXACT, "8", recall("총 18")))
+        assertFalse(LearningRoomCheck.passed(TeachCheck.EXACT, "8", recall("8개")))
+
+        // An unmatched recall never passes, even with a perfectly matching A: part.
+        assertFalse(LearningRoomCheck.passed(TeachCheck.EXACT, "16", recall("Q: $q A: 16", serial = -1)))
+
+        // The extraction helper, directly.
+        assertEquals("16", LearningRoomCheck.answerAfterLastA("Q: x A: 16"))
+        assertEquals("16", LearningRoomCheck.answerAfterLastA("Q: x a:16"))
+        assertNull(LearningRoomCheck.answerAfterLastA("no marker here"))
+
+        // End-to-end through the syncer: the old exact comparison would have
+        // failed this item ("…? a:16" has no space before 16), the A: rule keeps it.
+        val dir = tempDir()
+        val engine = FakeEngine()
+        engine.session.nextScorePpm = 800_000
+        engine.session.nextLabel = "Q: $q A:16"
+        val result = syncWith(
+            engine, dir,
+            listOf(roomMsg("2026-12-19 18:22:10", "Gilbert", teachBody("day1-004", by = "gilbert", q = q, a = "16", check = "exact"))),
+            now = 50_000L,
+        )
+        assertTrue(result.ok)
+        assertEquals(1, result.learned)
+        assertEquals(0, result.skipped)
+        assertEquals(listOf("day1-004"), result.learnedIds)
+        assertEquals(1, engine.session.saveCalls)
+        assertEquals(0, engine.session.restoreCalls)
+        assertEquals(listOf("$q 16"), engine.session.labels)
+    }
+
+    @Test
+    fun v1StateMigratesOnceAndRetriesRejectedItemsWithoutRelearning() {
+        val dir = tempDir()
+        // A 0.7.3 (v1) state: seed-001 was learned; seed-001.. + day1-004/gen-009/gen-fail
+        // were seen; the cursor already moved past them.
+        val v1 = """{"v":1,"lastSeenTime":"2026-12-19 18:32:40","recentHashes":["${"ab".repeat(32)}"],"seenIds":["seed-001","day1-004","gen-009","gen-fail"],"learnedIds":["seed-001"],"lastAttemptAtMs":1766136000000,"lastSuccessAtMs":1766136000000,"lastLearned":0,"lastSkipped":4,"lastError":"","consecutiveFailures":0,"totalLearned":1}"""
+        val file = File(dir, "learning_room.json")
+        file.writeText(v1, Charsets.UTF_8)
+        val st = store(dir)
+
+        // Loading a v1 file migrates once: seenIds -> learnedIds, cursor rewound.
+        val migrated = st.load()
+        assertEquals(listOf("seed-001"), migrated.seenIds)
+        assertEquals(listOf("seed-001"), migrated.learnedIds)
+        assertEquals("", migrated.lastSeenTime)
+        assertTrue(migrated.recentHashes.isEmpty())
+        assertEquals(1, migrated.totalLearned)
+        assertEquals(0, migrated.consecutiveFailures)
+        assertTrue(v1.contains("\"v\":1"))
+        assertTrue(migrated.toString().contains("lastSeenTime="))
+
+        // Engine whose label is the `Q: … A:<answer>` form (the 0.7.4 extraction).
+        val taught = mutableListOf<String>()
+        var current = ""
+        val failCues = setOf("물은 몇 도에 끓는가?")
+        val engine = object : LearningRoomEngine {
+            val session = object : LearningRoomEngineSession {
+                override fun snapshot(): ByteArray? = ByteArray(0)
+                override fun restore(blob: ByteArray): Boolean = true
+                override fun teach(text: String): Int {
+                    taught += text
+                    current = text
+                    return taught.size
+                }
+
+                override fun probe(cue: String): RoomRecall {
+                    val answer = current.removePrefix(cue).trim()
+                    val label = if (cue in failCues) "전혀 다른 기억" else "Q: $cue A:$answer"
+                    return RoomRecall(serial = 1, scorePpm = 800_000, label = label)
+                }
+
+                override fun save() {}
+            }
+
+            override fun <T> withEngine(block: LearningRoomEngineSession.() -> T): T = session.block()
+            override fun recordUserExplicit(topic: String, text: String) {}
+            override fun markEngineMutation() {}
+        }
+
+        val messages = listOf(
+            roomMsg("2026-12-19 13:56:47", "Iris", teachBody("seed-001")),
+            roomMsg("2026-12-19 18:22:10", "Gilbert", teachBody("day1-004", by = "gilbert", q = "256 나누기 16은 얼마인가? 숫자만 답하라.", a = "16", check = "exact")),
+            roomMsg("2026-12-19 18:32:31", "Kaya", teachBody("gen-009", by = "kaya", q = "하루는 몇 시간인가? 숫자만 답하라.", a = "24", check = "exact")),
+            roomMsg("2026-12-19 18:32:35", "Kaya", teachBody("gen-fail", by = "kaya", q = "물은 몇 도에 끓는가?", a = "100", check = "contains")),
+            roomMsg("2026-12-19 18:32:40", "Iris", "태그 없는 공지"),
+        )
+
+        // First 0.7.4 sync re-reads the room once: the exact items rejected in
+        // 0.7.3 are re-evaluated and kept; the already-learned seed-001 is NOT
+        // taught again; the one still failing stays skipped.
+        val first = LearningRoomSyncer(st, engine) { 70_000L }.sync(messages, LearningRoomSchema.DEFAULT_ROOM_ID, 70_000L)
+        assertTrue(first.ok)
+        assertEquals(2, first.learned)
+        assertEquals(listOf("day1-004", "gen-009"), first.learnedIds)
+        assertEquals(listOf("gen-fail"), first.skippedIds)
+        assertEquals(3, taught.size) // seed-001 was not re-taught
+        assertTrue(taught.none { it.startsWith("비트코인 블록 간격") })
+        assertEquals(3, first.skipped) // seed-001 duplicate + gen-fail + untagged
+        assertEquals(3, st.load().totalLearned)
+        assertEquals(listOf("seed-001", "day1-004", "gen-009", "gen-fail"), st.load().seenIds)
+        assertEquals(listOf("seed-001", "day1-004", "gen-009"), st.load().learnedIds)
+        assertEquals("2026-12-19 18:32:40", st.load().lastSeenTime)
+
+        // The file is written as v2 now; loading it does not migrate again.
+        val raw = file.readText(Charsets.UTF_8)
+        assertTrue(raw.startsWith("{\"v\":2"))
+        val reloaded = st.load()
+        assertEquals(listOf("seed-001", "day1-004", "gen-009", "gen-fail"), reloaded.seenIds)
+        assertEquals("2026-12-19 18:32:40", reloaded.lastSeenTime)
+
+        // Same response again → nothing fresh, nothing re-taught, nothing retried.
+        val second = LearningRoomSyncer(st, engine) { 71_000L }.sync(messages, LearningRoomSchema.DEFAULT_ROOM_ID, 71_000L)
+        assertEquals(0, second.learned)
+        assertEquals(3, taught.size)
+        assertTrue(second.learnedIds.isEmpty() && second.skippedIds.isEmpty())
+
+        // A later repost of the failed id is not retried a second time.
+        val third = LearningRoomSyncer(st, engine) { 72_000L }.sync(
+            messages + roomMsg("2026-12-19 18:40:00", "Kaya", teachBody("gen-fail", by = "kaya", q = "물은 몇 도에 끓는가?", a = "100", check = "contains")),
+            LearningRoomSchema.DEFAULT_ROOM_ID,
+            72_000L,
+        )
+        assertEquals(0, third.learned)
+        assertEquals(3, taught.size)
+        assertTrue(third.skippedIds.isEmpty())
+
+        // A v2 file never has its seenIds reset, even for ids that were not learned.
+        val v2 = """{"v":2,"lastSeenTime":"2026-12-19 18:50:00","recentHashes":[],"seenIds":["x","y"],"learnedIds":["x"],"lastAttemptAtMs":0,"lastSuccessAtMs":0,"lastLearned":0,"lastSkipped":0,"lastError":"","consecutiveFailures":0,"totalLearned":1}"""
+        val dir2 = tempDir()
+        File(dir2, "learning_room.json").writeText(v2, Charsets.UTF_8)
+        val v2State = store(dir2).load()
+        assertEquals(listOf("x", "y"), v2State.seenIds)
+        assertEquals("2026-12-19 18:50:00", v2State.lastSeenTime)
+        // And an unversioned (v=0) file is treated as v1 and migrated.
+        val dir3 = tempDir()
+        File(dir3, "learning_room.json").writeText("{\"lastSeenTime\":\"t\",\"seenIds\":[\"a\",\"b\"],\"learnedIds\":[\"a\"]}", Charsets.UTF_8)
+        val legacy = store(dir3).load()
+        assertEquals(listOf("a"), legacy.seenIds)
+        assertEquals("", legacy.lastSeenTime)
+    }
+
+    @Test
+    fun syncerReportsOnlyNewlyLearnedAndRejectedIds() {
+        val dir = tempDir()
+        val engine = FakeEngine()
+
+        // Sync 1: id-1 is kept.
+        val r1 = syncWith(
+            engine, dir,
+            listOf(roomMsg("2026-12-19 18:22:10", "Iris", teachBody("id-1"))),
+            now = 100L,
+        )
+        assertEquals(listOf("id-1"), r1.learnedIds)
+        assertTrue(r1.skippedIds.isEmpty())
+
+        // Sync 2: id-2 fails the check, and id-1 is reposted under a new time.
+        // The duplicate is NOT a skipped id — it was not re-evaluated.
+        engine.session.nextScorePpm = 800_000
+        engine.session.nextLabel = "전혀 다른 기억"
+        val r2 = syncWith(
+            engine, dir,
+            listOf(
+                roomMsg("2026-12-19 18:22:10", "Iris", teachBody("id-1")),
+                roomMsg("2026-12-19 18:22:20", "Iris", teachBody("id-2", q = "다른 질문?", a = "답", check = "exact")),
+                roomMsg("2026-12-19 18:22:30", "Kaya", teachBody("id-1", q = "다시 올린 질문?")),
+            ),
+            now = 200L,
+        )
+        assertEquals(0, r2.learned)
+        assertTrue(r2.learnedIds.isEmpty())
+        assertEquals(listOf("id-2"), r2.skippedIds)
+        assertEquals(2, r2.skipped) // the id-1 duplicate + the failed id-2
+
+        // Sync 3: an untagged post has no id → no report ids at all.
+        val r3 = syncWith(
+            engine, dir,
+            listOf(
+                roomMsg("2026-12-19 18:22:10", "Iris", teachBody("id-1")),
+                roomMsg("2026-12-19 18:22:20", "Iris", teachBody("id-2", q = "다른 질문?", a = "답", check = "exact")),
+                roomMsg("2026-12-19 18:22:30", "Kaya", teachBody("id-1", q = "다시 올린 질문?")),
+                roomMsg("2026-12-19 18:23:00", "Kaya", "그냥 잡담"),
+            ),
+            now = 200L,
+        )
+        assertTrue(r3.learnedIds.isEmpty() && r3.skippedIds.isEmpty())
+        assertEquals(1, r3.skipped)
+    }
+
+    @Test
+    fun synapseReportFormatPayloadAndFilterDropArePinned() {
+        val body = LearningRoomReport.body("A1B2C3", "0.7.4-teacher", 7, listOf("id1", "id2"), listOf("id3"))
+        assertEquals(
+            "[SYNAPSE-REPORT] device=A1B2C3 v=0.7.4-teacher total=7 learned=[id1,id2] skipped=[id3]",
+            body,
+        )
+        assertEquals(
+            "[SYNAPSE-REPORT] device=A1B2C3 v=0.7.4-teacher total=0 learned=[] skipped=[]",
+            LearningRoomReport.body("A1B2C3", "0.7.4-teacher", 0, emptyList(), emptyList()),
+        )
+        assertEquals("Synapse", LearningRoomReport.WHO)
+        assertFalse(LearningRoomReport.WHO in LearningRoomSchema.TEAM)
+        assertEquals("0.7.4-teacher", com.corejbh.synapse.BuildConfig.VERSION_NAME)
+
+        // The POST JSON Apps Script expects: key, who=Synapse, the room's speech
+        // kind, and the report body.
+        val json = LearningRoomReport.payload("ct-TEST-KEY", "rmxtxmsjt34", body)
+        val root = RoomJson.parse(json) as Map<*, *>
+        assertEquals("ct-TEST-KEY", root["key"])
+        assertEquals("Synapse", root["who"])
+        assertEquals("GRP·rmxtxmsjt34·발언", root["kind"])
+        assertEquals(body, root["body"])
+        assertEquals("GRP·otheroom99·발언", (RoomJson.parse(LearningRoomReport.payload("k", "otheroom99", body)) as Map<*, *>)["kind"])
+
+        // The filter drops the report by its [SYNAPSE-REPORT] marker whoever the
+        // sender is (and who=Synapse is not in the whitelist either) → never re-learned.
+        val report = roomMsg("2026-12-19 18:40:00", "Synapse", body)
+        assertEquals(RoomDisposition.DROP_ECHO, LearningRoomFilter.classify(report))
+        assertEquals(RoomDisposition.DROP_ECHO, LearningRoomFilter.classify(report.copy(who = "Iris")))
+        assertEquals(RoomDisposition.DROP_ECHO, LearningRoomFilter.classify(report.copy(who = "Stein")))
+        assertEquals(RoomDisposition.DROP_ECHO, LearningRoomFilter.classify(report.copy(who = "전병헌")))
+        assertEquals(RoomDisposition.DROP_ECHO, LearningRoomFilter.classify(roomMsg("t", "Synapse", body + " " + teachBody("x"))))
+        // A report body is never a teach item, and a Synapse message without the
+        // marker is dropped by the speaker whitelist.
+        assertTrue(LearningRoomProtocol.parse(body) is TeachParse.Untagged)
+        assertEquals(RoomDisposition.DROP_SPEAKER, LearningRoomFilter.classify(roomMsg("t", "Synapse", teachBody("x"))))
+    }
+
+    private class RecordingPoster(var fail: Boolean = false) : LearningRoomPoster {
+        val posts = mutableListOf<Pair<String, String>>()
+        var attempts = 0
+
+        override fun post(url: String, json: String): String {
+            attempts++
+            if (fail) throw RuntimeException("post failed")
+            posts += url to json
+            return "{\"ok\":true}"
+        }
+    }
+
+    private fun roomJson(vararg msgs: LearningRoomMessage): String = buildString {
+        append("{\"ok\":true,\"messages\":[")
+        msgs.forEachIndexed { i, m ->
+            if (i > 0) append(',')
+            append("{\"time\":").append(RoomJson.quote(m.time))
+            append(",\"who\":").append(RoomJson.quote(m.who))
+            append(",\"kind\":").append(RoomJson.quote(m.kind))
+            append(",\"body\":").append(RoomJson.quote(m.body))
+            append('}')
+        }
+        append("]}")
+    }
+
+    @Test
+    fun managerPostsSynapseReportAfterNewItemsAndPostFailureNeverFailsSync() {
+        val dir = tempDir()
+        val kv = MapKV()
+        val key = "ct-TEST-ONLY-074"
+        kv.putString(LearningRoomConfigKeys.KEY_SERVER, key)
+        val st = store(dir)
+        val engine = FakeEngine()
+        val poster = RecordingPoster()
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        var now = 1_000L
+
+        val m1 = roomMsg(
+            "2026-12-19 18:22:10", "Gilbert",
+            teachBody("day1-004", by = "gilbert", q = "256 나누기 16은 얼마인가? 숫자만 답하라.", a = "16", check = "exact"),
+        )
+        val fetcher = ScriptedFetcher { roomJson(m1) }
+        val manager = LearningRoomManager(
+            kv = kv, store = st,
+            syncer = LearningRoomSyncer(st, engine),
+            fetcher = fetcher, scope = scope, clock = { now },
+            poster = poster,
+            deviceShortId = { "A1B2C3" },
+        )
+
+        // 1) An exact item passes through the A: extraction → report learned=[day1-004].
+        engine.session.nextScorePpm = 800_000
+        engine.session.nextLabel = "Q: 256 나누기 16은 얼마인가? 숫자만 답하라. A:16"
+        runBlocking { manager.syncNow()?.join() }
+        assertEquals(1, st.load().totalLearned)
+        assertEquals("", st.load().lastError)
+        assertEquals(1, poster.posts.size)
+        val (url1, json1) = poster.posts[0]
+        assertEquals(LearningRoomSchema.ENDPOINT, url1)
+        val root1 = RoomJson.parse(json1) as Map<*, *>
+        assertEquals(key, root1["key"])
+        assertEquals("Synapse", root1["who"])
+        assertEquals("GRP·rmxtxmsjt34·발언", root1["kind"])
+        assertEquals(
+            "[SYNAPSE-REPORT] device=A1B2C3 v=0.7.4-teacher total=1 learned=[day1-004] skipped=[]",
+            root1["body"],
+        )
+        // The key never lands in the state file or the UI state.
+        assertFalse(File(dir, "learning_room.json").readText(Charsets.UTF_8).contains(key))
+        assertFalse(LearningRoomBoard.state.value.toString().contains(key))
+
+        // 2) A team item below the gate → report skipped=[gen-fail], learned=[].
+        now += 60_000L
+        val m2 = roomMsg("2026-12-19 18:23:00", "Kaya", teachBody("gen-fail", by = "kaya", q = "물은 몇 도에 끓는가?", a = "100", check = "contains"))
+        fetcher.fn = { roomJson(m1, m2) }
+        engine.session.nextLabel = "전혀 다른 기억"
+        runBlocking { manager.syncNow()?.join() }
+        assertEquals(2, poster.posts.size)
+        val body2 = (RoomJson.parse(poster.posts[1].second) as Map<*, *>)["body"]
+        assertEquals("[SYNAPSE-REPORT] device=A1B2C3 v=0.7.4-teacher total=1 learned=[] skipped=[gen-fail]", body2)
+        assertEquals(1, st.load().totalLearned)
+
+        // 3) The POST fails → best effort: the sync itself still succeeds and
+        // counts nothing as a sync failure (no backoff, no lastError).
+        now += 60_000L
+        val m3 = roomMsg("2026-12-19 18:23:30", "Kaya", teachBody("gen-ok", by = "kaya", q = "하루는 몇 시간인가? 숫자만 답하라.", a = "24", check = "contains"))
+        fetcher.fn = { roomJson(m1, m2, m3) }
+        engine.session.nextLabel = null
+        poster.fail = true
+        runBlocking { manager.syncNow()?.join() }
+        assertEquals(3, poster.attempts)
+        assertEquals(2, st.load().totalLearned)
+        assertEquals("", st.load().lastError)
+        assertEquals(0, st.load().consecutiveFailures)
+        assertEquals("2026-12-19 18:23:30", st.load().lastSeenTime)
+        assertEquals("", LearningRoomBoard.state.value.lastError)
+        poster.fail = false
+
+        // 4) No new items → no report POST.
+        now += 60_000L
+        runBlocking { manager.syncNow()?.join() }
+        assertEquals(3, poster.attempts)
+
+        // 5) The room's own [SYNAPSE-REPORT] post comes back in the next GET: the
+        // filter drops it, it adds no ids, so it can never trigger another report.
+        now += 60_000L
+        val reportMsg = roomMsg(
+            "2026-12-19 18:24:00", "Synapse",
+            "[SYNAPSE-REPORT] device=A1B2C3 v=0.7.4-teacher total=2 learned=[gen-ok] skipped=[]",
+        )
+        fetcher.fn = { roomJson(m1, m2, m3, reportMsg) }
+        runBlocking { manager.syncNow()?.join() }
+        assertEquals(3, poster.attempts)
+        assertEquals(2, st.load().totalLearned)
+        assertEquals(1, st.load().lastSkipped) // the report message, dropped
+        assertEquals("", st.load().lastError)
+        assertEquals(0, st.load().consecutiveFailures)
+        assertEquals("2026-12-19 18:24:00", st.load().lastSeenTime)
+        scope.cancel()
+    }
+
+    @Test
+    fun saveServerKeyRegistersAndClearServerKeyCancelsTheJobCallback() {
+        val dir = tempDir()
+        val kv = MapKV()
+        val st = store(dir)
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val states = mutableListOf<Boolean>()
+        val manager = LearningRoomManager(
+            kv = kv, store = st,
+            syncer = LearningRoomSyncer(st, FakeEngine()),
+            fetcher = ScriptedFetcher { "{\"ok\":true,\"messages\":[]}" },
+            scope = scope, clock = { 1_000L },
+            onKeyStateChanged = { states += it },
+        )
+        manager.saveServerKey("ct-TEST-KEY-1234")
+        manager.saveServerKey("")
+        manager.saveServerKey("`ct-TEST-KEY-1234`")
+        manager.clearServerKey()
+        assertEquals(listOf(true, false, true, false), states)
+        scope.cancel()
+    }
+
+    @Test
+    fun deviceShortIdIsTheHexPartOfTheDeviceId() {
+        val kv = MapKV()
+        val ids = DeviceIds(kv)
+        val full = ids.deviceId()
+        assertTrue(full.startsWith("SYN-"))
+        assertEquals(full.removePrefix("SYN-"), ids.shortId())
+        assertEquals("A1B2C3", DeviceIds.shortId("SYN-A1B2C3"))
+        assertEquals("A1B2C3", DeviceIds.shortId("A1B2C3"))
+        assertEquals("A1B2C3", DeviceIds.shortId("  SYN-A1B2C3  "))
+        assertEquals(ids.shortId(), DeviceIds(kv).shortId())
     }
 
     @Test
@@ -1432,6 +1859,30 @@ class LearningRoomTest {
         assertTrue(service.contains("learningRoom.maybeBackgroundSync("))
         assertTrue(service.contains("charging = sample.charging"))
         assertTrue(service.contains("idle = !sample.screenOn"))
+
+        // v0.7.4 — unconditional auto sync: app start + OS 15-minute JobScheduler job.
+        assertTrue(application.contains("HttpLearningRoomPoster()"))
+        assertTrue(application.contains("DeviceIds.shortId(deviceIds.deviceId())"))
+        assertTrue(application.contains("LearningRoomSyncJob.schedule(this)"))
+        assertTrue(application.contains("LearningRoomSyncJob.cancel(this)"))
+        assertTrue(application.contains("learningRoom.maybeBackgroundSync(charging = false, idle = false)"))
+        val managerSrc = File("src/main/java/com/corejbh/synapse/core/LearningRoomManager.kt").readText()
+        assertTrue(managerSrc.contains("onKeyStateChanged(hasKey)"))
+        assertTrue(managerSrc.contains("onKeyStateChanged(false)"))
+        assertTrue(managerSrc.contains("LearningRoomReport.body("))
+        assertTrue(managerSrc.contains("LearningRoomReport.payload(key, roomId, body)"))
+        assertTrue(managerSrc.contains("class HttpLearningRoomPoster("))
+        val job = File("src/main/java/com/corejbh/synapse/bg/LearningRoomSyncJob.kt").readText()
+        assertTrue(job.contains("class LearningRoomSyncJobService : JobService()"))
+        assertTrue(job.contains("setPeriodic(PERIOD_MS)"))
+        assertTrue(job.contains("const val PERIOD_MS = 15 * 60_000L"))
+        assertTrue(job.contains("setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY)"))
+        assertTrue(job.contains("setPersisted(true)"))
+        assertTrue(job.contains("manager.maybeBackgroundSync(charging = false, idle = false)"))
+        val manifest = File("src/main/AndroidManifest.xml").readText()
+        assertTrue(manifest.contains(".bg.LearningRoomSyncJobService"))
+        assertTrue(manifest.contains("android.permission.BIND_JOB_SERVICE"))
+        assertTrue(manifest.contains("android.permission.RECEIVE_BOOT_COMPLETED"))
 
         // Strings in all three locales.
         val keys = listOf(

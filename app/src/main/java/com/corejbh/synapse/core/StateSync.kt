@@ -413,8 +413,21 @@ class DeviceIds(private val kv: KVStore, private val random: SecureRandom = Secu
         return "SYN-" + SyncFormat.toHex(bytes).uppercase()
     }
 
+    /** v0.7.4 — the short form used in `[SYNAPSE-REPORT] device=…` (`SYN-A1B2C3` → `A1B2C3`). */
+    fun shortId(): String = shortId(deviceId())
+
     companion object {
         const val KEY = "sync.deviceId"
+
+        /**
+         * v0.7.4 — short per-install id for the room report: the 3-byte hex part
+         * of `SYN-XXXXXX`. Still not a hardware id and carries nothing about the user.
+         */
+        fun shortId(deviceId: String): String {
+            val id = deviceId.trim()
+            val bare = if (id.startsWith("SYN-", ignoreCase = true)) id.substring(4) else id
+            return bare.take(16)
+        }
     }
 }
 

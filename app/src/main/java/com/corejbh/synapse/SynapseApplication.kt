@@ -8,6 +8,7 @@ import com.corejbh.synapse.core.DeviceIds
 import com.corejbh.synapse.core.EvalFact
 import com.corejbh.synapse.core.FileStateStore
 import com.corejbh.synapse.core.HttpLearningRoomFetcher
+import com.corejbh.synapse.core.HttpLearningRoomPoster
 import com.corejbh.synapse.core.LearningRoomManager
 import com.corejbh.synapse.core.LearningRoomStore
 import com.corejbh.synapse.core.LearningRoomSyncer
@@ -27,6 +28,7 @@ import com.corejbh.synapse.core.ThermalSample
 import com.corejbh.synapse.core.chatReplyStrings
 import com.corejbh.synapse.core.chatSendStrings
 import com.corejbh.synapse.core.chatTurnRunner
+import com.corejbh.synapse.bg.LearningRoomSyncJob
 import com.corejbh.synapse.teacher.FallbackTeacher
 import com.corejbh.synapse.teacher.JniLlamaRuntime
 import com.corejbh.synapse.teacher.LlamaTeacher
@@ -131,8 +133,9 @@ class SynapseApplication : Application() {
     /**
      * v0.7.1 — `Synapse 학습방` (`GRP·rmxtxmsjt34`) connection: the server key
      * lives only in the app-private prefs (entered through Lab), the cursor and
-     * learned ids in `learning_room.json`. Manual from Lab, periodic from
-     * BgLearningService (15 min + idle/charging + backoff).
+     * learned ids in `learning_room.json`. Manual from Lab; v0.7.4: automatic from
+     * BgLearningService and the 15-minute OS JobScheduler job every 5 minutes
+     * (screen on/off and charging no longer matter), with backoff after a failure.
      */
     lateinit var learningRoom: LearningRoomManager
         private set
@@ -216,7 +219,23 @@ class SynapseApplication : Application() {
             ),
             fetcher = HttpLearningRoomFetcher(),
             scope = roomScope,
+            // v0.7.4 — the closed-loop `[SYNAPSE-REPORT]` POST (who Synapse) and
+            // the short per-install device id it carries.
+            poster = HttpLearningRoomPoster(),
+            deviceShortId = { DeviceIds.shortId(deviceIds.deviceId()) },
+            // v0.7.4 — a stored key registers the 15-minute OS JobScheduler job;
+            // clearing the key cancels it.
+            onKeyStateChanged = { has ->
+                if (has) LearningRoomSyncJob.schedule(this) else LearningRoomSyncJob.cancel(this)
+            },
         )
+        // v0.7.4 — app start: register the OS 15-minute job when a key is stored,
+        // and offer one background sync right away so new room posts are collected
+        // even with BgLearningService off (the 5-minute/backoff schedule still applies).
+        if (learningRoom.hasKey) {
+            LearningRoomSyncJob.schedule(this)
+            runCatching { learningRoom.maybeBackgroundSync(charging = false, idle = false) }
+        }
 
         // v0.6.9: Chat sends run on the application scope and write to ChatStore
         // whether or not ChatScreen is mounted. The reply policy's sentences and

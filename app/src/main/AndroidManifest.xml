@@ -19,6 +19,11 @@
          sleep otherwise stalls the loop in a pocket; the lock is released at once on
          guard Cooldown, user pause/stop, onTimeout, onDestroy and the loop's finally. -->
     <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <!-- v0.7.4: the persisted 15-minute JobScheduler job (LearningRoomSyncJobService)
+         survives a reboot; setPersisted(true) requires this permission. It only
+         reads the study room (GET) and posts the app's own [SYNAPSE-REPORT] when
+         new items were handled. -->
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
 
     <application
         android:name=".SynapseApplication"
@@ -54,6 +59,13 @@
                 android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
                 android:value="On-device SNN/HDC continuous background learning with thermal and battery guard" />
         </service>
+
+        <!-- v0.7.4 — OS 15-minute periodic synced job (JobScheduler). Bound only by
+             the system through the signature-level BIND_JOB_SERVICE permission. -->
+        <service
+            android:name=".bg.LearningRoomSyncJobService"
+            android:exported="true"
+            android:permission="android.permission.BIND_JOB_SERVICE" />
     </application>
 
 </manifest>

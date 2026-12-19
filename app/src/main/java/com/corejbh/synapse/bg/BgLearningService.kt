@@ -207,7 +207,7 @@ class BgLearningService : Service() {
     /**
      * v0.7.1 — `Synapse 학습방` background sync: offered at the end of a
      * Wake-Sleep cycle on its own job (`LearningRoomManager.maybeBackgroundSync`
-     * decides: 15-minute minimum, idle or charging, exponential backoff).
+     * decides: 5-minute minimum since v0.7.4, no idle/charging gate, exponential backoff).
      */
     private lateinit var learningRoom: LearningRoomManager
 
@@ -850,9 +850,10 @@ class BgLearningService : Service() {
             }
         }
         // v0.7.1 — the Wake-Sleep cycle end also offers the Synapse 학습방 sync.
-        // Only idle (`!screenOn`) or charging, never more often than every 15
-        // minutes, with exponential backoff after a failure; the sync runs on
-        // its own IO job, so a slow GET never holds the learning loop.
+        // v0.7.4: no idle/charging gate any more — with a key it runs at most once
+        // every 5 minutes (exponential backoff after a failure), with the screen on
+        // or off. The sync runs on its own IO job, so a slow GET never holds the
+        // learning loop.
         if (!runHost && !stopping && ::learningRoom.isInitialized) {
             runCatching {
                 learningRoom.maybeBackgroundSync(

@@ -5,6 +5,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import com.corejbh.synapse.BuildConfig
 import java.net.HttpURLConnection
 import java.net.URL
 
@@ -15,12 +16,16 @@ import java.net.URL
  * v0.7.3 — pasted-key cleanup also strips backticks, mixed quote nesting and a
  * leading `key=` / `?key=` / `&key=`; the UI state carries the cleaned key's
  * length only (`keyLength`), never the key or part of it.
+ * v0.7.4 — unconditional auto sync (5-minute minimum, no idle/charging gate, plus
+ * the 15-minute OS JobScheduler job in `bg/LearningRoomSyncJob.kt`) and the
+ * best-effort `[SYNAPSE-REPORT]` POST after a sync that handled new items.
  *
  * `LearningRoom.kt` is the pure protocol/filter/cursor/sync engine; this file
  * knows the phone: the app-private config (the server key lives ONLY in the
  * `synapse` prefs entered through Lab — never in source, never in the state
- * file, never in a log), the HTTP GET, the `CoreWorker` engine section and the
- * single-flight manager the Lab button and `BgLearningService` share.
+ * file, never in a log), the HTTP GET/POST, the `CoreWorker` engine section and
+ * the single-flight manager the Lab button, `BgLearningService` and
+ * `LearningRoomSyncJobService` share.
  */
 
 /** Config keys in the app-private prefs (`PrefsKV`, MODE_PRIVATE). */
@@ -32,6 +37,14 @@ object LearningRoomConfigKeys {
 /** HTTP GET of the Apps Script endpoint. The URL carries the key and is never logged. */
 interface LearningRoomFetcher {
     fun fetch(url: String): String
+}
+
+/**
+ * v0.7.4 — HTTP POST of one report JSON to the Apps Script endpoint. The JSON
+ * body carries the server key (Apps Script requires it); it is never logged.
+ */
+interface LearningRoomPoster {
+    fun post(url: String, json: String): String
 }
 
 class LearningRoomHttpException(val status: Int, val detail: String = "") :
@@ -116,6 +129,58 @@ class HttpLearningRoomFetcher(
 
     companion object {
         /** The room grows; 2,400 messages is ~600 KB today. Refuse a runaway body. */
+        const val MAX_RESPONSE_BYTES = 8 * 1024 * 1024
+    }
+}
+
+/**
+ * v0.7.4 — posts the `[SYNAPSE-REPORT]` JSON to the Apps Script web app.
+ *
+ * The endpoint takes the report as JSON text in the POST body (`text/plain`,
+ * `{key, who, kind, body}`) — no `?key=` query. Apps Script answers a POST with
+ * a 302 to `script.googleusercontent.com` once the message is stored, and
+ * `HttpURLConnection` must not follow that hop, so 2xx and 3xx both mean
+ * "accepted"; anything else is an HTTP failure. The report is best-effort:
+ * [LearningRoomManager] swallows any failure so a report can never fail the
+ * sync itself. Neither the key nor the body is ever logged.
+ */
+class HttpLearningRoomPoster(
+    private val connectTimeoutMs: Int = 15_000,
+    private val readTimeoutMs: Int = 30_000,
+) : LearningRoomPoster {
+
+    override fun post(url: String, json: String): String {
+        val connection = (URL(url).openConnection() as HttpURLConnection).apply {
+            requestMethod = "POST"
+            doOutput = true
+            connectTimeout = connectTimeoutMs
+            readTimeout = readTimeoutMs
+            instanceFollowRedirects = false
+            setRequestProperty("Content-Type", "text/plain; charset=utf-8")
+            setRequestProperty("Accept", "application/json")
+            setRequestProperty("User-Agent", "PickleMeetingCheck/1.0")
+        }
+        try {
+            val bytes = json.toByteArray(Charsets.UTF_8)
+            connection.outputStream.use { out ->
+                out.write(bytes)
+                out.flush()
+            }
+            val status = connection.responseCode
+            if (status !in 200..399) throw LearningRoomHttpException(status)
+            val stream = connection.inputStreamOrNull()
+            val response = stream?.use { it.readBytes() } ?: ByteArray(0)
+            if (response.size > MAX_RESPONSE_BYTES) throw LearningRoomHttpException(413)
+            return String(response, Charsets.UTF_8)
+        } finally {
+            runCatching { connection.disconnect() }
+        }
+    }
+
+    private fun HttpURLConnection.inputStreamOrNull(): java.io.InputStream? =
+        runCatching { inputStream }.getOrNull() ?: runCatching { errorStream }.getOrNull()
+
+    companion object {
         const val MAX_RESPONSE_BYTES = 8 * 1024 * 1024
     }
 }
@@ -216,8 +281,10 @@ class SynapseLearningRoomEngine(
  *
  * `syncNow()` is the Lab `학습방 동기화` button (manual — ignores the schedule).
  * `maybeBackgroundSync(charging, idle)` is offered by `BgLearningService` at the
- * end of a Wake-Sleep cycle: unchanged 15-minute minimum, idle (`!screenOn`) or
- * charging, and the exponential backoff after a failure.
+ * end of a Wake-Sleep cycle, by `LearningRoomSyncJobService` (OS 15-minute job)
+ * and once in `SynapseApplication.onCreate()`: since v0.7.4 the decision only
+ * needs a stored key and the 5-minute minimum (plus the exponential backoff
+ * after a failure) — screen state and charging no longer gate it.
  */
 class LearningRoomManager(
     private val kv: KVStore,
@@ -226,7 +293,15 @@ class LearningRoomManager(
     private val fetcher: LearningRoomFetcher,
     private val scope: CoroutineScope,
     private val clock: () -> Long = { System.currentTimeMillis() },
+    private val poster: LearningRoomPoster = NoopPoster,
+    private val deviceShortId: () -> String = { "" },
+    private val onKeyStateChanged: (Boolean) -> Unit = {},
 ) {
+
+    /** Default for tests/older callers: no report is posted. */
+    private object NoopPoster : LearningRoomPoster {
+        override fun post(url: String, json: String): String = ""
+    }
 
     private val gate = Any()
     private var running = false
@@ -247,11 +322,15 @@ class LearningRoomManager(
     /** Lab: write the key into the app-private prefs. Never logged, never echoed back. */
     fun saveServerKey(raw: String) {
         kv.putString(LearningRoomConfigKeys.KEY_SERVER, sanitizeServerKey(raw))
+        // v0.7.4: a stored key registers the 15-minute OS JobScheduler job (and
+        // removing it cancels the job) — the job survives the app being closed.
+        runCatching { onKeyStateChanged(hasKey) }
         publish(syncing = false)
     }
 
     fun clearServerKey() {
         kv.putString(LearningRoomConfigKeys.KEY_SERVER, "")
+        runCatching { onKeyStateChanged(false) }
         publish(syncing = false)
     }
 
@@ -265,7 +344,7 @@ class LearningRoomManager(
     /** The Lab `학습방 동기화` button: manual, single-flight, ignores schedule/idle/backoff. */
     fun syncNow(): Job? = startSync()
 
-    /** BgLearningService: idle or charging + 15-minute minimum + exponential backoff. */
+    /** BgLearningService / JobService / app start: 5-minute minimum + backoff, key is the only gate. */
     fun maybeBackgroundSync(charging: Boolean, idle: Boolean): Job? {
         val decision = LearningRoomScheduler.decision(store.load(), clock(), charging, idle, hasKey)
         if (!decision.run) return null
@@ -332,6 +411,29 @@ class LearningRoomManager(
         if (!result.ok) {
             // The syncer left the cursor where it was; count the failure for the backoff.
             store.recordFailure(now, result.error.ifEmpty { "sync failed" })
+            return
+        }
+        // v0.7.4 — closed loop: after new items were handled (kept or rejected),
+        // post `[SYNAPSE-REPORT]` to the room. Best-effort: a failed POST must
+        // never fail the sync or touch the backoff, and the key is never logged.
+        if (result.learnedIds.isNotEmpty() || result.skippedIds.isNotEmpty()) {
+            postReport(key, result)
+        }
+    }
+
+    private fun postReport(key: String, result: LearningRoomSyncResult) {
+        runCatching {
+            val body = LearningRoomReport.body(
+                deviceShortId = deviceShortId(),
+                versionName = BuildConfig.VERSION_NAME,
+                total = result.state.totalLearned,
+                learnedIds = result.learnedIds,
+                skippedIds = result.skippedIds,
+            )
+            poster.post(
+                LearningRoomSchema.ENDPOINT,
+                LearningRoomReport.payload(key, roomId, body),
+            )
         }
     }
 
