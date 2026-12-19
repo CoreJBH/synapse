@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">Synapse</string>
-    <string name="badge_no_llm">SNN/HDC/LSM v0.6.9 · LifeHD + リザバー · オンデバイス教師 (クラウドなし)</string>
+    <string name="badge_no_llm">SNN/HDC/LSM v0.7.0 · LifeHD + リザバー · オンデバイス教師 (クラウドなし)</string>
     <string name="status_empty">オフラインで動くスパイキング記憶コア。</string>
     <string name="hint_input">コアに何か教えるか、記憶を尋ねてください…</string>
     <string name="coming_soon">準備中です — まだコアに接続されていません。</string>
@@ -283,4 +283,30 @@
     <string name="teacher_download_failed_disk">ダウンロード失敗 — 空き容量が足りません（必要 %1$s）</string>
     <string name="teacher_download_busy">すでにダウンロード中です</string>
     <string name="teacher_note_load_failed">ダウンロードは完了しましたが、エンジンがファイルを拒否しました — %1$s</string>
+
+    <!-- v0.7.0: 上限なしの学習スコア (iq6-20261219) -->
+    <string name="learning_score_title">学習スコア</string>
+    <string name="learning_score_sub">上限なしでスナップショットごとに再計算します。固定 anchor が推移を、回転・paraphrase が一般化セットを担当します。評価項目は read-only(EVAL) で記憶に入りません。</string>
+    <string name="learning_score_composite">総合 · 上限なし</string>
+    <string name="learning_score_anchor">固定 anchor</string>
+    <string name="learning_score_rotating">回転・paraphrase 一般化</string>
+    <string name="learning_score_last">最終評価</string>
+    <string name="learning_score_subs">下位指標</string>
+    <string name="learning_score_sub_recall">想起</string>
+    <string name="learning_score_sub_reasoning">推論・一貫性</string>
+    <string name="learning_score_sub_instruction">指示実行</string>
+    <string name="learning_score_sub_adaptation">訂正反映・適応</string>
+    <string name="learning_score_sub_retention">忘却抵抗・安定性</string>
+    <string name="learning_score_measuring">測定中</string>
+    <string name="learning_score_eval_now">今評価</string>
+    <string name="learning_score_evaluating">評価中…</string>
+    <string name="learning_score_none">まだスコアがありません — 初回ベースラインを自動で測定中です。</string>
+    <string name="learning_score_qwen">推論採点</string>
+    <string name="learning_score_qwen_skipped">省略 (38 °C 以上)</string>
+    <string name="learning_score_qwen_na">N/A %1$d</string>
+    <string name="learning_score_trigger_baseline">ベースライン</string>
+    <string name="learning_score_trigger_auto">自動</string>
+    <string name="learning_score_trigger_manual">手動</string>
+    <string name="bg_score">学習スコア %1$d</string>
+    <string name="bg_score_measuring">学習スコア測定中</string>
 </resources>

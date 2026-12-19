@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">Synapse</string>
-    <string name="badge_no_llm">SNN/HDC/LSM v0.6.9 · LifeHD + reservoir · on-device teacher (no cloud)</string>
+    <string name="badge_no_llm">SNN/HDC/LSM v0.7.0 · LifeHD + reservoir · on-device teacher (no cloud)</string>
     <string name="status_empty">A spiking memory core, running offline.</string>
     <string name="hint_input">Teach the core something, or ask it back…</string>
     <string name="coming_soon">Coming soon — not wired to the core yet.</string>
@@ -283,4 +283,30 @@
     <string name="teacher_download_failed_disk">download failed — not enough storage (needs %1$s)</string>
     <string name="teacher_download_busy">a download is already running</string>
     <string name="teacher_note_load_failed">downloaded, but the engine refused the file — %1$s</string>
+
+    <!-- v0.7.0: uncapped Learning Score (iq6-20261219) -->
+    <string name="learning_score_title">Learning Score</string>
+    <string name="learning_score_sub">Uncapped and recomputed from this snapshot. A fixed anchor drives the trend; rotating paraphrases are the generalization set. Evaluation probes are read-only (EVAL) and never enter memory.</string>
+    <string name="learning_score_composite">composite · uncapped</string>
+    <string name="learning_score_anchor">fixed anchor</string>
+    <string name="learning_score_rotating">rotating generalization</string>
+    <string name="learning_score_last">last evaluation</string>
+    <string name="learning_score_subs">sub-scores</string>
+    <string name="learning_score_sub_recall">Recall</string>
+    <string name="learning_score_sub_reasoning">Reasoning &amp; consistency</string>
+    <string name="learning_score_sub_instruction">Instruction following</string>
+    <string name="learning_score_sub_adaptation">Correction &amp; adaptation</string>
+    <string name="learning_score_sub_retention">Retention &amp; stability</string>
+    <string name="learning_score_measuring">measuring</string>
+    <string name="learning_score_eval_now">Evaluate now</string>
+    <string name="learning_score_evaluating">evaluating…</string>
+    <string name="learning_score_none">No score recorded yet — the first baseline runs on its own.</string>
+    <string name="learning_score_qwen">reasoning grading</string>
+    <string name="learning_score_qwen_skipped">skipped (≥ 38 °C)</string>
+    <string name="learning_score_qwen_na">N/A %1$d</string>
+    <string name="learning_score_trigger_baseline">baseline</string>
+    <string name="learning_score_trigger_auto">auto</string>
+    <string name="learning_score_trigger_manual">manual</string>
+    <string name="bg_score">Learning Score %1$d</string>
+    <string name="bg_score_measuring">Learning Score measuring</string>
 </resources>

@@ -54,6 +54,11 @@ import com.corejbh.synapse.core.EngineMutations
 import com.corejbh.synapse.core.FileStateStore
 import com.corejbh.synapse.core.Fixtures
 import com.corejbh.synapse.core.GateResult
+import com.corejbh.synapse.core.LearningScoreBoard
+import com.corejbh.synapse.core.LearningScoreFormat
+import com.corejbh.synapse.core.LearningScoreManager
+import com.corejbh.synapse.core.LearningScoreSchema
+import com.corejbh.synapse.core.LearningSubScore
 import com.corejbh.synapse.core.SynapseCore
 import com.corejbh.synapse.core.TeacherBridge
 import com.corejbh.synapse.core.TeacherLiveStatus
@@ -102,6 +107,7 @@ fun LabScreen(
     worker: CoreWorker,
     autoRun: AutoRunHost,
     teacher: TeacherBridge,
+    learningScore: LearningScoreManager,
     deviceId: String,
     onAutoRun: () -> Unit,
     onOpenDrawer: () -> Unit,
@@ -254,6 +260,18 @@ fun LabScreen(
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = 12.dp),
         ) {
+            // ------------------------------------- 00 Learning Score (v0.7.0)
+            // The top card: the uncapped composite, the fixed-anchor trend, the
+            // rotating generalization set and the five sub-scores (`%`, n, time /
+            // 측정 중). `지금 평가` runs one evaluation read-only (originTag=EVAL).
+            LabCard(
+                index = "00",
+                title = stringResource(R.string.learning_score_title),
+                subtitle = stringResource(R.string.learning_score_sub),
+            ) {
+                LearningScoreCard(manager = learningScore)
+            }
+
             // ---------------------------------------------- ① Auto Run + BGL
             LabCard(
                 index = "01",
@@ -621,6 +639,107 @@ fun LabScreen(
             Spacer(Modifier.height(24.dp))
         }
     }
+}
+
+@Composable
+private fun LearningScoreCard(manager: LearningScoreManager) {
+    val scope = rememberCoroutineScope()
+    val state by LearningScoreBoard.state.collectAsState()
+    val evaluating by LearningScoreBoard.evaluating.collectAsState()
+    val record = state.latest
+    val measuring = stringResource(R.string.learning_score_measuring)
+    val triggerLabel = when (record?.trigger) {
+        LearningScoreSchema.TRIGGER_BASELINE -> stringResource(R.string.learning_score_trigger_baseline)
+        LearningScoreSchema.TRIGGER_AUTO -> stringResource(R.string.learning_score_trigger_auto)
+        else -> stringResource(R.string.learning_score_trigger_manual)
+    }
+
+    Row(verticalAlignment = Alignment.Bottom) {
+        Column(Modifier.weight(1f)) {
+            Text(
+                stringResource(R.string.learning_score_composite),
+                color = SynapseMuted,
+                fontSize = 10.sp,
+                fontFamily = FontFamily.Monospace,
+            )
+            Text(
+                if (record == null) measuring else "${record.composite}",
+                color = SynapseCyan,
+                fontSize = 32.sp,
+                fontFamily = FontFamily.Monospace,
+            )
+        }
+        LabButton(
+            if (evaluating) stringResource(R.string.learning_score_evaluating)
+            else stringResource(R.string.learning_score_eval_now),
+            enabled = !evaluating,
+        ) {
+            scope.launch { manager.evaluateNow() }
+        }
+    }
+
+    if (record == null) {
+        Text(
+            stringResource(R.string.learning_score_none),
+            color = SynapseMuted,
+            fontSize = 10.sp,
+            modifier = Modifier.padding(top = 6.dp),
+        )
+    } else {
+        Spacer(Modifier.height(8.dp))
+        KeyValueRow(
+            stringResource(R.string.learning_score_anchor),
+            "${record.anchorScore} (${record.anchorPassed}/${record.anchorTotal}) · " +
+                LearningScoreFormat.deltaText(record.anchorDelta),
+        )
+        KeyValueRow(
+            stringResource(R.string.learning_score_rotating),
+            "${record.rotatingPassed}/${record.rotatingTotal} · ${record.rotatingScore}",
+        )
+        KeyValueRow(
+            stringResource(R.string.learning_score_last),
+            "${formatClock(record.computedAtMs)} · $triggerLabel",
+        )
+        // v0.7.0 — the reasoning sub-score may be N/A: say why instead of hiding it.
+        if (record.qwenSkipped) {
+            KeyValueRow(
+                stringResource(R.string.learning_score_qwen),
+                stringResource(R.string.learning_score_qwen_skipped),
+            )
+        } else if (record.qwenNa > 0) {
+            KeyValueRow(
+                stringResource(R.string.learning_score_qwen),
+                stringResource(R.string.learning_score_qwen_na, record.qwenNa),
+            )
+        }
+    }
+
+    SectionLabel(stringResource(R.string.learning_score_subs))
+    for (cat in LearningSubScore.entries) {
+        val label = when (cat) {
+            LearningSubScore.RECALL -> stringResource(R.string.learning_score_sub_recall)
+            LearningSubScore.REASONING -> stringResource(R.string.learning_score_sub_reasoning)
+            LearningSubScore.INSTRUCTION -> stringResource(R.string.learning_score_sub_instruction)
+            LearningSubScore.ADAPTATION -> stringResource(R.string.learning_score_sub_adaptation)
+            LearningSubScore.RETENTION -> stringResource(R.string.learning_score_sub_retention)
+        }
+        val sub = record?.sub(cat)
+        val value = if (sub == null || sub.measuring) {
+            measuring
+        } else {
+            val text = LearningScoreFormat.subScoreText(sub, formatClock(sub.lastEvaluatedAtMs)) ?: measuring
+            if (sub.na > 0) "$text · N/A ${sub.na}" else text
+        }
+        KeyValueRow(label, value)
+    }
+}
+
+/** Local HH:mm for a record timestamp (records are wall-clock ms). */
+private fun formatClock(ms: Long): String {
+    if (ms <= 0L) return "—"
+    return runCatching {
+        java.text.SimpleDateFormat("HH:mm", java.util.Locale.getDefault()).format(java.util.Date(ms))
+    }.getOrDefault("—")
 }
 
 // --------------------------------------------------------------- small pieces

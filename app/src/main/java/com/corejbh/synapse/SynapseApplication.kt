@@ -5,9 +5,14 @@ import com.corejbh.synapse.core.ChatSendCoordinator
 import com.corejbh.synapse.core.ChatStore
 import com.corejbh.synapse.core.CoreWorker
 import com.corejbh.synapse.core.DeviceIds
+import com.corejbh.synapse.core.EvalFact
 import com.corejbh.synapse.core.FileStateStore
+import com.corejbh.synapse.core.LearningScoreManager
+import com.corejbh.synapse.core.LearningScoreStore
+import com.corejbh.synapse.core.LlamaBlindGrader
 import com.corejbh.synapse.core.PrefsKV
 import com.corejbh.synapse.core.SynapseCore
+import com.corejbh.synapse.core.SynapseEvalProbeCore
 import com.corejbh.synapse.core.SynapseTeacherCore
 import com.corejbh.synapse.core.ConfidenceCalibrator
 import com.corejbh.synapse.core.TeacherBridge
@@ -34,6 +39,9 @@ import android.os.PowerManager
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
+import java.io.File
 
 /**
  * Process-wide singletons, so the activity and the background learning service
@@ -105,6 +113,18 @@ class SynapseApplication : Application() {
     lateinit var chatSends: ChatSendCoordinator
         private set
 
+    /**
+     * v0.7.0 — the uncapped Learning Score (`[iq6-20261219]`).
+     *
+     * Created after the teacher bridge (it reads the bridge's USER_EXPLICIT
+     * facts) and the llama teacher (blind Qwen grading). The first run gets a
+     * compact 20-item baseline automatically when no score has been recorded yet.
+     */
+    lateinit var learningScore: LearningScoreManager
+        private set
+
+    private val scoreScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
     private val chatScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
     override fun onCreate() {
@@ -149,6 +169,24 @@ class SynapseApplication : Application() {
         )
         autoRun = AutoRunHost(this)
 
+        // v0.7.0 — Learning Score: atomic learning_score.json, the engine probe
+        // adapter (snapshot → probes → restore, originTag = EVAL) and the blind
+        // Qwen grader. The deterministic probe phase runs inside CoreWorker; the
+        // Qwen grading runs outside it on the score scope.
+        learningScore = LearningScoreManager(
+            probe = SynapseEvalProbeCore(core),
+            store = LearningScoreStore(File(filesDir, "learning_score.json")),
+            facts = { EvalFact.from(teacher.facts()) },
+            grader = LlamaBlindGrader(llama),
+            thermalTempC = { sampleThermal(this).batteryTempC },
+            engineSection = { block -> worker.withCore { _ -> block() } },
+            scope = scoreScope,
+        )
+        scoreScope.launch {
+            // First run with no recorded score: the compact 20-item baseline.
+            runCatching { learningScore.maybeRunBaseline() }
+        }
+
         // v0.6.9: Chat sends run on the application scope and write to ChatStore
         // whether or not ChatScreen is mounted. The reply policy's sentences and
         // the fallback/echo lines come from the same string resources.
@@ -159,6 +197,11 @@ class SynapseApplication : Application() {
             strings = chatSendStrings(applicationContext),
             runner = chatTurnRunner(core, worker, teacher, teacherEngine, sentences),
         )
+    }
+
+    override fun onTerminate() {
+        scoreScope.cancel()
+        super.onTerminate()
     }
 
     /**

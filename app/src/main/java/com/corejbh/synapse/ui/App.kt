@@ -167,6 +167,7 @@ fun SynapseApp(
                         worker = worker,
                         autoRun = autoRun,
                         teacher = app.teacher,
+                        learningScore = app.learningScore,
                         deviceId = app.deviceId,
                         onAutoRun = { startAutoRun() },
                         onOpenDrawer = { scope.launch { drawerState.open() } },

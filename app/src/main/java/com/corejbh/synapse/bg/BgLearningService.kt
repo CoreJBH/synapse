@@ -39,6 +39,9 @@ import com.corejbh.synapse.core.GuardDecision
 import com.corejbh.synapse.core.GuardMode
 import com.corejbh.synapse.core.GuardStateMachine
 import com.corejbh.synapse.core.LearningCommandPlan
+import com.corejbh.synapse.core.LearningScoreBoard
+import com.corejbh.synapse.core.LearningScoreFormat
+import com.corejbh.synapse.core.LearningScoreManager
 import com.corejbh.synapse.core.NotificationPalette
 import com.corejbh.synapse.core.TeacherTurnFlow
 import com.corejbh.synapse.core.ThermalSample
@@ -193,6 +196,22 @@ class BgLearningService : Service() {
     /** OFF -> ON race guard: only the newest start session may stop the service. */
     private val gate = BgSessionGate()
 
+    /**
+     * v0.7.0 — the uncapped Learning Score: its composite fills the card detail
+     * (`학습 점수 142 · …`) and the background auto-eval is offered at the end of
+     * a Wake-Sleep cycle (charging + idle + state hash changed, max 2/day).
+     */
+    private lateinit var learningScore: LearningScoreManager
+
+    /** Last card line, so a committed evaluation can repaint the card immediately. */
+    @Volatile
+    private var lastCardState: String = ""
+    @Volatile
+    private var lastCardDetail: String = ""
+
+    /** Registered on [LearningScoreBoard]; fires after every committed evaluation. */
+    private val scoreObserver: () -> Unit = { mainHandler.post { refreshCardScore() } }
+
     /** The newest `onStartCommand` session (generation + startId), swapped as one reference. */
     @Volatile
     private var session: BgSession? = null
@@ -229,6 +248,29 @@ class BgLearningService : Service() {
                 )
             },
         )
+        learningScore = app.learningScore
+        // v0.7.0 — repaint the card the moment an evaluation (manual, baseline
+        // or auto) commits, so `학습 점수 142` replaces `측정 중` at once.
+        LearningScoreBoard.observer = scoreObserver
+    }
+
+    /** Repaint the foreground card with the latest Learning Score, if it is ours. */
+    private fun refreshCardScore() {
+        if (!foreground || runHost) return
+        val state = lastCardState
+        if (state.isEmpty()) return
+        runCatching {
+            getSystemService(NotificationManager::class.java)
+                .notify(NOTIFICATION_ID, buildNotification(state, lastCardDetail))
+        }
+    }
+
+    /** `학습 점수 142 · run 100 ms · rest 1000 ms · #7` — or `학습 점수 측정 중 · …`. */
+    private fun withScore(detail: String): String {
+        val record = LearningScoreBoard.state.value.latest
+        val score = if (record != null) getString(R.string.bg_score, record.composite)
+        else getString(R.string.bg_score_measuring)
+        return LearningScoreFormat.notificationDetail(score, detail)
     }
 
     /**
@@ -372,6 +414,7 @@ class BgLearningService : Service() {
     override fun onDestroy() {
         stopLoop()
         foreground = false
+        if (LearningScoreBoard.observer === scoreObserver) LearningScoreBoard.observer = null
         scope.cancel()
         super.onDestroy()
     }
@@ -727,6 +770,7 @@ class BgLearningService : Service() {
         var total = 0
         val teachNow = BgDuty.teachesOn(cycleIndex)
         val teacher = SynapseApplication.of(this).teacher
+        var stateHashNow = 0L
         worker.withCore { core ->
             val budgetNs = decision.runMs * 1_000_000L
             var t0 = System.nanoTime()
@@ -751,6 +795,9 @@ class BgLearningService : Service() {
                 }
                 core.save()
             }
+            // v0.7.0 — the engine state hash for the Learning Score auto-eval
+            // dedupe: only a changed state earns a background evaluation.
+            stateHashNow = core.stateHash()
         }
         val cycle = if (teachNow) BgCycle(serial, hits, total) else null
         lastCycle = cycle ?: lastCycle
@@ -779,6 +826,19 @@ class BgLearningService : Service() {
         // at `run 100 ms / rest 1000 ms` while the judge runs.
         if (!runHost && !stopping && ::teacherDrain.isInitialized) {
             teacherDrain.afterCycle(decision, finishedCycle) { stopping || runHost }
+        }
+        // v0.7.0 — the Wake-Sleep cycle end: offer the auto-eval. The schedule
+        // (charging + idle + state hash changed, max 2/day) lives in
+        // LearningScoreScheduler and is pure; a no-op returns at once.
+        if (!runHost && !stopping && ::learningScore.isInitialized) {
+            runCatching {
+                learningScore.afterWakeSleepCycle(
+                    mode = decision.mode,
+                    charging = sample.charging,
+                    idle = !sample.screenOn,
+                    stateHash = stateHashNow,
+                )
+            }
         }
     }
 
@@ -829,7 +889,7 @@ class BgLearningService : Service() {
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_stat_synapse)
             .setContentTitle(getString(R.string.bg_notification_title, state))
-            .setContentText(detail)
+            .setContentText(withScore(detail))
             // Colorized like PocketCore's node card, one step further towards
             // cyan: the system paints the whole card with this colour and puts
             // its own white text on top, so Learning glows deep teal while
@@ -854,6 +914,8 @@ class BgLearningService : Service() {
         // A learning cycle that was already in flight when the Auto Run took the
         // card over must not paint "Learning" over the run's own card.
         if (runHost) return
+        lastCardState = state
+        lastCardDetail = detail
         val nm = getSystemService(NotificationManager::class.java)
         nm.notify(NOTIFICATION_ID, buildNotification(state, detail))
     }
@@ -863,6 +925,8 @@ class BgLearningService : Service() {
         detail: String = getString(R.string.bg_starting),
         pause: Boolean = true,
     ) {
+        lastCardState = state
+        lastCardDetail = detail
         val n = buildNotification(state, detail, pause)
         // specialUse exists from API 34 (Android 14); below that the manifest
         // type is not enforced and the two-argument call uses the defaults.

@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">Synapse</string>
-    <string name="badge_no_llm">SNN/HDC/LSM v0.6.9 · LifeHD + 리저버 · 온디바이스 교사 (클라우드 없음)</string>
+    <string name="badge_no_llm">SNN/HDC/LSM v0.7.0 · LifeHD + 리저버 · 온디바이스 교사 (클라우드 없음)</string>
     <string name="status_empty">오프라인으로 도는 스파이킹 기억 코어.</string>
     <string name="hint_input">코어에 무언가 가르쳐 보거나, 기억을 되물어 보세요…</string>
     <string name="coming_soon">준비 중입니다 — 아직 코어에 연결되지 않았습니다.</string>
@@ -283,4 +283,30 @@
     <string name="teacher_download_failed_disk">다운로드 실패 — 저장 공간이 부족합니다 (필요 %1$s)</string>
     <string name="teacher_download_busy">이미 다운로드가 진행 중입니다</string>
     <string name="teacher_note_load_failed">다운로드는 끝났지만 엔진이 파일을 거부했습니다 — %1$s</string>
+
+    <!-- v0.7.0: 상한 없는 학습 점수 (iq6-20261219) -->
+    <string name="learning_score_title">학습 점수</string>
+    <string name="learning_score_sub">상한 없이 이 스냅샷에서 다시 계산합니다. 고정 anchor가 추이를, 회전·paraphrase가 암기 방지·일반화 세트를 맡습니다. 평가 문항은 read-only(EVAL)라 기억에 들어가지 않습니다.</string>
+    <string name="learning_score_composite">종합 · 상한 없음</string>
+    <string name="learning_score_anchor">고정 anchor</string>
+    <string name="learning_score_rotating">회전·paraphrase 일반화</string>
+    <string name="learning_score_last">마지막 평가</string>
+    <string name="learning_score_subs">하위 지표</string>
+    <string name="learning_score_sub_recall">회상</string>
+    <string name="learning_score_sub_reasoning">추론·일관성</string>
+    <string name="learning_score_sub_instruction">지시 수행</string>
+    <string name="learning_score_sub_adaptation">교정 반영·적응</string>
+    <string name="learning_score_sub_retention">망각 저항·안정성</string>
+    <string name="learning_score_measuring">측정 중</string>
+    <string name="learning_score_eval_now">지금 평가</string>
+    <string name="learning_score_evaluating">평가 중…</string>
+    <string name="learning_score_none">아직 기록된 점수가 없어요 — 첫 기준선을 자동으로 잽니다.</string>
+    <string name="learning_score_qwen">추론 채점</string>
+    <string name="learning_score_qwen_skipped">생략 (38 °C 이상)</string>
+    <string name="learning_score_qwen_na">N/A %1$d</string>
+    <string name="learning_score_trigger_baseline">기준선</string>
+    <string name="learning_score_trigger_auto">자동</string>
+    <string name="learning_score_trigger_manual">수동</string>
+    <string name="bg_score">학습 점수 %1$d</string>
+    <string name="bg_score_measuring">학습 점수 측정 중</string>
 </resources>
