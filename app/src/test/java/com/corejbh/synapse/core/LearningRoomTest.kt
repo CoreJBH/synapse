@@ -48,10 +48,26 @@ import java.nio.file.Files
  *   - a v1 `learning_room.json` is migrated once (`v` 1 → 2): `seenIds` reset to
  *     `learnedIds` and the cursor rewound so rejected items (`day1`/`gen` exact)
  *     are re-evaluated once and learned ids are never taught twice;
- *   - the `[SYNAPSE-REPORT] device=… v=0.7.4-teacher total=… learned=[…] skipped=[…]`
- *     POST after new items, best-effort, dropped by the filter (who=Synapse too);
+ *   - the `[SYNAPSE-REPORT] device=… v=0.7.5-teacher total=… learned=[…] skipped=[…]`
+ *     POST after new items, dropped by the filter;
  *   - the 15-minute OS JobScheduler job (`LearningRoomSyncJobService`) and the
  *     app-start background sync.
+ *
+ * v0.7.5 adds (group ⑩ below):
+ *   - the report is posted as `who="Stein"` (`LearningRoomSchema.REPORT_WHO`) and a
+ *     `[SYNAPSE-REPORT]` body from `Stein` is still `DROP_ECHO` (the filter checks
+ *     the app marker before the speaker whitelist); a normal `Stein` item stays
+ *     `TEAM`;
+ *   - an Apps Script POST body `{"ok":false,"error":"bad who"}` (HTTP 200) is a
+ *     failure, with the error sanitized (no key/URL/token); empty/HTML/ok:true
+ *     bodies stay accepted;
+ *   - `pendingReport` / `lastReportAtMs` / `lastReportError` persist in
+ *     `learning_room.json`: built and saved before the POST, kept + error recorded
+ *     on failure (sync error/backoff untouched), retried by the next sync even
+ *     with no new messages, cleared once so it is never posted twice; a phone at
+ *     `totalLearned > 0 && lastReportAtMs == 0` gets one initial catch-up report;
+ *   - `LearningRoomUiState.hasPendingReport` / `lastReportAtMs` / `lastReportError`
+ *     and the Lab `보고` row (`learning_room_report_label`).
  */
 class LearningRoomTest {
 
@@ -951,6 +967,10 @@ class LearningRoomTest {
             lastError = "io: SocketTimeoutException",
             consecutiveFailures = 2,
             totalLearned = 7,
+            // v0.7.5 — the pending report and its last outcome survive the round trip.
+            pendingReport = "[SYNAPSE-REPORT] device=A1B2C3 v=0.7.5-teacher total=7 learned=[seed-001] skipped=[]",
+            lastReportAtMs = 1_766_112_002_000L,
+            lastReportError = "http 200 (bad who)",
         )
         assertTrue(st.save(state))
         assertEquals(state, st.load())
@@ -958,6 +978,20 @@ class LearningRoomTest {
         val raw = st.readRaw()!!
         assertTrue(raw.startsWith("{\"v\":2"))
         assertTrue(raw.contains("\"lastSeenTime\":\"2026-12-19 14:07:40\""))
+        assertTrue(raw.contains("\"pendingReport\":\"[SYNAPSE-REPORT]"))
+        assertTrue(raw.contains("\"lastReportAtMs\":1766112002000"))
+        assertTrue(raw.contains("\"lastReportError\":\"http 200 (bad who)\""))
+
+        // A 0.7.4 file (v2 without the report fields) loads with report defaults.
+        File(dir, "learning_room.json").writeText(
+            "{\"v\":2,\"lastSeenTime\":\"t\",\"seenIds\":[\"a\"],\"learnedIds\":[\"a\"],\"totalLearned\":16}",
+            Charsets.UTF_8,
+        )
+        val old = st.load()
+        assertEquals("", old.pendingReport)
+        assertEquals(0L, old.lastReportAtMs)
+        assertEquals("", old.lastReportError)
+        assertEquals(16, old.totalLearned)
 
         // Corrupt or missing file → fresh state, no crash.
         File(dir, "learning_room.json").writeText("{\"v\":2,\"lastSeenTime\":")
@@ -1593,39 +1627,45 @@ class LearningRoomTest {
 
     @Test
     fun synapseReportFormatPayloadAndFilterDropArePinned() {
-        val body = LearningRoomReport.body("A1B2C3", "0.7.4-teacher", 7, listOf("id1", "id2"), listOf("id3"))
+        val body = LearningRoomReport.body("A1B2C3", "0.7.5-teacher", 7, listOf("id1", "id2"), listOf("id3"))
         assertEquals(
-            "[SYNAPSE-REPORT] device=A1B2C3 v=0.7.4-teacher total=7 learned=[id1,id2] skipped=[id3]",
+            "[SYNAPSE-REPORT] device=A1B2C3 v=0.7.5-teacher total=7 learned=[id1,id2] skipped=[id3]",
             body,
         )
         assertEquals(
-            "[SYNAPSE-REPORT] device=A1B2C3 v=0.7.4-teacher total=0 learned=[] skipped=[]",
-            LearningRoomReport.body("A1B2C3", "0.7.4-teacher", 0, emptyList(), emptyList()),
+            "[SYNAPSE-REPORT] device=A1B2C3 v=0.7.5-teacher total=0 learned=[] skipped=[]",
+            LearningRoomReport.body("A1B2C3", "0.7.5-teacher", 0, emptyList(), emptyList()),
         )
-        assertEquals("Synapse", LearningRoomReport.WHO)
-        assertFalse(LearningRoomReport.WHO in LearningRoomSchema.TEAM)
-        assertEquals("0.7.4-teacher", com.corejbh.synapse.BuildConfig.VERSION_NAME)
+        // v0.7.5 — the report is posted as Stein (Apps Script says `bad who` for Synapse).
+        assertEquals("Stein", LearningRoomSchema.REPORT_WHO)
+        assertEquals("Stein", LearningRoomReport.WHO)
+        assertTrue(LearningRoomReport.WHO in LearningRoomSchema.TEAM)
+        assertEquals("0.7.5-teacher", com.corejbh.synapse.BuildConfig.VERSION_NAME)
 
-        // The POST JSON Apps Script expects: key, who=Synapse, the room's speech
+        // The POST JSON Apps Script expects: key, who=Stein, the room's speech
         // kind, and the report body.
         val json = LearningRoomReport.payload("ct-TEST-KEY", "rmxtxmsjt34", body)
         val root = RoomJson.parse(json) as Map<*, *>
         assertEquals("ct-TEST-KEY", root["key"])
-        assertEquals("Synapse", root["who"])
+        assertEquals("Stein", root["who"])
         assertEquals("GRP·rmxtxmsjt34·발언", root["kind"])
         assertEquals(body, root["body"])
         assertEquals("GRP·otheroom99·발언", (RoomJson.parse(LearningRoomReport.payload("k", "otheroom99", body)) as Map<*, *>)["kind"])
 
-        // The filter drops the report by its [SYNAPSE-REPORT] marker whoever the
-        // sender is (and who=Synapse is not in the whitelist either) → never re-learned.
-        val report = roomMsg("2026-12-19 18:40:00", "Synapse", body)
+        // The filter drops the report by its [SYNAPSE-REPORT] marker BEFORE the
+        // speaker whitelist — even though Stein IS a whitelisted speaker now, a
+        // report body from Stein is DROP_ECHO (never TEAM, never re-learned).
+        val report = roomMsg("2026-12-19 18:40:00", "Stein", body)
         assertEquals(RoomDisposition.DROP_ECHO, LearningRoomFilter.classify(report))
+        assertEquals(RoomDisposition.DROP_ECHO, LearningRoomFilter.classify(report.copy(who = "Synapse")))
         assertEquals(RoomDisposition.DROP_ECHO, LearningRoomFilter.classify(report.copy(who = "Iris")))
-        assertEquals(RoomDisposition.DROP_ECHO, LearningRoomFilter.classify(report.copy(who = "Stein")))
         assertEquals(RoomDisposition.DROP_ECHO, LearningRoomFilter.classify(report.copy(who = "전병헌")))
-        assertEquals(RoomDisposition.DROP_ECHO, LearningRoomFilter.classify(roomMsg("t", "Synapse", body + " " + teachBody("x"))))
-        // A report body is never a teach item, and a Synapse message without the
-        // marker is dropped by the speaker whitelist.
+        assertEquals(RoomDisposition.DROP_ECHO, LearningRoomFilter.classify(roomMsg("t", "Stein", body + " " + teachBody("x"))))
+        // The marker is what blocks it: the same Stein WITHOUT the marker is a
+        // normal TEAM speaker, and a [SYN-TEACH] item from Stein is TEAM_TEACH.
+        assertEquals(RoomDisposition.TEAM, LearningRoomFilter.classify(roomMsg("t", "Stein", "그냥 잡담")))
+        assertEquals(RoomDisposition.TEAM, LearningRoomFilter.classify(roomMsg("t", "Stein", teachBody("x", by = "stein"))))
+        // A report body is never a teach item, and an unknown speaker is dropped.
         assertTrue(LearningRoomProtocol.parse(body) is TeachParse.Untagged)
         assertEquals(RoomDisposition.DROP_SPEAKER, LearningRoomFilter.classify(roomMsg("t", "Synapse", teachBody("x"))))
     }
@@ -1691,12 +1731,16 @@ class LearningRoomTest {
         assertEquals(LearningRoomSchema.ENDPOINT, url1)
         val root1 = RoomJson.parse(json1) as Map<*, *>
         assertEquals(key, root1["key"])
-        assertEquals("Synapse", root1["who"])
+        assertEquals("Stein", root1["who"])
         assertEquals("GRP·rmxtxmsjt34·발언", root1["kind"])
         assertEquals(
-            "[SYNAPSE-REPORT] device=A1B2C3 v=0.7.4-teacher total=1 learned=[day1-004] skipped=[]",
+            "[SYNAPSE-REPORT] device=A1B2C3 v=0.7.5-teacher total=1 learned=[day1-004] skipped=[]",
             root1["body"],
         )
+        // v0.7.5 — the accepted report is cleared and stamped; nothing left pending.
+        assertEquals("", st.load().pendingReport)
+        assertEquals(now, st.load().lastReportAtMs)
+        assertEquals("", st.load().lastReportError)
         // The key never lands in the state file or the UI state.
         assertFalse(File(dir, "learning_room.json").readText(Charsets.UTF_8).contains(key))
         assertFalse(LearningRoomBoard.state.value.toString().contains(key))
@@ -1709,11 +1753,12 @@ class LearningRoomTest {
         runBlocking { manager.syncNow()?.join() }
         assertEquals(2, poster.posts.size)
         val body2 = (RoomJson.parse(poster.posts[1].second) as Map<*, *>)["body"]
-        assertEquals("[SYNAPSE-REPORT] device=A1B2C3 v=0.7.4-teacher total=1 learned=[] skipped=[gen-fail]", body2)
+        assertEquals("[SYNAPSE-REPORT] device=A1B2C3 v=0.7.5-teacher total=1 learned=[] skipped=[gen-fail]", body2)
         assertEquals(1, st.load().totalLearned)
+        assertEquals(now, st.load().lastReportAtMs)
 
-        // 3) The POST fails → best effort: the sync itself still succeeds and
-        // counts nothing as a sync failure (no backoff, no lastError).
+        // 3) The POST fails → the sync itself still succeeds (no backoff, no
+        // lastError), but the report stays PENDING with the sanitized error.
         now += 60_000L
         val m3 = roomMsg("2026-12-19 18:23:30", "Kaya", teachBody("gen-ok", by = "kaya", q = "하루는 몇 시간인가? 숫자만 답하라.", a = "24", check = "contains"))
         fetcher.fn = { roomJson(m1, m2, m3) }
@@ -1726,28 +1771,378 @@ class LearningRoomTest {
         assertEquals(0, st.load().consecutiveFailures)
         assertEquals("2026-12-19 18:23:30", st.load().lastSeenTime)
         assertEquals("", LearningRoomBoard.state.value.lastError)
+        val pendingAfterFail = st.load().pendingReport
+        assertEquals(
+            "[SYNAPSE-REPORT] device=A1B2C3 v=0.7.5-teacher total=2 learned=[gen-ok] skipped=[]",
+            pendingAfterFail,
+        )
+        assertEquals("io: RuntimeException", st.load().lastReportError)
+        assertEquals(now - 60_000L, st.load().lastReportAtMs) // the last ACCEPTED report
+        assertTrue(LearningRoomBoard.state.value.hasPendingReport)
+        assertEquals("io: RuntimeException", LearningRoomBoard.state.value.lastReportError)
         poster.fail = false
 
-        // 4) No new items → no report POST.
+        // 4) No new items, but the pending report is retried and now accepted →
+        // posted once, then cleared (lastReportAtMs moves, the error goes away).
         now += 60_000L
         runBlocking { manager.syncNow()?.join() }
-        assertEquals(3, poster.attempts)
+        assertEquals(4, poster.attempts)
+        assertEquals(3, poster.posts.size)
+        assertEquals(pendingAfterFail, (RoomJson.parse(poster.posts[2].second) as Map<*, *>)["body"])
+        assertEquals("", st.load().pendingReport)
+        assertEquals(now, st.load().lastReportAtMs)
+        assertEquals("", st.load().lastReportError)
+        assertFalse(LearningRoomBoard.state.value.hasPendingReport)
+        assertEquals("", LearningRoomBoard.state.value.lastReportError)
+        assertEquals(now, LearningRoomBoard.state.value.lastReportAtMs)
 
-        // 5) The room's own [SYNAPSE-REPORT] post comes back in the next GET: the
-        // filter drops it, it adds no ids, so it can never trigger another report.
+        // 5) Nothing pending and no new items → no further POST (no duplicate).
+        now += 60_000L
+        runBlocking { manager.syncNow()?.join() }
+        assertEquals(4, poster.attempts)
+
+        // 6) The room's own [SYNAPSE-REPORT] post (who Stein) comes back in the
+        // next GET: the filter drops it (DROP_ECHO before the speaker whitelist),
+        // it adds no ids, so it can never trigger another report.
         now += 60_000L
         val reportMsg = roomMsg(
-            "2026-12-19 18:24:00", "Synapse",
-            "[SYNAPSE-REPORT] device=A1B2C3 v=0.7.4-teacher total=2 learned=[gen-ok] skipped=[]",
+            "2026-12-19 18:24:00", "Stein",
+            "[SYNAPSE-REPORT] device=A1B2C3 v=0.7.5-teacher total=2 learned=[gen-ok] skipped=[]",
         )
         fetcher.fn = { roomJson(m1, m2, m3, reportMsg) }
         runBlocking { manager.syncNow()?.join() }
-        assertEquals(3, poster.attempts)
+        assertEquals(4, poster.attempts)
         assertEquals(2, st.load().totalLearned)
         assertEquals(1, st.load().lastSkipped) // the report message, dropped
         assertEquals("", st.load().lastError)
         assertEquals(0, st.load().consecutiveFailures)
         assertEquals("2026-12-19 18:24:00", st.load().lastSeenTime)
+        scope.cancel()
+    }
+
+    // ------------------------------------------------- v0.7.5 report fixes
+
+    @Test
+    fun postResponseOkFalseIsADetectedFailureWithSanitizedError() {
+        // Apps Script says `bad who` / `bad key` as HTTP 200 {"ok":false,"error":…}.
+        assertEquals(
+            LearningRoomPostParse.Rejected("bad who"),
+            LearningRoomReport.parsePostResponse("{\"ok\":false,\"error\":\"bad who\"}"),
+        )
+        assertEquals(
+            LearningRoomPostParse.Rejected("bad who"),
+            LearningRoomReport.parsePostResponse("  \uFEFF{\"ok\":false,\"error\":\"bad who\"}\n"),
+        )
+        // No error text → still rejected, named `error`.
+        assertEquals(
+            LearningRoomPostParse.Rejected("error"),
+            LearningRoomReport.parsePostResponse("{\"ok\":false}"),
+        )
+        // The key / URL / token inside the server's error never survives.
+        val key = "ct-" + "SECRET".repeat(4) + "0000"
+        val rejected = LearningRoomReport.parsePostResponse(
+            "{\"ok\":false,\"error\":\"bad $key at https://script.google.com/macros/s/AKfy/exec\"}",
+        )
+        assertTrue(rejected is LearningRoomPostParse.Rejected)
+        val err = (rejected as LearningRoomPostParse.Rejected).error
+        assertFalse(err.contains(key))
+        assertFalse(err.contains("https://"))
+        assertFalse(err.contains("script.google.com"))
+        assertTrue(err.length <= LearningRoomResponse.SERVER_ERROR_MAX_CHARS)
+        assertTrue(err.contains("bad"))
+
+        // Normal 2xx/3xx bodies stay accepted: 302 without a body, an HTML
+        // hand-off page, ok:true, JSON without `ok`, and non-JSON text.
+        assertEquals(LearningRoomPostParse.Accepted, LearningRoomReport.parsePostResponse(""))
+        assertEquals(LearningRoomPostParse.Accepted, LearningRoomReport.parsePostResponse("  \n\t "))
+        assertEquals(LearningRoomPostParse.Accepted, LearningRoomReport.parsePostResponse("<html><body>Moved</body></html>"))
+        assertEquals(LearningRoomPostParse.Accepted, LearningRoomReport.parsePostResponse("{\"ok\":true}"))
+        assertEquals(LearningRoomPostParse.Accepted, LearningRoomReport.parsePostResponse("{\"result\":\"ok\"}"))
+        assertEquals(LearningRoomPostParse.Accepted, LearningRoomReport.parsePostResponse("OK"))
+
+        // A rejected body becomes a LearningRoomHttpException(200, sanitized) when
+        // thrown by HttpLearningRoomPoster, and the manager records it as the
+        // report error, never as a sync failure.
+        val posterSrc = File("src/main/java/com/corejbh/synapse/core/LearningRoomManager.kt").readText()
+        assertTrue(posterSrc.contains("LearningRoomReport.parsePostResponse(body)"))
+        assertTrue(posterSrc.contains("throw LearningRoomHttpException(status, parsed.error)"))
+        val ex = LearningRoomHttpException(200, "bad who")
+        assertEquals("http 200 (bad who)", ex.message)
+    }
+
+    /** A one-socket-at-a-time loopback HTTP server (java.net only — unit tests see android.jar). */
+    private class TinyHttpServer(
+        @Volatile var status: Int,
+        @Volatile var body: String,
+    ) : AutoCloseable {
+        private val socket = java.net.ServerSocket(0, 4, java.net.InetAddress.getByName("127.0.0.1"))
+        val port: Int get() = socket.localPort
+        private val thread = Thread {
+            while (!socket.isClosed) {
+                try {
+                    socket.accept().use { c ->
+                        val input = c.getInputStream().buffered()
+                        val header = StringBuilder()
+                        while (!header.endsWith("\r\n\r\n")) {
+                            val b = input.read()
+                            if (b < 0) break
+                            header.append(b.toChar())
+                        }
+                        val length = Regex("(?i)content-length:\\s*(\\d+)")
+                            .find(header.toString())?.groupValues?.get(1)?.toIntOrNull() ?: 0
+                        var read = 0
+                        val buf = ByteArray(4096)
+                        while (read < length) {
+                            val n = input.read(buf, 0, minOf(buf.size, length - read))
+                            if (n < 0) break
+                            read += n
+                        }
+                        val bytes = body.toByteArray(Charsets.UTF_8)
+                        val reason = if (status == 200) "OK" else "Found"
+                        val head = "HTTP/1.1 $status $reason\r\nContent-Length: ${bytes.size}\r\nConnection: close\r\n\r\n"
+                        val out = c.getOutputStream()
+                        out.write(head.toByteArray(Charsets.US_ASCII))
+                        out.write(bytes)
+                        out.flush()
+                    }
+                } catch (_: Throwable) {
+                    if (socket.isClosed) return@Thread
+                }
+            }
+        }.apply { isDaemon = true; start() }
+
+        override fun close() {
+            runCatching { socket.close() }
+        }
+    }
+
+    @Test
+    fun httpLearningRoomPosterTreatsAnOkFalseBodyAsFailureAndEmptyOrHtmlAsSuccess() {
+        // A loopback HTTP server so the real HttpLearningRoomPoster runs: HTTP 200
+        // with {"ok":false,"error":"bad who"} must throw, a 302 with no body and
+        // an HTML page must be accepted.
+        val server = TinyHttpServer(
+            status = 200,
+            body = "{\"ok\":false,\"error\":\"bad who\"}",
+        )
+        try {
+            val url = "http://127.0.0.1:" + server.port + "/exec"
+            val poster = HttpLearningRoomPoster(connectTimeoutMs = 5_000, readTimeoutMs = 5_000)
+            val json = LearningRoomReport.payload("ct-TEST-KEY", "rmxtxmsjt34", "[SYNAPSE-REPORT] x")
+
+            // HTTP 200 {"ok":false,"error":"bad who"} → failure with the sanitized error.
+            val failed = runCatching { poster.post(url, json) }.exceptionOrNull()
+            assertTrue("expected LearningRoomHttpException, got $failed", failed is LearningRoomHttpException)
+            failed as LearningRoomHttpException
+            assertEquals(200, failed.status)
+            assertEquals("bad who", failed.detail)
+            assertEquals("http 200 (bad who)", failed.message)
+            assertFalse(failed.message!!.contains("ct-TEST-KEY"))
+
+            // ok:false without an error → detail `error`.
+            server.body = "{\"ok\":false}"
+            val noError = runCatching { poster.post(url, json) }.exceptionOrNull() as? LearningRoomHttpException
+            assertEquals("error", noError?.detail)
+
+            // The server error echoes the key/URL → they are redacted before the detail.
+            val echoKey = "ct-" + "TESTSECRET".repeat(3)
+            server.body = "{\"ok\":false,\"error\":\"bad $echoKey https://x.test/exec\"}"
+            val echoed = runCatching { poster.post(url, json) }.exceptionOrNull() as? LearningRoomHttpException
+            assertNotNull(echoed)
+            assertFalse(echoed!!.detail.contains("TESTSECRET"))
+            assertFalse(echoed.detail.contains("https"))
+            assertFalse(echoed.message!!.contains("TESTSECRET"))
+
+            // 200 {"ok":true} → accepted.
+            server.body = "{\"ok\":true}"
+            assertEquals("{\"ok\":true}", poster.post(url, json))
+
+            // 302 with no body (Apps Script's stored-then-redirect) → accepted.
+            server.status = 302
+            server.body = ""
+            assertEquals("", poster.post(url, json))
+
+            // 200 with an HTML page → still accepted (not a JSON ok:false error).
+            server.status = 200
+            server.body = "<html><body>OK</body></html>"
+            assertTrue(poster.post(url, json).startsWith("<html>"))
+        } finally {
+            server.close()
+        }
+    }
+
+    @Test
+    fun pendingReportIsSavedBeforePostRetriedAfterFailureAndClearedOnce() {
+        val dir = tempDir()
+        val kv = MapKV()
+        val key = "ct-TEST-ONLY-075"
+        kv.putString(LearningRoomConfigKeys.KEY_SERVER, key)
+        val st = store(dir)
+        val engine = FakeEngine()
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        var now = 10_000L
+
+        // The poster sees what is on disk at the moment of the POST: the pending
+        // report must already be persisted BEFORE the network call.
+        val seen = mutableListOf<String>()
+        val pendingAtPost = mutableListOf<String>()
+        var fail = true
+        var throwStatus = 0
+        val poster = object : LearningRoomPoster {
+            override fun post(url: String, json: String): String {
+                val root = RoomJson.parse(json) as Map<*, *>
+                seen += root["body"] as String
+                pendingAtPost += st.load().pendingReport
+                assertEquals("Stein", root["who"])
+                if (fail) {
+                    if (throwStatus > 0) throw LearningRoomHttpException(throwStatus, "bad who")
+                    throw java.io.IOException("offline")
+                }
+                return "{\"ok\":true}"
+            }
+        }
+        val fetcher = ScriptedFetcher { roomJson() }
+        val manager = LearningRoomManager(
+            kv = kv, store = st,
+            syncer = LearningRoomSyncer(st, engine),
+            fetcher = fetcher, scope = scope, clock = { now },
+            poster = poster,
+            deviceShortId = { "A1B2C3" },
+        )
+        val m1 = roomMsg("2026-12-19 19:00:00", "Gilbert", teachBody("p-1", by = "gilbert"))
+        fetcher.fn = { roomJson(m1) }
+
+        // 1) New item → pendingReport built and saved, then POST attempts: HTTP
+        // 200 {"ok":false,"error":"bad who"} → failure. Pending stays, error noted,
+        // the sync itself is clean (no lastError, no backoff count).
+        engine.session.nextScorePpm = 800_000
+        engine.session.nextLabel = null
+        fail = true
+        throwStatus = 200
+        runBlocking { manager.syncNow()?.join() }
+        val body1 = "[SYNAPSE-REPORT] device=A1B2C3 v=0.7.5-teacher total=1 learned=[p-1] skipped=[]"
+        assertEquals(listOf(body1), seen)
+        assertEquals(listOf(body1), pendingAtPost) // saved before POST
+        assertEquals(body1, st.load().pendingReport)
+        assertEquals("http 200 (bad who)", st.load().lastReportError)
+        assertEquals(0L, st.load().lastReportAtMs)
+        assertEquals("", st.load().lastError)
+        assertEquals(0, st.load().consecutiveFailures)
+        // And it survives a fresh store instance (on disk, not in memory).
+        assertEquals(body1, LearningRoomStore(File(dir, "learning_room.json")).load().pendingReport)
+        // UI state exposes the pending report and its error.
+        val ui1 = LearningRoomBoard.state.value
+        assertTrue(ui1.hasPendingReport)
+        assertEquals("http 200 (bad who)", ui1.lastReportError)
+        assertEquals(0L, ui1.lastReportAtMs)
+        assertEquals("", ui1.lastError)
+
+        // 2) Next sync brings no new messages (fresh is empty) → the pending
+        // report is still retried, this time accepted (empty-body 2xx).
+        now += 300_000L
+        fail = false
+        runBlocking { manager.syncNow()?.join() }
+        assertEquals(listOf(body1, body1), seen)
+        assertEquals("", st.load().pendingReport)
+        assertEquals(now, st.load().lastReportAtMs)
+        assertEquals("", st.load().lastReportError)
+        assertEquals("", st.load().lastError)
+        val ui2 = LearningRoomBoard.state.value
+        assertFalse(ui2.hasPendingReport)
+        assertEquals(now, ui2.lastReportAtMs)
+        assertEquals("", ui2.lastReportError)
+
+        // 3) Nothing pending, no new items → no further POST (never posted twice).
+        val sentAt = st.load().lastReportAtMs
+        now += 300_000L
+        runBlocking { manager.syncNow()?.join() }
+        assertEquals(2, seen.size)
+        assertEquals(sentAt, st.load().lastReportAtMs)
+        scope.cancel()
+    }
+
+    @Test
+    fun initialCatchUpReportForItemsLearnedBeforeTheUpgradeAndUiStateExposure() {
+        val dir = tempDir()
+        val kv = MapKV()
+        val key = "ct-TEST-ONLY-075B"
+        kv.putString(LearningRoomConfigKeys.KEY_SERVER, key)
+        val st = store(dir)
+        val engine = FakeEngine()
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        var now = 50_000L
+
+        // A 0.7.4 phone: 16 items learned, report never accepted (no report
+        // fields in its v2 file), cursor already at the end of the room.
+        val ids = (1..16).map { "day1-" + it.toString().padStart(3, '0') }
+        val legacy = "{\"v\":2,\"lastSeenTime\":\"2026-12-19 18:30:00\",\"recentHashes\":[]," +
+            "\"seenIds\":[\"${ids.joinToString("\",\"")}\"],\"learnedIds\":[\"${ids.joinToString("\",\"")}\"]," +
+            "\"lastAttemptAtMs\":1,\"lastSuccessAtMs\":1,\"lastLearned\":16,\"lastSkipped\":0," +
+            "\"lastError\":\"\",\"consecutiveFailures\":0,\"totalLearned\":16}"
+        File(dir, "learning_room.json").writeText(legacy, Charsets.UTF_8)
+        val loaded = st.load()
+        assertEquals(16, loaded.totalLearned)
+        assertEquals(0L, loaded.lastReportAtMs)
+        assertEquals("", loaded.pendingReport)
+
+        val bodies = mutableListOf<String>()
+        var fail = true
+        val poster = object : LearningRoomPoster {
+            override fun post(url: String, json: String): String {
+                bodies += (RoomJson.parse(json) as Map<*, *>)["body"] as String
+                if (fail) throw LearningRoomHttpException(200, "bad who")
+                return ""
+            }
+        }
+        val manager = LearningRoomManager(
+            kv = kv, store = st,
+            syncer = LearningRoomSyncer(st, engine),
+            fetcher = ScriptedFetcher { roomJson() }, scope = scope, clock = { now },
+            poster = poster,
+            deviceShortId = { "A1B2C3" },
+        )
+        val expected = "[SYNAPSE-REPORT] device=A1B2C3 v=0.7.5-teacher total=16 learned=[${ids.joinToString(",")}] skipped=[]"
+
+        // 1) First 0.7.5 sync (no new messages) → one initial catch-up report for
+        // the 16 already-learned items. The POST fails → pending + error shown on
+        // the UI state, no sync failure, no backoff.
+        fail = true
+        runBlocking { manager.syncNow()?.join() }
+        assertEquals(listOf(expected), bodies)
+        assertEquals(expected, st.load().pendingReport)
+        assertEquals("http 200 (bad who)", st.load().lastReportError)
+        assertEquals(0, st.load().consecutiveFailures)
+        assertEquals("", st.load().lastError)
+        val uiPending = LearningRoomBoard.state.value
+        assertTrue(uiPending.hasPendingReport)
+        assertEquals("http 200 (bad who)", uiPending.lastReportError)
+        assertEquals(0L, uiPending.lastReportAtMs)
+        assertTrue(uiPending.totalLearned == 16)
+
+        // 2) The next sync retries the very same catch-up body and accepts it.
+        now += 300_000L
+        fail = false
+        runBlocking { manager.syncNow()?.join() }
+        assertEquals(listOf(expected, expected), bodies)
+        assertEquals("", st.load().pendingReport)
+        assertEquals(now, st.load().lastReportAtMs)
+        assertEquals("", st.load().lastReportError)
+        val uiSent = LearningRoomBoard.state.value
+        assertFalse(uiSent.hasPendingReport)
+        assertEquals(now, uiSent.lastReportAtMs)
+        assertEquals("", uiSent.lastReportError)
+
+        // 3) Further quiet syncs never re-post (lastReportAtMs != 0 now).
+        now += 300_000L
+        runBlocking { manager.syncNow()?.join() }
+        assertEquals(2, bodies.size)
+        assertEquals(16, st.load().totalLearned)
+
+        // The UiState itself carries the new fields (Lab report row source).
+        val ui = LearningRoomUiState(hasPendingReport = true, lastReportAtMs = 123L, lastReportError = "x")
+        assertTrue(ui.hasPendingReport)
+        assertEquals(123L, ui.lastReportAtMs)
+        assertEquals("x", ui.lastReportError)
         scope.cancel()
     }
 
@@ -1849,6 +2244,13 @@ class LearningRoomTest {
         assertTrue(lab.contains("manager.saveRoomId("))
         assertTrue(lab.contains("manager.syncNow()"))
         assertTrue(lab.contains("LearningRoomBoard.state.collectAsState()"))
+        // v0.7.5 — the Lab `보고` row shows the pending state, last error and sent time.
+        assertTrue(lab.contains("R.string.learning_room_report_label"))
+        assertTrue(lab.contains("R.string.learning_room_report_pending"))
+        assertTrue(lab.contains("R.string.learning_room_report_sent"))
+        assertTrue(lab.contains("ui.hasPendingReport"))
+        assertTrue(lab.contains("ui.lastReportError"))
+        assertTrue(lab.contains("ui.lastReportAtMs"))
         assertTrue(app.contains("learningRoom = app.learningRoom"))
 
         assertTrue(application.contains("\"learning_room.json\""))
@@ -1872,6 +2274,13 @@ class LearningRoomTest {
         assertTrue(managerSrc.contains("LearningRoomReport.body("))
         assertTrue(managerSrc.contains("LearningRoomReport.payload(key, roomId, body)"))
         assertTrue(managerSrc.contains("class HttpLearningRoomPoster("))
+        // v0.7.5 — who=Stein, pendingReport persisted before POST, ok:false detection.
+        val coreSrc = File("src/main/java/com/corejbh/synapse/core/LearningRoom.kt").readText()
+        assertTrue(coreSrc.contains("const val REPORT_WHO = \"Stein\""))
+        assertTrue(coreSrc.contains("fun parsePostResponse(raw: String)"))
+        assertTrue(managerSrc.contains("pendingReportFor(result)"))
+        assertTrue(managerSrc.contains("postPendingReport(key)"))
+        assertTrue(managerSrc.contains("lastReportError"))
         val job = File("src/main/java/com/corejbh/synapse/bg/LearningRoomSyncJob.kt").readText()
         assertTrue(job.contains("class LearningRoomSyncJobService : JobService()"))
         assertTrue(job.contains("setPeriodic(PERIOD_MS)"))
@@ -1891,7 +2300,8 @@ class LearningRoomTest {
             "learning_room_room_id", "learning_room_room_hint", "learning_room_save",
             "learning_room_sync", "learning_room_syncing", "learning_room_last_sync",
             "learning_room_learned", "learning_room_skipped", "learning_room_status",
-            "learning_room_never", "learning_room_ok",
+            "learning_room_never", "learning_room_ok", "learning_room_report_label",
+            "learning_room_report_pending", "learning_room_report_sent",
         )
         for (locale in listOf("values", "values-ko", "values-ja")) {
             val text = File("src/main/res/$locale/strings.xml").readText()
@@ -1904,7 +2314,12 @@ class LearningRoomTest {
         assertTrue(ko.contains(">학습방 동기화<"))
         assertTrue(ko.contains(">서버 키<"))
         assertTrue(ko.contains(">저장됨 (%1\$d자) · ••••••••<"))
+        assertTrue(ko.contains(">보고<"))
+        assertTrue(ko.contains(">대기 중<"))
+        assertTrue(ko.contains(">전송됨 (%1\$s)<"))
         assertTrue(File("src/main/res/values/strings.xml").readText().contains(">saved (%1\$d) · ••••••••<"))
+        assertTrue(File("src/main/res/values/strings.xml").readText().contains(">sent (%1\$s)<"))
         assertTrue(File("src/main/res/values-ja/strings.xml").readText().contains(">保存済み (%1\$d) · ••••••••<"))
+        assertTrue(File("src/main/res/values-ja/strings.xml").readText().contains(">送信済み (%1\$s)<"))
     }
 }

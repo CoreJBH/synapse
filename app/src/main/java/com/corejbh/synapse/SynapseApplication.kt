@@ -219,8 +219,8 @@ class SynapseApplication : Application() {
             ),
             fetcher = HttpLearningRoomFetcher(),
             scope = roomScope,
-            // v0.7.4 — the closed-loop `[SYNAPSE-REPORT]` POST (who Synapse) and
-            // the short per-install device id it carries.
+            // v0.7.5 — the closed-loop `[SYNAPSE-REPORT]` POST (who Stein, pending
+            // until accepted) and the short per-install device id it carries.
             poster = HttpLearningRoomPoster(),
             deviceShortId = { DeviceIds.shortId(deviceIds.deviceId()) },
             // v0.7.4 — a stored key registers the 15-minute OS JobScheduler job;

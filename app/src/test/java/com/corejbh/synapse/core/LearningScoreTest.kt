@@ -925,10 +925,10 @@ class LearningScoreTest {
     }
 
     @Test
-    fun versionIsBumpedTo074Teacher() {
+    fun versionIsBumpedTo075Teacher() {
         val gradle = File("build.gradle.kts").readText()
-        assertTrue(gradle.contains("versionCode = 27"))
-        assertTrue(gradle.contains("versionName = \"0.7.4-teacher\""))
+        assertTrue(gradle.contains("versionCode = 28"))
+        assertTrue(gradle.contains("versionName = \"0.7.5-teacher\""))
     }
 
     @Test

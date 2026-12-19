@@ -19,6 +19,10 @@ import java.net.URL
  * v0.7.4 — unconditional auto sync (5-minute minimum, no idle/charging gate, plus
  * the 15-minute OS JobScheduler job in `bg/LearningRoomSyncJob.kt`) and the
  * best-effort `[SYNAPSE-REPORT]` POST after a sync that handled new items.
+ * v0.7.5 — the report goes out as `who="Stein"` (Apps Script rejects an unknown
+ * `who` with `HTTP 200 {"ok":false,"error":"bad who"}`), an `{"ok":false}` POST
+ * body is a failure, and the report body is persisted in `pendingReport` until
+ * the POST is confirmed and retried on the next sync when it failed.
  *
  * `LearningRoom.kt` is the pure protocol/filter/cursor/sync engine; this file
  * knows the phone: the app-private config (the server key lives ONLY in the
@@ -140,9 +144,13 @@ class HttpLearningRoomFetcher(
  * `{key, who, kind, body}`) — no `?key=` query. Apps Script answers a POST with
  * a 302 to `script.googleusercontent.com` once the message is stored, and
  * `HttpURLConnection` must not follow that hop, so 2xx and 3xx both mean
- * "accepted"; anything else is an HTTP failure. The report is best-effort:
- * [LearningRoomManager] swallows any failure so a report can never fail the
- * sync itself. Neither the key nor the body is ever logged.
+ * "accepted" — **unless** the body is Apps Script's JSON error, which comes back
+ * with **HTTP 200**: `{"ok":false,"error":"bad who"}`. v0.7.5 checks the body
+ * with [LearningRoomReport.parsePostResponse] and throws
+ * [LearningRoomHttpException] (status, sanitized server error) for `"ok":false`,
+ * so a rejected post is a failure and stays in `pendingReport`. An empty body or
+ * an HTML redirect page stays a success. Neither the key nor the body is ever
+ * logged.
  */
 class HttpLearningRoomPoster(
     private val connectTimeoutMs: Int = 15_000,
@@ -171,7 +179,15 @@ class HttpLearningRoomPoster(
             val stream = connection.inputStreamOrNull()
             val response = stream?.use { it.readBytes() } ?: ByteArray(0)
             if (response.size > MAX_RESPONSE_BYTES) throw LearningRoomHttpException(413)
-            return String(response, Charsets.UTF_8)
+            val body = String(response, Charsets.UTF_8)
+            // v0.7.5 — Apps Script answers a rejected post with HTTP 200
+            // {"ok":false,"error":"bad who"}; the sanitized server error is the
+            // detail (never the key, the URL or the request body).
+            val parsed = LearningRoomReport.parsePostResponse(body)
+            if (parsed is LearningRoomPostParse.Rejected) {
+                throw LearningRoomHttpException(status, parsed.error)
+            }
+            return body
         } finally {
             runCatching { connection.disconnect() }
         }
@@ -367,6 +383,9 @@ class LearningRoomManager(
         totalLearned = st.totalLearned,
         lastError = st.lastError,
         consecutiveFailures = st.consecutiveFailures,
+        hasPendingReport = st.pendingReport.isNotEmpty(),
+        lastReportAtMs = st.lastReportAtMs,
+        lastReportError = st.lastReportError,
     )
 
     private fun startSync(): Job? {
@@ -413,28 +432,76 @@ class LearningRoomManager(
             store.recordFailure(now, result.error.ifEmpty { "sync failed" })
             return
         }
-        // v0.7.4 — closed loop: after new items were handled (kept or rejected),
-        // post `[SYNAPSE-REPORT]` to the room. Best-effort: a failed POST must
-        // never fail the sync or touch the backoff, and the key is never logged.
-        if (result.learnedIds.isNotEmpty() || result.skippedIds.isNotEmpty()) {
-            postReport(key, result)
+        // v0.7.5 — the report body is built and SAVED into `pendingReport` first
+        // (to learning_room.json, before any network call), then posted. A failed
+        // POST keeps it for the next sync; a confirmed POST clears it so it can
+        // never be posted twice.
+        val pending = pendingReportFor(result)
+        if (pending != null) {
+            store.save(result.state.copy(pendingReport = pending))
+        }
+        postPendingReport(key)
+    }
+
+    /**
+     * v0.7.5 — what (if anything) becomes the new `pendingReport` after [result]:
+     *  - new learned/skipped ids in this pass → a fresh report (on a phone that has
+     *    never had a report accepted, `learned=[…]` lists all learned ids so the
+     *    room sees everything the phone holds, not only the last batch; a new
+     *    batch supersedes an older unsent body — its `total` is cumulative);
+     *  - no new ids, but `totalLearned > 0 && lastReportAtMs == 0L && pendingReport.isEmpty()`
+     *    (e.g. 0.7.4 learned 16 items and its report never landed, then the phone
+     *    updated to 0.7.5) → one initial report with the current `totalLearned`
+     *    and `learnedIds`;
+     *  - otherwise null: an existing `pendingReport` is kept untouched for retry.
+     */
+    private fun pendingReportFor(result: LearningRoomSyncResult): String? {
+        val st = result.state
+        val hasNew = result.learnedIds.isNotEmpty() || result.skippedIds.isNotEmpty()
+        val neverReported = st.lastReportAtMs == 0L
+        return when {
+            hasNew -> LearningRoomReport.body(
+                deviceShortId = deviceShortId(),
+                versionName = BuildConfig.VERSION_NAME,
+                total = st.totalLearned,
+                learnedIds = if (neverReported) st.learnedIds else result.learnedIds,
+                skippedIds = result.skippedIds,
+            )
+            st.pendingReport.isEmpty() && neverReported && st.totalLearned > 0 ->
+                LearningRoomReport.body(
+                    deviceShortId = deviceShortId(),
+                    versionName = BuildConfig.VERSION_NAME,
+                    total = st.totalLearned,
+                    learnedIds = st.learnedIds,
+                    skippedIds = emptyList(),
+                )
+            else -> null
         }
     }
 
-    private fun postReport(key: String, result: LearningRoomSyncResult) {
-        runCatching {
-            val body = LearningRoomReport.body(
-                deviceShortId = deviceShortId(),
-                versionName = BuildConfig.VERSION_NAME,
-                total = result.state.totalLearned,
-                learnedIds = result.learnedIds,
-                skippedIds = result.skippedIds,
-            )
+    /**
+     * v0.7.5 — posts the stored `pendingReport` (retried on every sync while it is
+     * non-empty, even when the sync brought no new messages). Accepted → the
+     * report is cleared, `lastReportAtMs` set and `lastReportError` cleared.
+     * Failed → the report stays pending and only `lastReportError` (sanitized) is
+     * recorded: the sync itself succeeded, so `lastError`, `consecutiveFailures`
+     * and the sync backoff are NOT touched. The key is never logged or stored.
+     */
+    private fun postPendingReport(key: String) {
+        val st = store.load()
+        val body = st.pendingReport
+        if (body.isEmpty()) return
+        try {
             poster.post(
                 LearningRoomSchema.ENDPOINT,
                 LearningRoomReport.payload(key, roomId, body),
             )
+        } catch (t: Throwable) {
+            store.save(st.copy(lastReportError = describeError(t)))
+            return
         }
+        val doneAt = clock()
+        store.save(store.load().copy(pendingReport = "", lastReportAtMs = doneAt, lastReportError = ""))
     }
 
     private fun describeError(t: Throwable): String = when (t) {

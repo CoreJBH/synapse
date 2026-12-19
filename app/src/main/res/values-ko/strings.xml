@@ -330,4 +330,7 @@
     <string name="learning_room_status">상태</string>
     <string name="learning_room_never">없음</string>
     <string name="learning_room_ok">정상</string>
+    <string name="learning_room_report_label">보고</string>
+    <string name="learning_room_report_pending">대기 중</string>
+    <string name="learning_room_report_sent">전송됨 (%1$s)</string>
 </resources>

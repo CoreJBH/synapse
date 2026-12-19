@@ -330,4 +330,7 @@
     <string name="learning_room_status">状態</string>
     <string name="learning_room_never">なし</string>
     <string name="learning_room_ok">正常</string>
+    <string name="learning_room_report_label">報告</string>
+    <string name="learning_room_report_pending">待機中</string>
+    <string name="learning_room_report_sent">送信済み (%1$s)</string>
 </resources>

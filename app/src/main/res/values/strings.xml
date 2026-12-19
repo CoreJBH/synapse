@@ -330,4 +330,7 @@
     <string name="learning_room_status">status</string>
     <string name="learning_room_never">never</string>
     <string name="learning_room_ok">ok</string>
+    <string name="learning_room_report_label">report</string>
+    <string name="learning_room_report_pending">pending</string>
+    <string name="learning_room_report_sent">sent (%1$s)</string>
 </resources>

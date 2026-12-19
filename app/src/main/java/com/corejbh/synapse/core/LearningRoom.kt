@@ -15,9 +15,12 @@ import java.util.Locale
  * The room is the Apps Script meeting room (`CoreJBH/ai-teams`). The app reads
  * it with a GET (`{ok, messages}` where each message is
  * `{time, who, kind, body}`). Since v0.7.4 it also posts ONE kind of message —
- * the app's own `[SYNAPSE-REPORT]` (who `Synapse`) after a sync that handled new
- * items, so the room can refill what was skipped; the filter drops that marker
- * before any speaker priority, so a report is never re-learned. Everything here
+ * the app's own `[SYNAPSE-REPORT]` after a sync that handled new items, so the
+ * room can refill what was skipped; the filter drops that marker before any
+ * speaker priority, so a report is never re-learned. Since v0.7.5 the report is
+ * posted as `who="Stein"` (Apps Script rejects an unknown `who` with
+ * `{"ok":false,"error":"bad who"}`) and is kept in `pendingReport` until the
+ * POST is confirmed. Everything here
  * is pure Kotlin (no Android, no native call) so `LearningRoomTest` drives
  * exactly the object the phone runs; the phone adapters (HTTP GET/POST,
  * `CoreWorker` engine section, Lab/background/JobService wiring) live in
@@ -95,6 +98,16 @@ object LearningRoomSchema {
     const val EVAL_RESULT_TAG = "[EVAL-RESULT]"
     const val APP_ECHO_TAG = "[SYNAPSE-ECHO]"
     const val APP_REPORT_TAG = "[SYNAPSE-REPORT]"
+
+    /**
+     * v0.7.5 — the `who` of the app's own `[SYNAPSE-REPORT]` POST. Apps Script
+     * only accepts a known speaker and answers `HTTP 200 {"ok":false,"error":"bad who"}`
+     * for anything else, so the report goes out as `Stein` (one of the four team
+     * speakers). `Stein` IS in [TEAM], so the report is kept out of learning by its
+     * `[SYNAPSE-REPORT]` marker, which [LearningRoomFilter] checks (②/③) before the
+     * speaker whitelist (④) → `DROP_ECHO`, never `TEAM`.
+     */
+    const val REPORT_WHO = "Stein"
 
     private val ORIGIN_EVAL = Regex("originTag\\s*=\\s*\"?EVAL\"?", RegexOption.IGNORE_CASE)
 
@@ -406,6 +419,17 @@ data class LearningRoomState(
     val lastError: String = "",
     val consecutiveFailures: Int = 0,
     val totalLearned: Int = 0,
+    /**
+     * v0.7.5 — the `[SYNAPSE-REPORT]` body waiting to be posted (empty = nothing
+     * pending). Written into `learning_room.json` before the POST is attempted and
+     * cleared only when the POST was accepted, so a failed post is retried on the
+     * next sync instead of being dropped. Never carries the server key.
+     */
+    val pendingReport: String = "",
+    /** v0.7.5 — when a report was last accepted (0 = no report has ever succeeded). */
+    val lastReportAtMs: Long = 0L,
+    /** v0.7.5 — sanitized reason of the last failed report POST (cleared on success). */
+    val lastReportError: String = "",
 )
 
 /**
@@ -498,6 +522,9 @@ object LearningRoomJson {
         append(",\"lastError\":").append(RoomJson.quote(state.lastError))
         append(",\"consecutiveFailures\":").append(state.consecutiveFailures)
         append(",\"totalLearned\":").append(state.totalLearned)
+        append(",\"pendingReport\":").append(RoomJson.quote(state.pendingReport))
+        append(",\"lastReportAtMs\":").append(state.lastReportAtMs)
+        append(",\"lastReportError\":").append(RoomJson.quote(state.lastReportError))
         append("}\n")
     }
 
@@ -527,6 +554,12 @@ object LearningRoomJson {
             lastError = (root["lastError"] as? String) ?: "",
             consecutiveFailures = intOf(root["consecutiveFailures"]),
             totalLearned = intOf(root["totalLearned"]),
+            // v0.7.5 — a 0.7.4 file has none of these: they load as "no pending
+            // report, never reported", which is what triggers the first-report
+            // catch-up for learning done before the upgrade.
+            pendingReport = (root["pendingReport"] as? String) ?: "",
+            lastReportAtMs = longOf(root["lastReportAtMs"]),
+            lastReportError = (root["lastReportError"] as? String) ?: "",
         )
         return if (intOf(root["v"]) < VERSION) migrateFromV1(state) else state
     }
@@ -734,15 +767,18 @@ data class LearningRoomSyncResult(
  * Format (one line, the marker first):
  * `[SYNAPSE-REPORT] device=<DeviceIds.shortId> v=<versionName> total=<total> learned=[id1,id2] skipped=[id3]`
  *
- * It is posted as `who="Synapse"` to `kind="GRP·<roomId>·발언"`. The room
- * filter drops `[SYNAPSE-REPORT]` (and `who=Synapse`) before any speaker
- * priority, so a report can never be re-learned. The payload JSON carries the
- * server key for Apps Script — it must never be logged or copied into state.
+ * v0.7.5: posted as `who="Stein"` ([LearningRoomSchema.REPORT_WHO] — Apps Script
+ * answers `{"ok":false,"error":"bad who"}` for `Synapse`) to
+ * `kind="GRP·<roomId>·발언"`. `Stein` is a whitelisted speaker, so the room filter
+ * keeps the report out of learning by its `[SYNAPSE-REPORT]` marker first
+ * (`DROP_ECHO` before the speaker whitelist) — a report can never be re-learned.
+ * The payload JSON carries the server key for Apps Script — it must never be
+ * logged or copied into state.
  */
 object LearningRoomReport {
 
-    /** The `who` of the app's own report: not in the 5-speaker whitelist on purpose. */
-    const val WHO = "Synapse"
+    /** The `who` of the app's own report (v0.7.5: `Stein`, see [LearningRoomSchema.REPORT_WHO]). */
+    const val WHO = LearningRoomSchema.REPORT_WHO
 
     fun body(
         deviceShortId: String,
@@ -767,6 +803,40 @@ object LearningRoomReport {
         append(",\"body\":").append(RoomJson.quote(body))
         append('}')
     }
+
+    /**
+     * v0.7.5 — checks an Apps Script POST response body. Apps Script reports a
+     * rejected post as **HTTP 200** with `{"ok":false,"error":"bad who"}`, so a
+     * 2xx/3xx status alone is not success. The body decides:
+     *
+     *  - empty body (the 302 without a body), white-space only, or HTML (the
+     *    redirect's sign-in/hand-off page) → [LearningRoomPostParse.Accepted];
+     *  - not JSON at all → [LearningRoomPostParse.Accepted] (a normal 2xx/3xx
+     *    that is not an Apps Script JSON error stays a success);
+     *  - JSON whose `ok` is `false` → [LearningRoomPostParse.Rejected] with the
+     *    server's `error` sanitized the same way as the GET diagnostics
+     *    ([LearningRoomResponse.sanitizeServerError]: URLs cut, `ct-…`/long
+     *    tokens redacted, `[A-Za-z0-9 _-]` only, max 48 chars) — so neither the
+     *    key nor a URL can land in `lastReportError`;
+     *  - any other JSON (`ok:true`, `ok` missing) → accepted.
+     */
+    fun parsePostResponse(raw: String): LearningRoomPostParse {
+        val head = raw.trimStart('\uFEFF', ' ', '\t', '\r', '\n')
+        if (head.isEmpty() || head.startsWith("<")) return LearningRoomPostParse.Accepted
+        val root = RoomJson.parse(head) as? Map<String, Any?> ?: return LearningRoomPostParse.Accepted
+        if (root["ok"] != false) return LearningRoomPostParse.Accepted
+        val error = LearningRoomResponse.sanitizeServerError((root["error"] as? String).orEmpty())
+        return LearningRoomPostParse.Rejected(error.ifEmpty { "error" })
+    }
+}
+
+/** v0.7.5 — result of [LearningRoomReport.parsePostResponse]. */
+sealed class LearningRoomPostParse {
+    /** 2xx/3xx with an empty, HTML or non-error JSON body — the post was stored. */
+    object Accepted : LearningRoomPostParse()
+
+    /** HTTP 200 `{"ok":false,"error":"…"}` — the post failed. [error] is sanitized. */
+    data class Rejected(val error: String) : LearningRoomPostParse()
 }
 
 /**
@@ -943,6 +1013,12 @@ data class LearningRoomUiState(
     val totalLearned: Int = 0,
     val lastError: String = "",
     val consecutiveFailures: Int = 0,
+    /** v0.7.5 — a report is waiting for the next successful POST (`보고: 대기 중`). */
+    val hasPendingReport: Boolean = false,
+    /** v0.7.5 — when the last report was accepted (0 = none yet). */
+    val lastReportAtMs: Long = 0L,
+    /** v0.7.5 — sanitized reason of the last failed report POST. */
+    val lastReportError: String = "",
 )
 
 object LearningRoomBoard {

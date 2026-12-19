@@ -854,6 +854,23 @@ private fun LearningRoomCard(manager: LearningRoomManager) {
         if (ui.lastError.isEmpty()) stringResource(R.string.learning_room_ok) else ui.lastError,
         ui.lastError.isNotEmpty(),
     )
+    // v0.7.5 — the [SYNAPSE-REPORT] POST state: pending (+ last error), sent at
+    // HH:mm, or the last error; the report body is persisted until the POST is
+    // accepted so a failed one shows `대기 중 · <error>` and retries next sync.
+    val reportValue = when {
+        ui.hasPendingReport -> listOfNotNull(
+            stringResource(R.string.learning_room_report_pending),
+            ui.lastReportError.takeIf { it.isNotEmpty() },
+        ).joinToString(" · ")
+        ui.lastReportError.isNotEmpty() -> ui.lastReportError
+        ui.lastReportAtMs > 0L -> stringResource(R.string.learning_room_report_sent, formatClock(ui.lastReportAtMs))
+        else -> stringResource(R.string.learning_room_never)
+    }
+    KeyValueRow(
+        stringResource(R.string.learning_room_report_label),
+        reportValue,
+        ui.hasPendingReport || ui.lastReportError.isNotEmpty(),
+    )
 }
 
 /** Local HH:mm for a record timestamp (records are wall-clock ms). */
