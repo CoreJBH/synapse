@@ -1,6 +1,5 @@
 package com.corejbh.synapse.ui
 
-import android.content.Context
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -26,124 +25,64 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.corejbh.synapse.R
 import com.corejbh.synapse.core.ChatMessage
-import com.corejbh.synapse.core.ChatReplyModel
-import com.corejbh.synapse.core.ChatReplyStrings
+import com.corejbh.synapse.core.ChatSendCoordinator
 import com.corejbh.synapse.core.ChatStore
-import com.corejbh.synapse.core.ChatTurnFlow
-import com.corejbh.synapse.core.CoreWorker
 import com.corejbh.synapse.core.SynapseCore
-import com.corejbh.synapse.core.TeacherBridge
-import com.corejbh.synapse.core.TeacherTurnFlow
-import com.corejbh.synapse.core.chatProbe
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 
-/** The localized sentences the reply policy quotes; nothing here is a counter. */
-private fun replyStrings(context: Context): ChatReplyStrings = object : ChatReplyStrings {
-    override fun memoryReply(label: String): String =
-        context.getString(R.string.chat_reply_memory, label)
-
-    override fun learnedReply(fact: String): String =
-        context.getString(R.string.chat_reply_learned, fact)
-
-    override fun unknownNoMemory(): String = context.getString(R.string.chat_reply_unknown_empty)
-    override fun unknown(): String = context.getString(R.string.chat_reply_unknown)
-    override fun learningOff(): String = context.getString(R.string.chat_reply_learning_off)
-}
-
+/**
+ * v0.6.9 — Chat is only the view of [ChatStore] + [ChatSendCoordinator].
+ *
+ * It no longer runs the send coroutine itself: the coordinator lives on
+ * `SynapseApplication`, appends the user bubble synchronously (bumping
+ * `revision`, which refreshes [messages] at once), and finishes the turn on the
+ * application scope. Leaving Chat (`Chat → Lab → Chat`) unmounts this
+ * composable, but the reply still lands in the store and is read back the
+ * moment Chat returns; `sending` comes from the same coordinator, so it stays
+ * accurate across the remount.
+ */
 @Composable
 fun ChatScreen(
     core: SynapseCore,
-    worker: CoreWorker,
     chat: ChatStore,
-    teacher: TeacherBridge?,
+    coordinator: ChatSendCoordinator,
     conversationId: String,
     modeSnn: Boolean,
     onModeChange: (Boolean) -> Unit,
     onOpenDrawer: () -> Unit,
     onNewConversation: () -> Unit,
     onUnavailable: () -> Unit,
-    /** v0.6.8 — the optional on-device Qwen, tried briefly after the recall draft. */
-    replyModel: ChatReplyModel? = null,
 ) {
-    val context = LocalContext.current
     var input by remember { mutableStateOf("") }
-    var messages by remember(conversationId) {
-        mutableStateOf(chat.conversation(conversationId)?.messages ?: emptyList())
+    val revision by coordinator.revision.collectAsState()
+    val sendingIds by coordinator.sending.collectAsState()
+    val sending = conversationId in sendingIds
+    val messages = remember(conversationId, revision) {
+        chat.conversation(conversationId)?.messages ?: emptyList()
     }
     val listState = rememberLazyListState()
-    val scope = rememberCoroutineScope()
-    var sending by remember { mutableStateOf(false) }
-    val sentences = remember(context) { replyStrings(context) }
 
     fun send() {
         if (sending) return
         val text = input.trim()
         if (text.isEmpty()) return
-        val now = System.currentTimeMillis()
-        chat.append(conversationId, ChatMessage(now, "user", text, timeMs = now))
-        input = ""
-        sending = true
-        scope.launch {
-            try {
-                if (!modeSnn) {
-                    // Echo mode: no core step, no learning — the line says so.
-                    val at = maxOf(System.currentTimeMillis(), now + 1)
-                    chat.append(
-                        conversationId,
-                        ChatMessage(at, "core", context.getString(R.string.chat_echo, text), timeMs = at),
-                    )
-                } else {
-                    // 1) Engine half on CoreWorker: the teacher's `before` snapshot is
-                    // pinned before this turn teaches (TeacherTurnFlow), the reply is
-                    // drafted from that recall, and `teach` + `save` still happen —
-                    // learning continues in the background, tied to no teacher queue.
-                    val prepared = worker.withCore { coreNow ->
-                        TeacherTurnFlow.chatTurn(teacher, text) { before ->
-                            ChatTurnFlow.prepare(coreNow.chatProbe(), text, before, sentences)
-                        }
-                    }
-                    // 2) Optional Qwen sentence, outside CoreWorker and never waiting on
-                    // a teacher drain: LlamaTeacher.tryReply is tryLock + a 1.2 s native
-                    // timeout, so a busy/loaded-elsewhere model falls back at once.
-                    val reply = withContext(Dispatchers.IO) {
-                        ChatTurnFlow.finish(prepared, replyModel)
-                    }
-                    val at = maxOf(System.currentTimeMillis(), now + 1)
-                    chat.append(
-                        conversationId,
-                        ChatMessage(
-                            id = at,
-                            role = "core",
-                            // The bubble body is natural language only. The engine
-                            // ledger lives in `meta`, shown only when expanded.
-                            text = reply.text,
-                            scorePpm = prepared.recall.scorePpm.coerceAtLeast(0),
-                            serial = prepared.recall.serial.coerceAtLeast(0),
-                            timeMs = at,
-                            meta = prepared.detail,
-                        ),
-                    )
-                }
-                messages = chat.conversation(conversationId)?.messages ?: messages
-            } finally {
-                sending = false
-            }
+        // The user bubble is appended to ChatStore (and revision bumped) before
+        // this returns, so the bubble shows immediately; the turn runs on the
+        // coordinator's application scope.
+        if (coordinator.send(conversationId, text, modeSnn)) {
+            input = ""
         }
     }
 

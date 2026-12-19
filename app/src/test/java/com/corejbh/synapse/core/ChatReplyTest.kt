@@ -293,9 +293,14 @@ class ChatReplyTest {
         for (key in oldKeys) {
             assertFalse("ChatScreen still reads the debug reply string $key", src.contains("R.string.$key"))
         }
-        assertTrue("ChatScreen sends the reply through ChatTurnFlow", src.contains("ChatTurnFlow.prepare"))
-        assertTrue("ChatScreen calls the optional model outside the worker", src.contains("ChatTurnFlow.finish"))
-        assertTrue("the bubble body is reply.text", src.contains("text = reply.text"))
-        assertTrue("the ledger is stored as message meta", src.contains("meta = prepared.detail"))
+        // v0.6.9: the turn itself moved out of the Chat composable into the
+        // application-owned coordinator's runner (core/AndroidChat.kt).
+        val runner = File("src/main/java/com/corejbh/synapse/core/AndroidChat.kt")
+        assertTrue("AndroidChat.kt not found at ${runner.absolutePath}", runner.isFile)
+        val runnerSrc = runner.readText()
+        assertTrue("the runner sends the reply through ChatTurnFlow", runnerSrc.contains("ChatTurnFlow.prepare"))
+        assertTrue("the runner calls the optional model outside the worker", runnerSrc.contains("ChatTurnFlow.finish"))
+        assertTrue("the bubble body is reply.text", runnerSrc.contains("text = reply.text"))
+        assertTrue("the ledger is stored as message meta", runnerSrc.contains("meta = prepared.detail"))
     }
 }

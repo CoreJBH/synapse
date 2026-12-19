@@ -1,6 +1,7 @@
 package com.corejbh.synapse
 
 import android.app.Application
+import com.corejbh.synapse.core.ChatSendCoordinator
 import com.corejbh.synapse.core.ChatStore
 import com.corejbh.synapse.core.CoreWorker
 import com.corejbh.synapse.core.DeviceIds
@@ -13,6 +14,9 @@ import com.corejbh.synapse.core.TeacherBridge
 import com.corejbh.synapse.core.TeacherLog
 import com.corejbh.synapse.core.TeacherTelemetry
 import com.corejbh.synapse.core.ThermalSample
+import com.corejbh.synapse.core.chatReplyStrings
+import com.corejbh.synapse.core.chatSendStrings
+import com.corejbh.synapse.core.chatTurnRunner
 import com.corejbh.synapse.teacher.FallbackTeacher
 import com.corejbh.synapse.teacher.JniLlamaRuntime
 import com.corejbh.synapse.teacher.LlamaTeacher
@@ -27,6 +31,9 @@ import android.content.IntentFilter
 import android.os.BatteryManager
 import android.os.Build
 import android.os.PowerManager
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 
 /**
  * Process-wide singletons, so the activity and the background learning service
@@ -89,6 +96,17 @@ class SynapseApplication : Application() {
     lateinit var teacherEngine: LlamaTeacher
         private set
 
+    /**
+     * v0.6.9 — Chat sends live here, not in the Chat composable: a tab switch
+     * unmounts `ChatScreen`, and a send owned by the composition was cancelled
+     * with it (the user bubble stayed, no reply came). The scope outlives both
+     * the tab switch and the activity.
+     */
+    lateinit var chatSends: ChatSendCoordinator
+        private set
+
+    private val chatScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+
     override fun onCreate() {
         super.onCreate()
         val kv = PrefsKV(this)
@@ -130,6 +148,17 @@ class SynapseApplication : Application() {
             logLine = { record -> TeacherLog.append(filesDir, System.currentTimeMillis(), record) },
         )
         autoRun = AutoRunHost(this)
+
+        // v0.6.9: Chat sends run on the application scope and write to ChatStore
+        // whether or not ChatScreen is mounted. The reply policy's sentences and
+        // the fallback/echo lines come from the same string resources.
+        val sentences = chatReplyStrings(applicationContext)
+        chatSends = ChatSendCoordinator(
+            chat = chat,
+            scope = chatScope,
+            strings = chatSendStrings(applicationContext),
+            runner = chatTurnRunner(core, worker, teacher, teacherEngine, sentences),
+        )
     }
 
     /**

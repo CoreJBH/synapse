@@ -81,6 +81,9 @@ fun SynapseApp(
     // The run lives on the application (and the foreground service), not on this
     // composition: swiping the app away during a run must not cancel it.
     val autoRun = app.autoRun
+    // v0.6.9: Chat sends also live on the application, so Chat → Lab → Chat
+    // (which unmounts ChatScreen) cannot cancel an in-flight turn.
+    val chatSends = app.chatSends
 
     fun unavailable() {
         Toast.makeText(context, comingSoon, Toast.LENGTH_SHORT).show()
@@ -148,10 +151,8 @@ fun SynapseApp(
                 when (screen) {
                     Screen.Chat -> ChatScreen(
                         core = core,
-                        worker = worker,
                         chat = chat,
-                        teacher = app.teacher,
-                        replyModel = app.teacherEngine,
+                        coordinator = chatSends,
                         conversationId = conversationId,
                         modeSnn = modeSnn,
                         onModeChange = { modeSnn = it },

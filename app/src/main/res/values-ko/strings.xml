@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">Synapse</string>
-    <string name="badge_no_llm">SNN/HDC/LSM v0.6.8 · LifeHD + 리저버 · 온디바이스 교사 (클라우드 없음)</string>
+    <string name="badge_no_llm">SNN/HDC/LSM v0.6.9 · LifeHD + 리저버 · 온디바이스 교사 (클라우드 없음)</string>
     <string name="status_empty">오프라인으로 도는 스파이킹 기억 코어.</string>
     <string name="hint_input">코어에 무언가 가르쳐 보거나, 기억을 되물어 보세요…</string>
     <string name="coming_soon">준비 중입니다 — 아직 코어에 연결되지 않았습니다.</string>
@@ -17,6 +17,7 @@
     <string name="chat_reply_unknown_empty">아직 배운 기억이 없어서 모르겠어요.</string>
     <string name="chat_reply_unknown">그건 잘 모르겠어요. 아직 그런 기억은 없어요.</string>
     <string name="chat_reply_learning_off">지금은 학습이 꺼져 있어서 새로 기억하지 못해요.</string>
+    <string name="chat_reply_error">이번 턴을 처리하다 문제가 생겼어요. 다시 시도해 주세요.</string>
     <string name="chat_details">상세 정보</string>
 
     <string name="brain_running">RUN</string>

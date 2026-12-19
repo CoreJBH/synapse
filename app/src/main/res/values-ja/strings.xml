@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">Synapse</string>
-    <string name="badge_no_llm">SNN/HDC/LSM v0.6.8 · LifeHD + リザバー · オンデバイス教師 (クラウドなし)</string>
+    <string name="badge_no_llm">SNN/HDC/LSM v0.6.9 · LifeHD + リザバー · オンデバイス教師 (クラウドなし)</string>
     <string name="status_empty">オフラインで動くスパイキング記憶コア。</string>
     <string name="hint_input">コアに何か教えるか、記憶を尋ねてください…</string>
     <string name="coming_soon">準備中です — まだコアに接続されていません。</string>
@@ -17,6 +17,7 @@
     <string name="chat_reply_unknown_empty">まだ何も覚えていないので、わかりません。</string>
     <string name="chat_reply_unknown">それはまだわかりません。まだその記憶はありません。</string>
     <string name="chat_reply_learning_off">今は学習がオフなので、新しく覚えられません。</string>
+    <string name="chat_reply_error">このターンの処理中に問題が発生しました。もう一度お試しください。</string>
     <string name="chat_details">詳細</string>
 
     <string name="brain_running">RUN</string>

@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">Synapse</string>
-    <string name="badge_no_llm">SNN/HDC/LSM v0.6.8 · LifeHD + reservoir · on-device teacher (no cloud)</string>
+    <string name="badge_no_llm">SNN/HDC/LSM v0.6.9 · LifeHD + reservoir · on-device teacher (no cloud)</string>
     <string name="status_empty">A spiking memory core, running offline.</string>
     <string name="hint_input">Teach the core something, or ask it back…</string>
     <string name="coming_soon">Coming soon — not wired to the core yet.</string>
@@ -17,6 +17,7 @@
     <string name="chat_reply_unknown_empty">I haven\'t learned anything yet, so I don\'t know.</string>
     <string name="chat_reply_unknown">I don\'t know that — I haven\'t learned anything about it yet.</string>
     <string name="chat_reply_learning_off">Learning is off right now, so I can\'t store anything new.</string>
+    <string name="chat_reply_error">Something went wrong on that turn. Please try again.</string>
     <string name="chat_details">Details</string>
 
     <string name="brain_running">RUN</string>
