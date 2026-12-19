@@ -10,6 +10,8 @@ import java.net.URL
 
 /**
  * v0.7.1 — the phone half of the **`Synapse 학습방`** connection.
+ * v0.7.2 — `bad response` diagnosed: pasted-key cleanup (quotes/newlines), explicit
+ * Apps Script redirect following, and detailed key-safe failure reasons.
  *
  * `LearningRoom.kt` is the pure protocol/filter/cursor/sync engine; this file
  * knows the phone: the app-private config (the server key lives ONLY in the
@@ -29,7 +31,40 @@ interface LearningRoomFetcher {
     fun fetch(url: String): String
 }
 
-class LearningRoomHttpException(val status: Int) : Exception("http $status")
+class LearningRoomHttpException(val status: Int, val detail: String = "") :
+    Exception(if (detail.isEmpty()) "http $status" else "http $status ($detail)")
+
+/**
+ * v0.7.2 — explicit redirect rules for the Apps Script GET.
+ *
+ * Apps Script answers `302` with a `Location` on `script.googleusercontent.com`.
+ * Android's automatic follow can lose or mangle that body, so [HttpLearningRoomFetcher]
+ * turns automatic following off and applies these rules itself:
+ *  - only 301 / 302 / 303 / 307 / 308 are redirects;
+ *  - at most [MAX_HOPS] (5) hops;
+ *  - every redirect target must stay on **https** (a downgrade or any other
+ *    scheme is refused); relative `Location`s are resolved against the current
+ *    URL; a missing/malformed `Location` is refused.
+ */
+object LearningRoomRedirect {
+    const val MAX_HOPS = 5
+
+    private val CODES: Set<Int> = setOf(301, 302, 303, 307, 308)
+
+    fun isRedirect(status: Int): Boolean = status in CODES
+
+    /** Resolves [location] against [current]; null when missing, malformed or not https. */
+    fun resolve(current: URL, location: String?): URL? {
+        val text = location?.trim().orEmpty()
+        if (text.isEmpty()) return null
+        return try {
+            val next = URL(current, text)
+            if (next.protocol.equals("https", ignoreCase = true)) next else null
+        } catch (t: Throwable) {
+            null
+        }
+    }
+}
 
 class HttpLearningRoomFetcher(
     private val connectTimeoutMs: Int = 15_000,
@@ -37,23 +72,42 @@ class HttpLearningRoomFetcher(
 ) : LearningRoomFetcher {
 
     override fun fetch(url: String): String {
-        val connection = (URL(url).openConnection() as HttpURLConnection).apply {
-            requestMethod = "GET"
-            connectTimeout = connectTimeoutMs
-            readTimeout = readTimeoutMs
-            instanceFollowRedirects = true
-            setRequestProperty("Accept", "application/json")
-            setRequestProperty("Accept-Encoding", "identity")
-            setRequestProperty("User-Agent", "PickleMeetingCheck/1.0")
-        }
-        try {
-            val status = connection.responseCode
-            if (status != HttpURLConnection.HTTP_OK) throw LearningRoomHttpException(status)
-            val bytes = connection.inputStream.use { it.readBytes() }
-            if (bytes.size > MAX_RESPONSE_BYTES) throw LearningRoomHttpException(413)
-            return String(bytes, Charsets.UTF_8)
-        } finally {
-            runCatching { connection.disconnect() }
+        var current = URL(url)
+        var hops = 0
+        while (true) {
+            val connection = (current.openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                connectTimeout = connectTimeoutMs
+                readTimeout = readTimeoutMs
+                // v0.7.2 — follow redirects explicitly (see LearningRoomRedirect).
+                instanceFollowRedirects = false
+                setRequestProperty("Accept", "application/json")
+                setRequestProperty("Accept-Encoding", "identity")
+                setRequestProperty("User-Agent", "PickleMeetingCheck/1.0")
+            }
+            try {
+                val status = connection.responseCode
+                if (LearningRoomRedirect.isRedirect(status)) {
+                    val location = connection.getHeaderField("Location")
+                    if (location.isNullOrBlank()) {
+                        throw LearningRoomHttpException(status, "missing location")
+                    }
+                    if (hops >= LearningRoomRedirect.MAX_HOPS) {
+                        throw LearningRoomHttpException(status, "redirect limit")
+                    }
+                    val next = LearningRoomRedirect.resolve(current, location)
+                        ?: throw LearningRoomHttpException(status, "insecure redirect")
+                    hops++
+                    current = next
+                    continue
+                }
+                if (status != HttpURLConnection.HTTP_OK) throw LearningRoomHttpException(status)
+                val bytes = connection.inputStream.use { it.readBytes() }
+                if (bytes.size > MAX_RESPONSE_BYTES) throw LearningRoomHttpException(413)
+                return String(bytes, Charsets.UTF_8)
+            } finally {
+                runCatching { connection.disconnect() }
+            }
         }
     }
 
@@ -61,6 +115,24 @@ class HttpLearningRoomFetcher(
         /** The room grows; 2,400 messages is ~600 KB today. Refuse a runaway body. */
         const val MAX_RESPONSE_BYTES = 8 * 1024 * 1024
     }
+}
+
+/**
+ * v0.7.2 — a pasted server key can arrive wrapped in quotes or with newlines,
+ * spaces or a BOM (copied from a chat bubble, a JSON string, a multi-line note).
+ * The Apps Script key never contains whitespace or quotes, so all whitespace
+ * (including `\r` / `\n`) is removed and matching surrounding "…" / '…'
+ * pairs are unwrapped. Applied both when saving and when reading, so a key
+ * stored by 0.7.1 with stray quotes is fixed without re-entering it.
+ */
+internal fun sanitizeServerKey(raw: String): String {
+    var s = raw.replace("\uFEFF", "").filterNot { it.isWhitespace() }
+    while (s.length >= 2 &&
+        ((s.first() == '"' && s.last() == '"') || (s.first() == '\'' && s.last() == '\''))
+    ) {
+        s = s.substring(1, s.length - 1)
+    }
+    return s
 }
 
 /**
@@ -136,7 +208,7 @@ class LearningRoomManager(
     private var running = false
 
     val serverKey: String
-        get() = kv.getString(LearningRoomConfigKeys.KEY_SERVER)?.trim().orEmpty()
+        get() = sanitizeServerKey(kv.getString(LearningRoomConfigKeys.KEY_SERVER).orEmpty())
 
     val hasKey: Boolean get() = serverKey.isNotEmpty()
 
@@ -150,7 +222,7 @@ class LearningRoomManager(
 
     /** Lab: write the key into the app-private prefs. Never logged, never echoed back. */
     fun saveServerKey(raw: String) {
-        kv.putString(LearningRoomConfigKeys.KEY_SERVER, raw.trim())
+        kv.putString(LearningRoomConfigKeys.KEY_SERVER, sanitizeServerKey(raw))
         publish(syncing = false)
     }
 
@@ -224,10 +296,12 @@ class LearningRoomManager(
             store.recordFailure(now, describeError(t))
             return
         }
-        val messages = LearningRoomResponse.parse(raw)
-        if (messages == null) {
-            store.recordFailure(now, "bad response")
-            return
+        val messages = when (val parsed = LearningRoomResponse.parseDetailed(raw)) {
+            is LearningRoomParse.Ok -> parsed.messages
+            is LearningRoomParse.Failed -> {
+                store.recordFailure(now, parsed.reason)
+                return
+            }
         }
         val result = syncer.sync(messages, roomId, now)
         if (!result.ok) {
@@ -237,7 +311,8 @@ class LearningRoomManager(
     }
 
     private fun describeError(t: Throwable): String = when (t) {
-        is LearningRoomHttpException -> "http ${t.status}"
+        is LearningRoomHttpException ->
+            if (t.detail.isEmpty()) "http ${t.status}" else "http ${t.status} (${t.detail})"
         else -> "io: ${t.javaClass.simpleName}"
     }
 }

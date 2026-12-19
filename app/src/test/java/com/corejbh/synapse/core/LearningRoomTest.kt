@@ -35,6 +35,12 @@ import java.nio.file.Files
  *   ⑥ 15-minute minimum + idle/charging + exponential backoff;
  *   ⑦ no hardcoded server key anywhere in source, and the key never reaches the
  *      state file, the UI state or an error string.
+ *
+ * v0.7.2 adds the `bad response` diagnosis gates (group ⑧ below):
+ *   a quoted/newline-pasted server key is cleaned on save and on read;
+ *   redirects are followed explicitly (301/302/303/307/308, ≤ 5 hops, https only);
+ *   and every response failure is named — `server: bad key`, `unexpected html`,
+ *   `invalid json`, `missing messages` — without ever carrying the key or a URL.
  */
 class LearningRoomTest {
 
@@ -817,6 +823,102 @@ class LearningRoomTest {
         assertEquals(RoomDisposition.DROP_OTHER_KIND, LearningRoomFilter.classify(sparse.single()))
     }
 
+    // ------------------------------------------- ⑧ v0.7.2 bad response diagnosis
+
+    @Test
+    fun responseDiagnosticsNameTheActualFailureWithoutTheKeyOrUrl() {
+        // Server said no: {"ok":false,"error":"bad key"} → "server: bad key".
+        assertEquals(
+            LearningRoomParse.Failed("server: bad key"),
+            LearningRoomResponse.parseDetailed("{\"ok\":false,\"error\":\"bad key\"}"),
+        )
+        // The legacy parse() entry point still returns null for every failure shape.
+        assertNull(LearningRoomResponse.parse("{\"ok\":false,\"error\":\"bad key\"}"))
+
+        // HTML login/error page (also after BOM or whitespace) → unexpected html (<n> B).
+        val html = "<html><body>Sign in</body></html>"
+        assertEquals(
+            LearningRoomParse.Failed("unexpected html (${html.length} B)"),
+            LearningRoomResponse.parseDetailed(html),
+        )
+        val htmlWs = "\n  <!DOCTYPE html><html>error</html>"
+        assertEquals(
+            LearningRoomParse.Failed("unexpected html (${htmlWs.toByteArray(Charsets.UTF_8).size} B)"),
+            LearningRoomResponse.parseDetailed(htmlWs),
+        )
+        val bomHtml = LearningRoomResponse.parseDetailed("\uFEFF<html>login</html>") as LearningRoomParse.Failed
+        assertTrue(bomHtml.reason.startsWith("unexpected html ("))
+        assertTrue(bomHtml.reason.endsWith(" B)"))
+
+        // Not JSON, or the root is not an object → invalid json (<n> B).
+        assertEquals(LearningRoomParse.Failed("invalid json (7 B)"), LearningRoomResponse.parseDetailed("bad key"))
+        assertEquals(LearningRoomParse.Failed("invalid json (1 B)"), LearningRoomResponse.parseDetailed("["))
+        assertEquals(LearningRoomParse.Failed("invalid json (2 B)"), LearningRoomResponse.parseDetailed("[]"))
+        assertEquals(LearningRoomParse.Failed("invalid json (4 B)"), LearningRoomResponse.parseDetailed("null"))
+        assertEquals(LearningRoomParse.Failed("invalid json (0 B)"), LearningRoomResponse.parseDetailed(""))
+
+        // ok:true but messages missing / not a list → missing messages (<n> B).
+        val noMessages = "{\"ok\":true}"
+        assertEquals(
+            LearningRoomParse.Failed("missing messages (${noMessages.length} B)"),
+            LearningRoomResponse.parseDetailed(noMessages),
+        )
+        val badMessages = "{\"ok\":true,\"messages\":\"no\"}"
+        assertEquals(
+            LearningRoomParse.Failed("missing messages (${badMessages.length} B)"),
+            LearningRoomResponse.parseDetailed(badMessages),
+        )
+        assertNull(LearningRoomResponse.parse(noMessages))
+        assertNull(LearningRoomResponse.parse(badMessages))
+
+        // The server's error text is sanitized: key-shaped and long tokens are
+        // redacted, URLs are cut, non [A-Za-z0-9 _-] characters become spaces, cap 48.
+        val fakeKey = "ct-" + "FAKE".repeat(6) + "0000"
+        val echo = LearningRoomResponse.parseDetailed(
+            "{\"ok\":false,\"error\":\"bad key $fakeKey https://example.com/?key=$fakeKey\"}",
+        ) as LearningRoomParse.Failed
+        assertEquals("server: bad key redacted", echo.reason)
+        assertFalse("the key must never appear", echo.reason.contains(fakeKey))
+        assertFalse("a URL must never appear", echo.reason.contains("http"))
+        assertFalse(echo.reason.contains("example"))
+        assertTrue(echo.reason.length <= "server: ".length + LearningRoomResponse.SERVER_ERROR_MAX_CHARS)
+        assertTrue(Regex("^server: [A-Za-z0-9 _-]+$").matches(echo.reason))
+
+        // Without a URL the key-shaped token is still redacted, and a long error is capped at 48.
+        val echoOnly = LearningRoomResponse.parseDetailed(
+            "{\"ok\":false,\"error\":\"invalid key $fakeKey\"}",
+        ) as LearningRoomParse.Failed
+        assertEquals("server: invalid key redacted", echoOnly.reason)
+        val longError = "{\"ok\":false,\"error\":\"" + "abcdefghij ".repeat(10) + "\"}"
+        val capped = (LearningRoomResponse.parseDetailed(longError) as LearningRoomParse.Failed).reason
+        assertEquals("server: ".length + LearningRoomResponse.SERVER_ERROR_MAX_CHARS, capped.length)
+        assertFalse(capped.contains("bad response"))
+
+        // Nothing usable left in the error field → "server: error".
+        assertEquals(
+            LearningRoomParse.Failed("server: error"),
+            LearningRoomResponse.parseDetailed("{\"ok\":false,\"error\":\"###\"}"),
+        )
+        assertEquals(
+            LearningRoomParse.Failed("server: error"),
+            LearningRoomResponse.parseDetailed("{\"ok\":false}"),
+        )
+
+        // The good response is unchanged through both entry points.
+        val good = "{\"ok\":true,\"messages\":[{\"time\":\"t\",\"who\":\"Iris\",\"kind\":\"k\",\"body\":\"b\"}]}"
+        val ok = LearningRoomResponse.parseDetailed(good) as LearningRoomParse.Ok
+        assertEquals(listOf(LearningRoomMessage("t", "Iris", "k", "b")), ok.messages)
+        assertEquals(ok.messages, LearningRoomResponse.parse(good))
+
+        // The old blank "bad response" string is gone from the room sources.
+        val managerSrc = File("src/main/java/com/corejbh/synapse/core/LearningRoomManager.kt").readText()
+        val coreSrc = File("src/main/java/com/corejbh/synapse/core/LearningRoom.kt").readText()
+        assertFalse(managerSrc.contains("\"bad response\""))
+        assertTrue(managerSrc.contains("LearningRoomResponse.parseDetailed(raw)"))
+        assertTrue(coreSrc.contains("fun parseDetailed(raw: String)"))
+        assertTrue(coreSrc.contains("sanitizeServerError"))
+    }
+
     @Test
     fun stateRoundTripsThroughTheAtomicJsonFile() {
         val dir = tempDir()
@@ -926,19 +1028,191 @@ class LearningRoomTest {
         assertFalse(File(dir, "learning_room.json").readText().contains(fakeKey))
         assertEquals(1, st.load().consecutiveFailures)
 
-        // An HTTP status is reported as the code; a non-schema body is "bad response".
+        // An HTTP status is reported as the code; a non-schema body names the actual failure.
         fetcher.fn = { throw LearningRoomHttpException(403) }
         runBlocking { manager.syncNow()?.join() }
         assertEquals("http 403", st.load().lastError)
         fetcher.fn = { "bad key" }
         runBlocking { manager.syncNow()?.join() }
-        assertEquals("bad response", st.load().lastError)
+        assertEquals("invalid json (7 B)", st.load().lastError)
         assertEquals("cursor untouched by failures", "2026-12-19 13:56:47", st.load().lastSeenTime)
 
         // Single-flight: one sync at a time.
         manager.saveServerKey("")
         assertNull(manager.maybeBackgroundSync(charging = true, idle = true))
         scope.cancel()
+    }
+
+    @Test
+    fun saveServerKeyStripsQuotesWhitespaceAndNewlines() {
+        val dir = tempDir()
+        val kv = MapKV()
+        val engine = FakeEngine()
+        val st = store(dir)
+        val key = "ct-TEST-KEY-1234"
+        val fetcher = ScriptedFetcher { "{\"ok\":true,\"messages\":[]}" }
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val manager = LearningRoomManager(
+            kv = kv, store = st,
+            syncer = LearningRoomSyncer(st, engine),
+            fetcher = fetcher, scope = scope, clock = { 1_000L },
+        )
+
+        // Double quotes + CRLF + spaces around the key: all stripped on save.
+        manager.saveServerKey("  \"$key\"  \r\n")
+        assertEquals(key, kv.getString(LearningRoomConfigKeys.KEY_SERVER))
+        assertEquals(key, manager.serverKey)
+        assertTrue(manager.hasKey)
+
+        // Single quotes and a trailing newline.
+        manager.saveServerKey("'$key'\n")
+        assertEquals(key, kv.getString(LearningRoomConfigKeys.KEY_SERVER))
+
+        // BOM, quotes and a newline in the middle of the pasted text.
+        manager.saveServerKey("\uFEFF  \"" + key.take(3) + "\r\n" + key.drop(3) + "\" \n")
+        assertEquals(key, kv.getString(LearningRoomConfigKeys.KEY_SERVER))
+
+        // Nested quotation marks are unwrapped too.
+        manager.saveServerKey("\"'$key'\"")
+        assertEquals(key, kv.getString(LearningRoomConfigKeys.KEY_SERVER))
+
+        // A raw quoted value already in prefs (stored by 0.7.1) is cleaned on read,
+        // and the fetch URL carries the clean key with no quotes or newlines.
+        kv.putString(LearningRoomConfigKeys.KEY_SERVER, "\"$key\"\r\n")
+        assertEquals(key, manager.serverKey)
+        runBlocking { manager.syncNow()?.join() }
+        assertEquals(1, fetcher.urls.size)
+        val url = fetcher.urls.single()
+        assertEquals(
+            LearningRoomSchema.ENDPOINT + "?key=" + java.net.URLEncoder.encode(key, "UTF-8"),
+            url,
+        )
+        assertFalse(url.contains("%22"))
+        assertFalse(url.contains("%27"))
+        assertFalse(url.contains("%0D"))
+        assertFalse(url.contains("%0A"))
+        assertFalse("the key never reaches the state file", File(dir, "learning_room.json").readText().contains(key))
+        assertEquals("", st.load().lastError)
+
+        // The pure sanitizer, directly.
+        assertEquals(key, sanitizeServerKey(" \"$key\" \r\n"))
+        assertEquals(key, sanitizeServerKey("'$key'"))
+        assertEquals(key, sanitizeServerKey("\"'$key'\""))
+        assertEquals(key, sanitizeServerKey("\uFEFF" + key.take(5) + "\t\n" + key.drop(5)))
+        assertEquals("", sanitizeServerKey(" \r\n \"\" \n "))
+        scope.cancel()
+    }
+
+    @Test
+    fun managerReportsDetailedReasonsForBadResponses() {
+        val dir = tempDir()
+        val kv = MapKV()
+        val engine = FakeEngine()
+        val st = store(dir)
+        val fullKey = "ct-" + "FAKE".repeat(6) + "0000"
+        kv.putString(LearningRoomConfigKeys.KEY_SERVER, fullKey)
+        val fetcher = ScriptedFetcher { "{\"ok\":false,\"error\":\"bad key\"}" }
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val manager = LearningRoomManager(
+            kv = kv, store = st,
+            syncer = LearningRoomSyncer(st, engine),
+            fetcher = fetcher, scope = scope, clock = { 5_000L },
+        )
+
+        // Server rejected the key: the reason names the server's error, never the key.
+        runBlocking { manager.syncNow()?.join() }
+        assertEquals("server: bad key", st.load().lastError)
+        assertEquals("", st.load().lastSeenTime)
+        assertFalse(File(dir, "learning_room.json").readText().contains(fullKey))
+        assertFalse(LearningRoomBoard.state.value.lastError.contains(fullKey))
+        assertEquals("server: bad key", LearningRoomBoard.state.value.lastError)
+
+        // Server echoes the key in its error → redacted before it reaches state/UI.
+        fetcher.fn = { "{\"ok\":false,\"error\":\"bad key $fullKey\"}" }
+        runBlocking { manager.syncNow()?.join() }
+        val echoed = st.load().lastError
+        assertEquals("server: bad key redacted", echoed)
+        assertFalse(echoed.contains(fullKey))
+        assertFalse(File(dir, "learning_room.json").readText().contains(fullKey))
+
+        // An HTML page (login page / proxy error) is named as HTML with its size.
+        val html = "<html><body>Sign in</body></html>"
+        fetcher.fn = { html }
+        runBlocking { manager.syncNow()?.join() }
+        assertEquals(
+            "unexpected html (${html.toByteArray(Charsets.UTF_8).size} B)",
+            st.load().lastError,
+        )
+
+        // A body that is not JSON at all.
+        fetcher.fn = { "bad key" }
+        runBlocking { manager.syncNow()?.join() }
+        assertEquals("invalid json (7 B)", st.load().lastError)
+
+        // ok:true without a messages list.
+        fetcher.fn = { "{\"ok\":true}" }
+        runBlocking { manager.syncNow()?.join() }
+        assertEquals("missing messages (11 B)", st.load().lastError)
+
+        // A redirect failure keeps its fixed detail (never a URL) and the status code.
+        fetcher.fn = { throw LearningRoomHttpException(302, "redirect limit") }
+        runBlocking { manager.syncNow()?.join() }
+        assertEquals("http 302 (redirect limit)", st.load().lastError)
+        fetcher.fn = { throw LearningRoomHttpException(302, "insecure redirect") }
+        runBlocking { manager.syncNow()?.join() }
+        assertEquals("http 302 (insecure redirect)", st.load().lastError)
+
+        // The old blank "bad response" never appears; every failure counted for backoff.
+        assertNotEquals("bad response", st.load().lastError)
+        assertEquals(7, st.load().consecutiveFailures)
+        assertFalse(File(dir, "learning_room.json").readText().contains(fullKey))
+        scope.cancel()
+    }
+
+    @Test
+    fun redirectRulesAreExplicitUpToFiveHopsOverHttpsOnly() {
+        val current = java.net.URL("https://script.google.com/macros/s/AKfy/test/exec?key=abc")
+
+        // 301/302/303/307/308 are followed; anything else is not a redirect.
+        for (code in listOf(301, 302, 303, 307, 308)) {
+            assertTrue("$code is a redirect", LearningRoomRedirect.isRedirect(code))
+        }
+        for (code in listOf(200, 204, 300, 304, 305, 306, 400, 403, 404, 500, 503)) {
+            assertFalse("$code is not a redirect", LearningRoomRedirect.isRedirect(code))
+        }
+        assertEquals(5, LearningRoomRedirect.MAX_HOPS)
+
+        // Apps Script's absolute 302 target (script.google.com → script.googleusercontent.com).
+        val absolute = LearningRoomRedirect.resolve(
+            current,
+            "https://script.googleusercontent.com/macros/echo?user_content_key=abc123",
+        )!!
+        assertEquals("https", absolute.protocol)
+        assertEquals("script.googleusercontent.com", absolute.host)
+        assertEquals("/macros/echo", absolute.path)
+        assertEquals("user_content_key=abc123", absolute.query)
+
+        // A relative Location resolves against the current https URL.
+        val relative = LearningRoomRedirect.resolve(current, "/macros/echo?x=1")!!
+        assertEquals("script.google.com", relative.host)
+        assertEquals("https", relative.protocol)
+
+        // HTTPS only: an http downgrade or any other scheme is refused.
+        assertNull(LearningRoomRedirect.resolve(current, "http://script.googleusercontent.com/macros/echo"))
+        assertNull(LearningRoomRedirect.resolve(current, "javascript:alert(1)"))
+        assertNull(LearningRoomRedirect.resolve(current, ""))
+        assertNull(LearningRoomRedirect.resolve(current, "   "))
+        assertNull(LearningRoomRedirect.resolve(current, null))
+
+        // The fetcher turns automatic following off and applies these rules itself.
+        val src = File("src/main/java/com/corejbh/synapse/core/LearningRoomManager.kt").readText()
+        assertTrue(src.contains("instanceFollowRedirects = false"))
+        assertFalse(src.contains("instanceFollowRedirects = true"))
+        assertTrue(src.contains("LearningRoomRedirect.isRedirect(status)"))
+        assertTrue(src.contains("LearningRoomRedirect.resolve(current, location)"))
+        assertTrue(src.contains("LearningRoomHttpException(status, \"redirect limit\")"))
+        assertTrue(src.contains("LearningRoomHttpException(status, \"insecure redirect\")"))
+        assertTrue(src.contains("hops >= LearningRoomRedirect.MAX_HOPS"))
     }
 
     @Test

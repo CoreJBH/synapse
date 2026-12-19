@@ -233,18 +233,58 @@ object LearningRoomProtocol {
 
 // ------------------------------------------------------- the GET response
 
+/**
+ * v0.7.2 — the detailed outcome of [LearningRoomResponse.parseDetailed].
+ * `Failed.reason` is a short, key-safe diagnostic (never the body, the key or
+ * the URL) that can be stored in `learning_room.json` and shown on the Lab card.
+ */
+sealed class LearningRoomParse {
+    data class Ok(val messages: List<LearningRoomMessage>) : LearningRoomParse()
+    data class Failed(val reason: String) : LearningRoomParse()
+}
+
 object LearningRoomResponse {
 
     /**
      * `{"ok":true,"messages":[{"time","who","kind","body"},…]}` → messages.
      * Returns null when the body is not that schema (an error page, `bad key`,
      * a truncated body): nothing is parsed and the cursor never moves.
+     * Kept for compatibility; [parseDetailed] gives the reason in words.
+     */
+    fun parse(raw: String): List<LearningRoomMessage>? =
+        (parseDetailed(raw) as? LearningRoomParse.Ok)?.messages
+
+    /**
+     * v0.7.2 — instead of collapsing every failure into one `bad response`, say
+     * what actually came back, without ever echoing the body, the key or a URL:
+     *
+     *  - body starts with `<` (HTML error/login page, after BOM/whitespace)
+     *      → `unexpected html (<len> B)`
+     *  - JSON parse failure or the root is not an object
+     *      → `invalid json (<len> B)`
+     *  - `ok != true` (e.g. the server's `{"ok":false,"error":"bad key"}`)
+     *      → `server: <sanitized error>` (max 48 chars, `[A-Za-z0-9 _-]` only,
+     *        key-like / long tokens and URLs redacted)
+     *  - `messages` missing or not a list
+     *      → `missing messages (<len> B)`
+     *
+     * `<len>` is the UTF-8 byte length of the response body.
      */
     @Suppress("UNCHECKED_CAST")
-    fun parse(raw: String): List<LearningRoomMessage>? {
-        val root = RoomJson.parse(raw) as? Map<String, Any?> ?: return null
-        if (root["ok"] != true) return null
-        val list = root["messages"] as? List<Any?> ?: return null
+    fun parseDetailed(raw: String): LearningRoomParse {
+        val bytes = raw.toByteArray(Charsets.UTF_8).size
+        val head = raw.trimStart('\uFEFF', ' ', '\t', '\r', '\n')
+        if (head.startsWith("<")) {
+            return LearningRoomParse.Failed("unexpected html ($bytes B)")
+        }
+        val root = RoomJson.parse(raw) as? Map<String, Any?>
+            ?: return LearningRoomParse.Failed("invalid json ($bytes B)")
+        if (root["ok"] != true) {
+            val error = sanitizeServerError((root["error"] as? String).orEmpty())
+            return LearningRoomParse.Failed("server: " + error.ifEmpty { "error" })
+        }
+        val list = root["messages"] as? List<Any?>
+            ?: return LearningRoomParse.Failed("missing messages ($bytes B)")
         val out = ArrayList<LearningRoomMessage>(list.size)
         for (entry in list) {
             val m = entry as? Map<String, Any?> ?: continue
@@ -255,13 +295,39 @@ object LearningRoomResponse {
                 body = str(m["body"]),
             )
         }
-        return out
+        return LearningRoomParse.Ok(out)
     }
 
     private fun str(v: Any?): String = when (v) {
         is String -> v
         is Number -> v.toString()
         else -> ""
+    }
+
+    /** The server's `error` text is untrusted: keep at most this many characters. */
+    const val SERVER_ERROR_MAX_CHARS = 48
+
+    private val URL_LIKE = Regex("(?i)\\b(?:https?|ftp)://\\S+|\\bwww\\.\\S+")
+    private val NON_ERROR_CHARS = Regex("[^A-Za-z0-9 _-]")
+    private val KEY_LIKE = Regex("(?i)\\bct[-_][A-Za-z0-9_-]+")
+    private val LONG_TOKEN = Regex("[A-Za-z0-9_-]{20,}")
+    private val SPACES = Regex("\\s+")
+
+    /**
+     * v0.7.2 — the server's `error` field is shown in the Lab status row and
+     * written to `learning_room.json`, so it is scrubbed first: URLs are cut,
+     * anything that is not `[A-Za-z0-9 _-]` becomes a space, key-shaped
+     * (`ct-…`) and long (≥ 20) tokens are redacted, whitespace is collapsed and
+     * the result is capped at [SERVER_ERROR_MAX_CHARS] characters. This is why
+     * neither the server key nor a URL can appear in `lastError`.
+     */
+    internal fun sanitizeServerError(raw: String): String {
+        var s = raw.replace(URL_LIKE, " ")
+        s = s.replace(NON_ERROR_CHARS, " ")
+        s = s.replace(KEY_LIKE, "redacted")
+        s = s.replace(LONG_TOKEN, "redacted")
+        s = s.replace(SPACES, " ").trim()
+        return s.take(SERVER_ERROR_MAX_CHARS).trim()
     }
 }
 
