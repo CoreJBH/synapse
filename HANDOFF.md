@@ -2395,6 +2395,73 @@ reason as `lastError` and leaves the cursor untouched.
 
 ---
 
+## 5q. v0.7.3 — pasted-key wrappers and a length-only key row (0.7.3-teacher)
+
+Follow-up on the 0.7.2 `Synapse 학습방` key input: a server key copied from a
+chat bubble, code span or URL can arrive inside backticks or with a `key=` /
+`?key=` / `&key=` prefix, and with 0.7.2 only quotes and whitespace were
+stripped — a backticked or prefixed key was saved verbatim and the sync failed.
+The Lab `키` row also only said `저장됨`, so a key that was pasted truncated or
+with a stray wrapper could not be told apart from a clean one.
+
+### ① `sanitizeServerKey` — backticks, `key=` prefixes and mixed quote nesting
+
+`LearningRoomManager.kt` → `sanitizeServerKey(raw)` now loops until the value
+stops changing:
+- BOM (`\uFEFF`) and **every** whitespace character (`\r`, `\n`, tabs, spaces)
+  are removed;
+- matching surrounding pairs of `"…"`, `'…'` or `` `…` `` (backticks) are
+  unwrapped repeatedly, including mixed nesting (e.g. `` `"'…'"` ``);
+- a leading `key=`, `?key=` or `&key=` is stripped **case-insensitively**
+  (`KEY=`, `?KeY=` …), then the quote/backtick unwrap runs again.
+
+The same function still applies on `saveServerKey` **and** in the `serverKey`
+getter, so a key stored by an older build with wrappers is cleaned on read
+without re-entering it. The key is still never logged, never in
+`learning_room.json`, never in an error string, never hardcoded.
+
+### ② The key row shows the saved length only
+
+- `LearningRoom.kt`: `LearningRoomUiState` gains `val keyLength: Int = 0` — the
+  cleaned length, never the key or any substring of it.
+- `LearningRoomManager.kt` → `uiOf` sets `keyLength = serverKey.length` (the
+  sanitized getter), so the count always matches the key that is actually sent.
+- `LabScreen.kt` `LearningRoomCard`: the `learning_room_key_state` row shows
+  `stringResource(R.string.learning_room_key_saved_len, ui.keyLength)` when
+  `ui.hasKey`, next to the masked dots: ko `저장됨 (N자) · ••••••••`, en
+  `saved (N) · ••••••••`, ja `保存済み (N) · ••••••••` (`values*/strings.xml`,
+  new string `learning_room_key_saved_len`; the old `learning_room_key_saved`
+  stays for compatibility). When no key is stored the row still says
+  `없음` / `not set` / `未設定`.
+
+### Tests
+
+- **JVM (`./gradlew testDebugUnitTest`): 432 tests, 0 failures** (was 431; +1)
+  — `LearningRoomTest` (25, +1):
+  `pastedBacktickKeyPrefixAndQuotesCleanAndExposeOnlyLength` — pure sanitizer
+  (backticks, mixed quotes, `key=` / `?key=` / `&key=` / `KEY=`, BOM, spaces,
+  tabs, CRLF mid-key), manager save/read cleanup, a sync through the clean URL,
+  and `LearningRoomBoard` / `LearningRoomUiState.keyLength` exposing only the
+  length (no key, no head, no tail; state file clean); the Lab wiring test
+  asserts `learning_room_key_saved_len, ui.keyLength` and the three locale
+  strings; `LearningScoreTest` (28): `versionIsBumpedTo073Teacher` asserts
+  versionCode 26 / `0.7.3-teacher`.
+- **C++ (`./tools/run_cpp_tests.sh`)**: unchanged (no C++ touched); CI runs the 8 gates.
+- `./gradlew assembleDebug --offline`: pass, `versionCode 26`,
+  `versionName 0.7.3-teacher`, local debug APK **15,271,213 B**
+  (SHA-256 `e7b49d43268dc77f6556c758e1f94e00c462b7cac1f853ecef58281455125e5e`).
+- Implementation commit: `8adb4d8a157c9d20c1b9120ae6befc1248def38c`.
+
+**Owed on the phone — CI and the JVM cannot drive the real network or Compose:**
+
+- Lab `05` `키` row with a stored key shows `저장됨 (N자) · ••••••••` where N is
+  the cleaned key length, and no part of the key is shown anywhere in the card.
+- a key pasted inside backticks or with a `key=` / `?key=` prefix (and quotes/
+  whitespace/newlines) saves clean and the sync succeeds; a key already saved
+  with such wrappers works on read without re-entering it.
+
+---
+
 ## 3. JNI (`core/SynapseNative.kt` ↔ `jni_bridge.cpp`)
 
 One global engine for the process; `SynapseCore` wraps it.
@@ -2874,6 +2941,17 @@ and the fixed order makes all 14 pass.
 ## 6. Verified vs still owed
 
 **Verified here**
+- **v0.7.3 pasted-key wrappers and a length-only key row (§5q): 432 JVM tests +
+  8 C++ gates (C++ untouched)** — `sanitizeServerKey` loops until stable:
+  BOM + all whitespace removed, matching `"…"` / `'…'` / `` `…` `` pairs
+  unwrapped repeatedly (mixed nesting too), a leading `key=` / `?key=` / `&key=`
+  stripped case-insensitively, then quotes unwrapped again; applied on save and
+  on read. `LearningRoomUiState.keyLength` carries only the cleaned key length;
+  the Lab `키` row shows `저장됨 (N자) · ••••••••` / `saved (N) · ••••••••` /
+  `保存済み (N) · ••••••••` (`learning_room_key_saved_len` in all three
+  locales) with no part of the key. `./gradlew testDebugUnitTest` and
+  `./gradlew assembleDebug --offline` pass at `versionCode 26` /
+  `0.7.3-teacher`; local debug APK 15,271,213 B. No release yet (Kaya QA first).
 - **v0.7.2 `Synapse 학습방` `bad response` diagnosis and fix (§5p): 431 JVM
   tests + 8 C++ gates (C++ untouched)** — a pasted server key is cleaned on
   save and on read (BOM, all whitespace/CR/LF, surrounding `"…"`/`'…'` quotes);
@@ -3078,6 +3156,10 @@ and the fixed order makes all 14 pass.
   (artifact `synapse-debug-apk`).
 
 **Not yet measured — nobody should claim these**
+- The Lab `05` `키` row on a phone with a stored key: `저장됨 (N자) · ••••••••`
+  next to the masked dots (N = cleaned key length), and a backticked/`?key=`
+  prefixed key saving clean and syncing (0.7.3; JVM proves the sanitizer, the
+  length field and the wiring string only).
 - The phone's own `Synapse 학습방` sync after the 0.7.2 fix: with the stored key
   the `302` → `script.googleusercontent.com` GET returns the JSON, the Lab
   `상태` row shows `ok`, and a wrong/pasted-quoted key shows the named reason
