@@ -2588,6 +2588,131 @@ room's untagged chatter — then normal.)
 
 ---
 
+## 5s. v0.7.5 — report as `Stein`, `{"ok":false}` POST detection, persisted `pendingReport` retry, Lab `보고` row (0.7.5-teacher)
+
+0.7.4's `[SYNAPSE-REPORT]` went out as `who="Synapse"`, and the Apps Script room
+rejects a speaker it does not know with **HTTP 200 `{"ok":false,"error":"bad who"}`**.
+The 0.7.4 poster counted any 2xx/3xx as accepted and swallowed failures, so the
+report never landed and was never retried: the phone that had already learned 16
+items showed no report in the room. 0.7.5 sends the report as `Stein`, detects the
+`ok:false` body as a failure, and keeps the report body on disk until the POST is
+confirmed.
+
+### ① `who = "Stein"` report, still `DROP_ECHO` before the speaker whitelist
+
+- `LearningRoomSchema.REPORT_WHO = "Stein"`; `LearningRoomReport.WHO` is that
+  constant, so `LearningRoomReport.payload(...)` sends `"who":"Stein"`.
+- `LearningRoomFilter.classify` order is unchanged: kind whitelist → EVAL → app
+  echo/report marker (`DROP_ECHO`) → 5-speaker whitelist. `Stein` IS in `TEAM`, so
+  this order is what keeps the report out of learning: a `[SYNAPSE-REPORT]` body
+  from `Stein` (or from Iris / 전병헌 / Synapse) is `DROP_ECHO`, never `TEAM`. The
+  same `Stein` without the marker is `TEAM`, and a `[SYN-TEACH]` item from `Stein`
+  is taught as `TEAM_TEACH` as before; `who=Synapse` is still `DROP_SPEAKER`.
+
+### ② `HttpLearningRoomPoster` — `{"ok":false}` body is a failure
+
+- `LearningRoomReport.parsePostResponse(raw)` → `LearningRoomPostParse.Accepted`
+  or `.Rejected(error)`:
+  - empty / whitespace-only body (302 with no body) or HTML (redirect hand-off
+    page) → `Accepted`;
+  - not JSON → `Accepted` (normal 2xx/3xx stays a success);
+  - JSON with `"ok": false` → `Rejected(sanitizeServerError(error))` — the same
+    scrub as the GET diagnostics (URLs cut, `ct-…`/≥20-char tokens redacted,
+    `[A-Za-z0-9 _-]` only, max 48 chars); missing/blank error → `"error"`;
+  - any other JSON (`ok:true`, no `ok`) → `Accepted`.
+- `HttpLearningRoomPoster.post()` runs `parsePostResponse` on the 2xx/3xx body
+  and throws `LearningRoomHttpException(status, parsed.error)` for `Rejected`
+  (Apps Script's JSON error comes with status 200 → `http 200 (bad who)`).
+  Neither the key, the URL nor the request body is ever in the detail.
+
+### ③ `pendingReport` — persist before POST, retry on every sync, clear once
+
+- `LearningRoomState` + `LearningRoomJson` (v2, no version bump — a 0.7.4 v2 file
+  loads the new fields as defaults) gain `pendingReport: String = ""`,
+  `lastReportAtMs: Long = 0L`, `lastReportError: String = ""`, stored atomically
+  in `learning_room.json` (never the key).
+- `LearningRoomManager.syncOnce()`, after a successful sync:
+  1. `pendingReportFor(result)` builds the body when (a) this pass had new
+     learned/skipped ids — `learned=[…]` is this pass's ids, or, on a phone that
+     has never had a report accepted (`lastReportAtMs == 0`), all ids in
+     `learnedIds`, `skipped=[…]` this pass's rejected ids, `total=` cumulative —
+     or (b) no new ids but `totalLearned > 0 && lastReportAtMs == 0L &&
+     pendingReport.isEmpty()`: one initial catch-up report with the current
+     `total` and `learnedIds` (`skipped=[]`), so a 0.7.4 phone that had learned
+     16 items without a landed report sends them on its first 0.7.5 sync.
+  2. The pending body is saved to `learning_room.json` **before** the POST.
+  3. `postPendingReport(key)` POSTs `LearningRoomReport.payload(key, roomId, body)`
+     to `LearningRoomSchema.ENDPOINT`.
+     - accepted → `pendingReport = ""`, `lastReportAtMs = now`,
+       `lastReportError = ""` saved (a quiet sync then posts nothing → no
+       duplicate).
+     - failed → `pendingReport` kept, only `lastReportError = describeError(t)`
+       recorded (`http 200 (bad who)`, `io: IOException`, …); `lastError`,
+       `consecutiveFailures` and the sync backoff are NOT touched.
+  4. Every later `syncOnce()` re-posts while `pendingReport` is non-empty — even
+     when `fresh` is empty.
+
+### ④ Lab `보고` row
+
+- `LearningRoomUiState` gains `hasPendingReport: Boolean = false`,
+  `lastReportAtMs: Long = 0L`, `lastReportError: String = ""` (filled from the
+  state by `uiOf`).
+- `LabScreen.kt` `LearningRoomCard` adds `learning_room_report_label`
+  (`보고` / `report` / `報告`) after the `상태` row: pending → `대기 중`
+  (`pending` / `待機中`) and ` · <lastReportError>` when there is one; otherwise an
+  error if present; otherwise `전송됨 (<HH:mm>)` (`learning_room_report_sent`,
+  `sent (%1$s)` / `送信済み (%1$s)`); otherwise `없음`/`never`/`なし`.
+
+### Tests
+
+- **JVM (`./gradlew testDebugUnitTest`): 443 tests, 0 failures** (was 439; +4)
+  — `LearningRoomTest` (36, +4):
+  `postResponseOkFalseIsADetectedFailureWithSanitizedError` (`{"ok":false,"error":"bad who"}`
+  → Rejected("bad who"), BOM/space trim, missing error → "error", key/URL/token
+  scrubbed, empty/HTML/`ok:true`/no-`ok`/non-JSON accepted),
+  `httpLearningRoomPosterTreatsAnOkFalseBodyAsFailureAndEmptyOrHtmlAsSuccess`
+  (real `HttpLearningRoomPoster` against a loopback `java.net.ServerSocket`:
+  200 ok:false → `LearningRoomHttpException(200, "bad who")`, echoed key/URL
+  redacted, 200 ok:true accepted, 302 empty body accepted, HTML accepted),
+  `pendingReportIsSavedBeforePostRetriedAfterFailureAndClearedOnce` (pending on
+  disk at POST time, bad-who failure keeps pending + `lastReportError`, sync
+  clean/no backoff, UI state `hasPendingReport`/`lastReportError`, next sync
+  with no new messages retries the same body and accepts → cleared +
+  `lastReportAtMs`, further quiet sync posts nothing),
+  `initialCatchUpReportForItemsLearnedBeforeTheUpgradeAndUiStateExposure`
+  (0.7.4 v2 file with 16 learned ids and no report fields → one catch-up
+  `total=16 learned=[16 ids] skipped=[]`), plus updated
+  `synapseReportFormatPayloadAndFilterDropArePinned` (WHO=Stein=REPORT_WHO, in
+  TEAM; payload who Stein; Stein `[SYNAPSE-REPORT]` → DROP_ECHO; Stein chatter /
+  `[SYN-TEACH]` → TEAM; Synapse → DROP_SPEAKER),
+  `managerPostsSynapseReportAfterNewItemsAndPostFailureNeverFailsSync` (who
+  Stein, pending kept on failure, retried and cleared on the next quiet sync,
+  no duplicate, Stein report back in the GET → 1 skipped, no loop),
+  `stateRoundTripsThroughTheAtomicJsonFile` (new fields + 0.7.4 file defaults),
+  `labAndBackgroundServiceWiring` (report strings in 3 locales, Lab row wiring,
+  `REPORT_WHO` / `parsePostResponse` / `pendingReportFor` / `postPendingReport`).
+  `LearningScoreTest` (28): `versionIsBumpedTo075Teacher` asserts versionCode 28
+  / `0.7.5-teacher`.
+- **C++ (`./tools/run_cpp_tests.sh`)**: unchanged (no C++ touched); CI runs the 8 gates.
+- `./gradlew assembleDebug --offline`: pass, `versionCode 28`,
+  `versionName 0.7.5-teacher`, local debug APK **15,289,133 B**
+  (SHA-256 `45ecff98253050991a7e8480ab2753f309f16b32e46a33acf8793fff9ab0c843`).
+- Implementation commit: `0045fad7287e09cd83180be27b94539d0a45000a`.
+
+**Owed on the phone — CI and the JVM cannot drive the real Apps Script room or Compose:**
+
+- After updating over 0.7.4 with a stored key: the first sync POSTs one
+  `[SYNAPSE-REPORT] device=… v=0.7.5-teacher total=<total> learned=[…] skipped=[…]`
+  as `who=Stein`; the room shows it (no `bad who`), and the Lab `보고` row moves
+  from `대기 중` to `전송됨 (HH:mm)`.
+- If the POST is rejected (e.g. wrong key → `server: bad key` / `http 200 (bad key)`),
+  `보고` shows `대기 중 · http 200 (bad key)` and the same report goes out on the
+  next 5-minute sync once the server accepts it.
+- The report message coming back in the next GET is dropped as `DROP_ECHO` and
+  never learned even though `Stein` is a teacher speaker.
+
+---
+
 ## 3. JNI (`core/SynapseNative.kt` ↔ `jni_bridge.cpp`)
 
 One global engine for the process; `SynapseCore` wraps it.
@@ -3067,6 +3192,25 @@ and the fixed order makes all 14 pass.
 ## 6. Verified vs still owed
 
 **Verified here**
+- **v0.7.5 report as `Stein`, `{"ok":false}` detection, persisted `pendingReport`
+  retry, Lab `보고` row (§5s): 443 JVM tests + 8 C++ gates (C++ untouched)** —
+  `LearningRoomSchema.REPORT_WHO = "Stein"` and `LearningRoomReport.WHO` is it
+  (`payload` sends `who=Stein`); the filter still checks the `[SYNAPSE-REPORT]`
+  marker before the speaker whitelist so a `Stein` report is `DROP_ECHO` (normal
+  `Stein` posts remain `TEAM`). `LearningRoomReport.parsePostResponse` treats
+  JSON `{"ok":false,"error":…}` (Apps Script HTTP 200) as `Rejected` with the
+  sanitized error; `HttpLearningRoomPoster` throws `LearningRoomHttpException`
+  for it (empty/HTML/non-JSON/`ok:true` remain accepted). `learning_room.json`
+  v2 stores `pendingReport` / `lastReportAtMs` / `lastReportError`; the report is
+  saved before the POST, cleared + stamped on acceptance (no duplicate), kept +
+  `lastReportError` on failure (sync status/backoff untouched) and retried by the
+  next sync even with no new messages; a phone with `totalLearned > 0 &&
+  lastReportAtMs == 0` builds one catch-up report (`total` + `learnedIds`).
+  `LearningRoomUiState.hasPendingReport` / `lastReportAtMs` / `lastReportError`
+  drive the Lab `보고` row (`대기 중`, `전송됨 (<시각>)`, last error; ko/en/ja).
+  `./gradlew testDebugUnitTest` and `./gradlew assembleDebug --offline` pass at
+  `versionCode 28` / `0.7.5-teacher`; local debug APK 15,289,133 B. No release yet
+  (Kaya QA first).
 - **v0.7.4 unconditional auto sync, `[SYNAPSE-REPORT]` and exact extraction
   (§5r): 439 JVM tests + 8 C++ gates (C++ untouched)** — `check: exact` compares
   the text after the LAST case-insensitive `A:` of a `Q: … A: <answer>` recall
