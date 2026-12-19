@@ -2006,6 +2006,144 @@ in-flight coroutine before `chat.append(core)`; the `try … finally` had no
 
 ---
 
+## 5n. v0.7.0 — the uncapped Learning Score (0.7.0-teacher)
+
+`[iq6-20261219]`: JBH asked why there was no intelligence score. Iris + Gilbert
++ Kaya settled one unified spec in the meeting room, Iris approved it and JBH's
+rule is absolute: **never call it "IQ"** — the name is **학습 점수 / Learning
+Score**. This is `v0.7.0-teacher` (`versionCode 23`); no GitHub release is made
+until Kaya's QA passes.
+
+| Piece | What it does |
+| --- | --- |
+| **new** `core/LearningScore.kt` | the whole pure-Kotlin score: [LearningScoreBank] (12 fixed **anchor** items + 8 **rotating** items), [LearningScoreEvaluator] (phase 1 `probe`, phase 2 `complete`), [LearningScoreScheduler], [LearningScoreStore] + [LearningScoreJson] (`learning_score.json`), [LearningScoreBoard] and [LearningScoreFormat] |
+| **new** `core/LearningScoreManager.kt` | the phone adapters: [SynapseEvalProbeCore] (the only engine touch), [LlamaBlindGrader] (blind Qwen via `LlamaTeacher.tryReply`), and [LearningScoreManager] (baseline / auto / manual, single-flight, atomic commit) |
+| `SynapseApplication.kt` | builds `learningScore` after the bridge + llama teacher (`learning_score.json`, `EvalFact.from(teacher.facts())`, `SynapseEvalProbeCore(core)`, `LlamaBlindGrader(llama)`, `engineSection = worker.withCore { block() }`), and launches `maybeRunBaseline()` on the score scope |
+| `bg/BgLearningService.kt` | card detail = `withScore(detail)` → `학습 점수 142 · …` or `학습 점수 측정 중 · …`; `LearningScoreBoard.observer` repaints the card on every commit (`refreshCardScore`); at the Wake-Sleep cycle end (`runCycle`, after `teacherDrain.afterCycle`) offers `learningScore.afterWakeSleepCycle(mode, charging = sample.charging, idle = !sample.screenOn, stateHash = stateHashNow)` where `stateHashNow = core.stateHash()` was taken inside `withCore` |
+| `ui/LabScreen.kt` + `ui/App.kt` | new **top card `00` Learning Score**: uncapped composite, fixed anchor + delta, rotating generalization, 5 sub-scores (`% · n · HH:mm` or `측정 중`), Qwen skip/NA line, and the `지금 평가` button (`manager.evaluateNow()`) |
+| `res/values*/strings.xml` | `learning_score_*`, `bg_score`, `bg_score_measuring` in en/ko/ja; `badge_no_llm` → v0.7.0; no string says “IQ” |
+| `app/build.gradle.kts` | `versionCode 23`, `versionName "0.7.0-teacher"` |
+
+### The score, as agreed
+
+- **Composite — uncapped**: `composite = Σ (tier × 5)` over every item that
+  **passed in this snapshot**. It is recomputed each evaluation from what the
+  engine can do now (there is no running average), so a forgotten memory fails
+  its probe and the score really drops. More learned facts / corrections add
+  items — there is no 100-point ceiling (full baseline is 165: anchor 95 +
+  rotating 70).
+- **Fixed anchor vs rotating**: 12 **anchor** items (`a-r1..r6`, `a-i1..i3`,
+  `a-t1..t3`) are always the same cues + ground-truth keys; `anchorScore` and
+  `anchorDelta` come only from them, so question rotation can never swing the
+  trend. 8 **rotating** items (`r-*-v0/v1`, chosen by the evaluation count) are
+  the paraphrase / anti-memorization set and are reported separately
+  (`rotatingScore`).
+- **5 sub-scores** (enums `LearningSubScore`): 회상 (Recall), 추론·일관성
+  (Reasoning & Consistency), 지시 수행 (Instruction Following), 교정 반영·적응
+  (Correction & Adaptation), 망각 저항·안정성 (Retention & Stability). Each
+  stores `passed`, `graded` (= n, N/A excluded), `na` and `lastEvaluatedAtMs`;
+  `graded == 0` → **측정 중**. Adaptation starts measuring (n = 0) until the
+  first `USER_EXPLICIT` correction — nothing is faked.
+- **Three-way grader**: deterministic probes with ground-truth keys for Recall
+  (`EvalMatch.groundTruthMatches`), Instruction (`SINGLE_WORD` copula-stripped
+  answer token / `NO_PREFIX`), Retention (the memory still exists **and** still
+  recalls) and Adaptation (correction probes). **Blind Qwen only for Reasoning &
+  Consistency** — 5 items per run, cap `QWEN_MAX_ITEMS = 6` (5–8), the rotated
+  set is the only Qwen part. `confidence < 0.65` (`650_000` ppm), NaN /
+  unreadable confidence, UNCERTAIN, model missing/busy (`tryReply` → "") or
+  `temp >= 38.0 °C` (NaN temp is conservative too) → `N/A`, excluded from the
+  sub-score, never faked.
+- **`USER_EXPLICIT` outranks everything**: a correction whose normalized text
+  carries the item's `topic` (강아지/고양이/회의/비트코인/지하철) and contradicts
+  its `expected` key **invalidates** the item (excluded from anchor, rotating
+  and composite); the correction itself becomes an Adaptation probe
+  (`u-adapt-N`, tier 2, set ROTATING, graded on whether the corrected fact is
+  recalled).
+- **`originTag = EVAL` complete read-only isolation**: every item, fact copy
+  and record carries `EvalOrigin.EVAL = "EVAL"` (deliberately **not** an
+  `OriginTag` enum member: the teacher GBNF/schema is untouched and a teacher
+  can never claim it). `recall()` on the native engine *does* step the timestep,
+  so the evaluator does not rely on a "read-only" call: `probe()` takes
+  `snapshotState()` first, runs every deterministic probe, and calls
+  `restoreState(blob)` in a `finally` — on abort/exception too — and `complete()`
+  never touches the engine. It never calls `teach()`, never enqueues into or
+  reads live from `TeacherBridge` (facts are copied with `EvalFact.from`), and
+  runs no Qwen judge through the bridge.
+- **Schedule & guards**: baseline = compact 20 items, run automatically on first
+  run while `latest == null` (`maybeRunBaseline`). Auto = at the Wake-Sleep
+  cycle end only `charging && !screenOn` (idle), `mode != PAUSE`, engine state
+  hash changed since the last committed evaluation
+  (`lastEvaluatedStateHash`), at most `DAILY_AUTO_MAX = 2` per local day
+  (`dayKey`; a new day resets it). Manual (`지금 평가`) is never capped and does
+  not spend the auto budget. **Interruption guard**: `probe()`/`complete()`
+  check `aborted()` between items and before commit; an aborted run returns
+  null and `commit()` is never reached, so no partial score reaches memory or
+  the file. A commit writes the **whole** `LearningScoreState` once through
+  temp → fsync → rename (`LearningScoreStore.save`); a failed write leaves the
+  previous JSON intact and is treated as no commit.
+
+### Tests
+
+- **JVM (`./gradlew testDebugUnitTest`): 405 tests, 0 failures** (was 379; +26)
+  **new** `LearningScoreTest` (26):
+  ① stability — `sameEngineStateKeepsAnchorScoreAndTrendEvenWhenRotatingItemsVary`
+  (rotation 0 vs 1 with Qwen pass→fail: rotating score moves, anchor 95 / 95,
+  delta 0), `forgettingDropsTheCompositeAndTheAnchorTrend` (165 → lower, delta
+  negative), `theBankIsTwelveFixedAnchorsPlusEightRotatingIncludingFiveBlindQwenItems`
+  (20-item baseline, EVAL tag, no EVAL in `OriginTag`/GBNF, Qwen 5 items);
+  ② correction — `userExplicitCorrectionChangesAdaptationAndCompositeScore`
+  (before: adaptation measuring n=0; after: 1/1 = 100 %, timestamp set, 7
+  contradicted items invalidated, composite 165 → 130),
+  `aCorrectionTheEngineDidNotLearnFailsAdaptationAndLowersTheComposite` (0 %,
+  penalized), `evalTaggedFactsNeverDriveAdaptation`;
+  ③ isolation — `evaluationLeavesEngineCountersAndTeacherQueueBitForBitIdentical`
+  (a fake engine whose `probeRecall` mutates timestep/ltp/ltd/HDC/memoryCount:
+  snapshot=1, restore=1, all six named counters + state hash + labels equal,
+  `bridge.pendingCount() == 1`, `bridge.status()` and `facts()` unchanged),
+  `anInterruptedProbeStillRestoresTheEngineAndReturnsNoScore`,
+  `aSnapshotThatCannotBeTakenProducesNoScore`, `theEvaluatorSourceOnlyTouchesRecallThroughSnapshotRestore`;
+  grading — `thermalAtOrAbove38SkipsQwenAndRecordsNaWithoutFaking` (38.0 skip,
+  37.9 grades, NaN skips; composite 110 vs 165), `confidenceBelowTheGateIsNaAndAtTheGateIsGraded`
+  (649 000 → N/A, 650 000 → graded), `nanConfidenceUnavailableBusyAndUncertainAllBecomeNa`,
+  `blindGradeParserReadsGradeAndConfidenceAndRejectsGarbage`,
+  `theQwenPromptIsBlindAndCarriesQuestionFactCandidate`;
+  schedule/storage — `autoDecisionNeedsChargingIdleChangedHashAndAllowsTwoPerDay`,
+  `managerRunsBaselineOnceThenAutoAtMostTwicePerDayWithHashDedupe`,
+  `anInterruptedEvaluationCommitsNothingAndLeavesTheFileUntouched`,
+  `stateRoundTripsThroughTheAtomicJsonFile` (64-bit hash as string, EVAL tag),
+  `aCorruptFileLoadsAsAFreshStateInsteadOfCrashing`,
+  `aFailedWriteLeavesThePreviousCommittedFileIntact`;
+  wiring — `notificationDetailCarriesTheCompositeOrMeasuring`,
+  `bgServicePrintsTheScoreInTheCardAndRepaintsOnCommit`,
+  `labHasTheTopLearningScoreCardAndTheEvaluateNowButton`,
+  `versionIsBumpedTo070Teacher`, `stringsExistInAllThreeLocalesAndNeverCallItIq`.
+- **C++ (`./tools/run_cpp_tests.sh`)**: unchanged (no C++ touched); CI runs the 8 gates.
+- `./gradlew assembleDebug --offline`: pass, `versionCode 23`,
+  `versionName 0.7.0-teacher`, local debug APK **15,212,193 B**
+  (SHA-256 `ace454581c20890b721ffeea67fcd2c4b2d74c536f492b161d5fbf3c7d21798b`).
+- Implementation commit: `6b02f48869cd4345b100252f9ebb4890bbe98ded`.
+
+**Owed on the phone — CI and the JVM cannot drive Compose, the real engine or Qwen:**
+
+- first launch with no score: the 20-item baseline runs by itself, the Lab top
+  card `00` moves from `측정 중` to a composite, and `learning_score.json`
+  appears in `filesDir`.
+- the card detail in the shade reads `학습 점수 N · …` (or `학습 점수 측정 중 · …`)
+  and changes the moment `지금 평가` commits.
+- after the engine forgot/evicted a fact (or the baseline runs on an empty
+  engine), the composite is lower than with the fact — `anchorDelta` negative.
+- a chat declaration (`USER_EXPLICIT`, e.g. `정정: 강아지 이름은 나비야`)
+  followed by an evaluation: Adaptation stops reading `측정 중` and the
+  contradicted 강아지 probes are gone; `learning_score.json`'s
+  `invalidated` is > 0.
+- `bg_learn.log` / the engine snapshot hash are identical before and after an
+  evaluation on the real native engine (the JVM fake proves the restore path;
+  the phone proves the native serialize round trip on the live counters).
+- at `temp >= 38 °C` the Reasoning row reads `측정 중` and the answer comes back
+  fast without a Qwen call.
+
+---
+
 ## 3. JNI (`core/SynapseNative.kt` ↔ `jni_bridge.cpp`)
 
 One global engine for the process; `SynapseCore` wraps it.
@@ -2485,6 +2623,24 @@ and the fixed order makes all 14 pass.
 ## 6. Verified vs still owed
 
 **Verified here**
+- **v0.7.0 uncapped Learning Score (`[iq6-20261219]`, §5n): 405 JVM tests + 8
+  C++ gates (C++ untouched)** — composite = snapshot-recomputed tier-weighted
+  sum of passed items (uncapped; full baseline 165); 12 fixed anchor items
+  drive `anchorScore`/`anchorDelta`, 8 rotating paraphrase + 5 blind-Qwen
+  reasoning items are the generalization set; 5 sub-scores carry rate, n and
+  last time with `측정 중` at n = 0; `originTag = EVAL` read-only isolation via
+  snapshot → probes → restore in `finally` (memoryCount, hdcWmUsed,
+  hdcLtmUsed, pdLtp, pdLtd, timestep, state hash and the `TeacherBridge`
+  queue identical); `USER_EXPLICIT` corrections invalidate contradicted items
+  and drive Adaptation; Qwen only for Reasoning (5 items, cap 6), confidence
+  < 0.65 / NaN / unavailable / busy / ≥ 38 °C → N/A; 20-item baseline on first
+  run, auto at Wake-Sleep cycle end only charging + idle + state hash changed,
+  max 2/day, manual Lab button, interrupted runs commit nothing, atomic
+  `learning_score.json`; BgLearningService card shows `학습 점수 N` /
+  `학습 점수 측정 중` and repaints on commit; Lab top card `00`.
+  `./gradlew testDebugUnitTest` and `./gradlew assembleDebug` pass at
+  `versionCode 23` / `0.7.0-teacher`; local debug APK 15,212,193 B. No release
+  yet (Kaya QA first).
 - **v0.6.8 device report `[chat-20261219-0934]` / `[chat2-20261219]` (§5l): 370
   JVM tests + 8 C++ gates (`snn_gate` 101 checks)** — `timestep`/`sequenceId`/
   `ltp`/`ltd` are int64/Long and saturate at `INT64_MAX`; the 38,432-byte snapshot
