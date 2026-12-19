@@ -39,6 +39,7 @@ import com.corejbh.synapse.core.GuardDecision
 import com.corejbh.synapse.core.GuardMode
 import com.corejbh.synapse.core.GuardStateMachine
 import com.corejbh.synapse.core.LearningCommandPlan
+import com.corejbh.synapse.core.LearningRoomManager
 import com.corejbh.synapse.core.LearningScoreBoard
 import com.corejbh.synapse.core.LearningScoreFormat
 import com.corejbh.synapse.core.LearningScoreManager
@@ -203,6 +204,13 @@ class BgLearningService : Service() {
      */
     private lateinit var learningScore: LearningScoreManager
 
+    /**
+     * v0.7.1 — `Synapse 학습방` background sync: offered at the end of a
+     * Wake-Sleep cycle on its own job (`LearningRoomManager.maybeBackgroundSync`
+     * decides: 15-minute minimum, idle or charging, exponential backoff).
+     */
+    private lateinit var learningRoom: LearningRoomManager
+
     /** Last card line, so a committed evaluation can repaint the card immediately. */
     @Volatile
     private var lastCardState: String = ""
@@ -249,6 +257,7 @@ class BgLearningService : Service() {
             },
         )
         learningScore = app.learningScore
+        learningRoom = app.learningRoom
         // v0.7.0 — repaint the card the moment an evaluation (manual, baseline
         // or auto) commits, so `학습 점수 142` replaces `측정 중` at once.
         LearningScoreBoard.observer = scoreObserver
@@ -837,6 +846,18 @@ class BgLearningService : Service() {
                     charging = sample.charging,
                     idle = !sample.screenOn,
                     stateHash = stateHashNow,
+                )
+            }
+        }
+        // v0.7.1 — the Wake-Sleep cycle end also offers the Synapse 학습방 sync.
+        // Only idle (`!screenOn`) or charging, never more often than every 15
+        // minutes, with exponential backoff after a failure; the sync runs on
+        // its own IO job, so a slow GET never holds the learning loop.
+        if (!runHost && !stopping && ::learningRoom.isInitialized) {
+            runCatching {
+                learningRoom.maybeBackgroundSync(
+                    charging = sample.charging,
+                    idle = !sample.screenOn,
                 )
             }
         }

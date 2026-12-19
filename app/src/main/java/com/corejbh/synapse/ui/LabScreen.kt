@@ -9,6 +9,7 @@ import android.os.PowerManager
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -27,6 +28,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Text
@@ -40,9 +42,12 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.corejbh.synapse.AutoRunHost
@@ -54,6 +59,8 @@ import com.corejbh.synapse.core.EngineMutations
 import com.corejbh.synapse.core.FileStateStore
 import com.corejbh.synapse.core.Fixtures
 import com.corejbh.synapse.core.GateResult
+import com.corejbh.synapse.core.LearningRoomBoard
+import com.corejbh.synapse.core.LearningRoomManager
 import com.corejbh.synapse.core.LearningScoreBoard
 import com.corejbh.synapse.core.LearningScoreFormat
 import com.corejbh.synapse.core.LearningScoreManager
@@ -108,6 +115,7 @@ fun LabScreen(
     autoRun: AutoRunHost,
     teacher: TeacherBridge,
     learningScore: LearningScoreManager,
+    learningRoom: LearningRoomManager,
     deviceId: String,
     onAutoRun: () -> Unit,
     onOpenDrawer: () -> Unit,
@@ -636,6 +644,15 @@ fun LabScreen(
                 )
             }
 
+            // ------------------------------------------------ ⑤ 학습방
+            LabCard(
+                index = "05",
+                title = stringResource(R.string.learning_room_title),
+                subtitle = stringResource(R.string.learning_room_sub),
+            ) {
+                LearningRoomCard(manager = learningRoom)
+            }
+
             Spacer(Modifier.height(24.dp))
         }
     }
@@ -732,6 +749,111 @@ private fun LearningScoreCard(manager: LearningScoreManager) {
         }
         KeyValueRow(label, value)
     }
+}
+
+@Composable
+private fun LearningRoomCard(manager: LearningRoomManager) {
+    val scope = rememberCoroutineScope()
+    val ui by LearningRoomBoard.state.collectAsState()
+    // The key field is write-only: it is never prefilled from the stored value,
+    // masked while typed, and cleared after Save. Only `hasKey` is shown.
+    var keyInput by remember { mutableStateOf("") }
+    var roomInput by remember { mutableStateOf(ui.roomId) }
+    LaunchedEffect(ui.roomId) {
+        if (roomInput.isBlank()) roomInput = ui.roomId
+    }
+
+    SectionLabel(stringResource(R.string.learning_room_key))
+    Box(
+        Modifier
+            .fillMaxWidth()
+            .border(1.dp, SynapseCyanDim, RoundedCornerShape(8.dp))
+            .padding(horizontal = 10.dp, vertical = 8.dp),
+    ) {
+        if (keyInput.isEmpty()) {
+            Text(
+                stringResource(R.string.learning_room_key_hint),
+                color = SynapseMuted,
+                fontSize = 11.sp,
+            )
+        }
+        BasicTextField(
+            value = keyInput,
+            onValueChange = { keyInput = it },
+            singleLine = true,
+            visualTransformation = PasswordVisualTransformation(),
+            textStyle = TextStyle(color = SynapseText, fontSize = 12.sp, fontFamily = FontFamily.Monospace),
+            cursorBrush = SolidColor(SynapseCyan),
+            modifier = Modifier.fillMaxWidth(),
+        )
+    }
+    KeyValueRow(
+        stringResource(R.string.learning_room_key_state),
+        if (ui.hasKey) stringResource(R.string.learning_room_key_saved)
+        else stringResource(R.string.learning_room_key_missing),
+        !ui.hasKey,
+    )
+
+    Spacer(Modifier.height(8.dp))
+    SectionLabel(stringResource(R.string.learning_room_room_id))
+    Box(
+        Modifier
+            .fillMaxWidth()
+            .border(1.dp, SynapseCyanDim, RoundedCornerShape(8.dp))
+            .padding(horizontal = 10.dp, vertical = 8.dp),
+    ) {
+        if (roomInput.isEmpty()) {
+            Text(
+                stringResource(R.string.learning_room_room_hint),
+                color = SynapseMuted,
+                fontSize = 11.sp,
+            )
+        }
+        BasicTextField(
+            value = roomInput,
+            onValueChange = { roomInput = it },
+            singleLine = true,
+            textStyle = TextStyle(color = SynapseText, fontSize = 12.sp, fontFamily = FontFamily.Monospace),
+            cursorBrush = SolidColor(SynapseCyan),
+            modifier = Modifier.fillMaxWidth(),
+        )
+    }
+
+    Spacer(Modifier.height(10.dp))
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        LabButton(stringResource(R.string.learning_room_save)) {
+            if (keyInput.isNotBlank()) {
+                manager.saveServerKey(keyInput)
+                keyInput = ""
+            }
+            if (roomInput.isNotBlank()) manager.saveRoomId(roomInput)
+        }
+        LabButton(
+            if (ui.syncing) stringResource(R.string.learning_room_syncing)
+            else stringResource(R.string.learning_room_sync),
+            enabled = !ui.syncing,
+        ) {
+            scope.launch { manager.syncNow() }
+        }
+    }
+
+    Spacer(Modifier.height(8.dp))
+    KeyValueRow(stringResource(R.string.learning_room_room_id), ui.roomId)
+    KeyValueRow(
+        stringResource(R.string.learning_room_last_sync),
+        if (ui.lastAttemptAtMs <= 0L) stringResource(R.string.learning_room_never)
+        else formatClock(ui.lastAttemptAtMs),
+    )
+    KeyValueRow(
+        stringResource(R.string.learning_room_learned),
+        "${ui.lastLearned} · total ${ui.totalLearned}",
+    )
+    KeyValueRow(stringResource(R.string.learning_room_skipped), "${ui.lastSkipped}")
+    KeyValueRow(
+        stringResource(R.string.learning_room_status),
+        if (ui.lastError.isEmpty()) stringResource(R.string.learning_room_ok) else ui.lastError,
+        ui.lastError.isNotEmpty(),
+    )
 }
 
 /** Local HH:mm for a record timestamp (records are wall-clock ms). */

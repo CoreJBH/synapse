@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">Synapse</string>
-    <string name="badge_no_llm">SNN/HDC/LSM v0.7.0 · LifeHD + reservoir · on-device teacher (no cloud)</string>
+    <string name="badge_no_llm">SNN/HDC/LSM v0.7.1 · LifeHD + reservoir · on-device teacher (no cloud)</string>
     <string name="status_empty">A spiking memory core, running offline.</string>
     <string name="hint_input">Teach the core something, or ask it back…</string>
     <string name="coming_soon">Coming soon — not wired to the core yet.</string>
@@ -309,4 +309,24 @@
     <string name="learning_score_trigger_manual">manual</string>
     <string name="bg_score">Learning Score %1$d</string>
     <string name="bg_score_measuring">Learning Score measuring</string>
+
+    <!-- v0.7.1: Synapse study room (learning room protocol v1) -->
+    <string name="learning_room_title">Synapse study room</string>
+    <string name="learning_room_sub">Reads only GRP·room·발언 from the study room. Only tagged [SYN-TEACH] items are learned; [EVAL] and other rooms are dropped. The server key is stored on this phone only and never logged.</string>
+    <string name="learning_room_key">server key</string>
+    <string name="learning_room_key_hint">paste the server key (masked)</string>
+    <string name="learning_room_key_saved">saved · ••••••••</string>
+    <string name="learning_room_key_missing">not set</string>
+    <string name="learning_room_key_state">key</string>
+    <string name="learning_room_room_id">room ID</string>
+    <string name="learning_room_room_hint">room ID (default rmxtxmsjt34)</string>
+    <string name="learning_room_save">save settings</string>
+    <string name="learning_room_sync">Sync study room</string>
+    <string name="learning_room_syncing">syncing…</string>
+    <string name="learning_room_last_sync">last sync</string>
+    <string name="learning_room_learned">learned</string>
+    <string name="learning_room_skipped">skipped</string>
+    <string name="learning_room_status">status</string>
+    <string name="learning_room_never">never</string>
+    <string name="learning_room_ok">ok</string>
 </resources>

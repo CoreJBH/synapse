@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">Synapse</string>
-    <string name="badge_no_llm">SNN/HDC/LSM v0.7.0 · LifeHD + リザバー · オンデバイス教師 (クラウドなし)</string>
+    <string name="badge_no_llm">SNN/HDC/LSM v0.7.1 · LifeHD + リザバー · オンデバイス教師 (クラウドなし)</string>
     <string name="status_empty">オフラインで動くスパイキング記憶コア。</string>
     <string name="hint_input">コアに何か教えるか、記憶を尋ねてください…</string>
     <string name="coming_soon">準備中です — まだコアに接続されていません。</string>
@@ -309,4 +309,24 @@
     <string name="learning_score_trigger_manual">手動</string>
     <string name="bg_score">学習スコア %1$d</string>
     <string name="bg_score_measuring">学習スコア測定中</string>
+
+    <!-- v0.7.1: Synapse 学習ルーム (学習ルームプロトコル v1) -->
+    <string name="learning_room_title">Synapse 学習ルーム</string>
+    <string name="learning_room_sub">学習ルームの GRP·部屋·発言だけを読みます。[SYN-TEACH] タグの項目だけを学習し、[EVAL] と他の部屋は捨てます。サーバーキーはこの端末にだけ保存し、ログに残しません。</string>
+    <string name="learning_room_key">サーバーキー</string>
+    <string name="learning_room_key_hint">サーバーキーを貼り付け (マスク)</string>
+    <string name="learning_room_key_saved">保存済み · ••••••••</string>
+    <string name="learning_room_key_missing">未設定</string>
+    <string name="learning_room_key_state">キー</string>
+    <string name="learning_room_room_id">部屋 ID</string>
+    <string name="learning_room_room_hint">部屋 ID (既定 rmxtxmsjt34)</string>
+    <string name="learning_room_save">設定を保存</string>
+    <string name="learning_room_sync">学習ルームを同期</string>
+    <string name="learning_room_syncing">同期中…</string>
+    <string name="learning_room_last_sync">最終同期</string>
+    <string name="learning_room_learned">学習</string>
+    <string name="learning_room_skipped">スキップ</string>
+    <string name="learning_room_status">状態</string>
+    <string name="learning_room_never">なし</string>
+    <string name="learning_room_ok">正常</string>
 </resources>

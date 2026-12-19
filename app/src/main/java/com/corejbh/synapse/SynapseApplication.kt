@@ -7,12 +7,17 @@ import com.corejbh.synapse.core.CoreWorker
 import com.corejbh.synapse.core.DeviceIds
 import com.corejbh.synapse.core.EvalFact
 import com.corejbh.synapse.core.FileStateStore
+import com.corejbh.synapse.core.HttpLearningRoomFetcher
+import com.corejbh.synapse.core.LearningRoomManager
+import com.corejbh.synapse.core.LearningRoomStore
+import com.corejbh.synapse.core.LearningRoomSyncer
 import com.corejbh.synapse.core.LearningScoreManager
 import com.corejbh.synapse.core.LearningScoreStore
 import com.corejbh.synapse.core.LlamaBlindGrader
 import com.corejbh.synapse.core.PrefsKV
 import com.corejbh.synapse.core.SynapseCore
 import com.corejbh.synapse.core.SynapseEvalProbeCore
+import com.corejbh.synapse.core.SynapseLearningRoomEngine
 import com.corejbh.synapse.core.SynapseTeacherCore
 import com.corejbh.synapse.core.ConfidenceCalibrator
 import com.corejbh.synapse.core.TeacherBridge
@@ -123,7 +128,18 @@ class SynapseApplication : Application() {
     lateinit var learningScore: LearningScoreManager
         private set
 
+    /**
+     * v0.7.1 — `Synapse 학습방` (`GRP·rmxtxmsjt34`) connection: the server key
+     * lives only in the app-private prefs (entered through Lab), the cursor and
+     * learned ids in `learning_room.json`. Manual from Lab, periodic from
+     * BgLearningService (15 min + idle/charging + backoff).
+     */
+    lateinit var learningRoom: LearningRoomManager
+        private set
+
     private val scoreScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    private val roomScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     private val chatScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
@@ -187,6 +203,21 @@ class SynapseApplication : Application() {
             runCatching { learningScore.maybeRunBaseline() }
         }
 
+        // v0.7.1 — Synapse 학습방: atomic cursor + id ledger in
+        // learning_room.json; the engine adapter teaches inside one CoreWorker
+        // section per item; the server key is never a constant and never logged.
+        val roomStore = LearningRoomStore(File(filesDir, "learning_room.json"))
+        learningRoom = LearningRoomManager(
+            kv = kv,
+            store = roomStore,
+            syncer = LearningRoomSyncer(
+                store = roomStore,
+                engine = SynapseLearningRoomEngine(worker, teacher),
+            ),
+            fetcher = HttpLearningRoomFetcher(),
+            scope = roomScope,
+        )
+
         // v0.6.9: Chat sends run on the application scope and write to ChatStore
         // whether or not ChatScreen is mounted. The reply policy's sentences and
         // the fallback/echo lines come from the same string resources.
@@ -201,6 +232,7 @@ class SynapseApplication : Application() {
 
     override fun onTerminate() {
         scoreScope.cancel()
+        roomScope.cancel()
         super.onTerminate()
     }
 

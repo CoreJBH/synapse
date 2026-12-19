@@ -724,6 +724,56 @@ class LearningScoreTest {
         scope.cancel()
     }
 
+    @Test
+    fun aFailedRestoreIsMarkedNotRestoredAndAbortsTheCommit() {
+        val engine = FakeEngine().apply { corpus() }
+        val evaluator = LearningScoreEvaluator(engine) { T0 }
+        engine.failRestore = true
+        val probe = evaluator.probe(LearningScoreBank.items(0), emptyList())!!
+        assertFalse("restored must be false when restoreState() refused", probe.restored)
+        val record = evaluator.complete(probe, passingGrader(), 30f, previous = null, trigger = "manual")!!
+        assertFalse(record.restored)
+    }
+
+    @Test
+    fun restoredFalseAbortsCommitAndLeavesPreviousScoreStateAndFileUntouched() {
+        val engine = FakeEngine().apply { corpus() }
+        val dir = tempDir()
+        val scope = newScope()
+        val mgr = manager(engine, store(dir), scope = scope)
+        // A committed baseline first: the file and in-memory state exist.
+        assertNotNull(mgr.maybeRunBaseline())
+        val file = File(dir, "learning_score.json")
+        val rawBefore = file.readText()
+        val stateBefore = mgr.current
+        assertEquals(1, stateBefore.totalEvaluations)
+
+        // Kaya's 0.7.0 condition: the probe's snapshot cannot be restored.
+        val restoresBefore = engine.restoreCalls
+        engine.failRestore = true
+        val result = runBlocking { mgr.runEvaluation(LearningScoreSchema.TRIGGER_MANUAL) }
+        assertNull("restored == false must not commit a record", result)
+        assertEquals("the previous file stays byte-for-byte identical", rawBefore, file.readText())
+        assertEquals(stateBefore, mgr.current)
+        assertEquals(stateBefore, store(dir).load())
+        assertEquals(1, engine.restoreCalls - restoresBefore)
+
+        // The single-flight job path (`evaluateNow`) obeys the same guard.
+        assertNotNull(mgr.evaluateNow())
+        assertEquals(rawBefore, file.readText())
+        assertEquals(stateBefore, mgr.current)
+        assertEquals(stateBefore, store(dir).load())
+
+        // Once restore works again the next evaluation commits normally.
+        engine.failRestore = false
+        val ok = runBlocking { mgr.runEvaluation(LearningScoreSchema.TRIGGER_MANUAL) }
+        assertNotNull(ok)
+        assertTrue(ok!!.restored)
+        assertEquals(2, mgr.current.totalEvaluations)
+        assertNotEquals(rawBefore, file.readText())
+        scope.cancel()
+    }
+
     // ------------------------------------------- interruption & atomic storage
 
     @Test
@@ -875,10 +925,10 @@ class LearningScoreTest {
     }
 
     @Test
-    fun versionIsBumpedTo070Teacher() {
+    fun versionIsBumpedTo071Teacher() {
         val gradle = File("build.gradle.kts").readText()
-        assertTrue(gradle.contains("versionCode = 23"))
-        assertTrue(gradle.contains("versionName = \"0.7.0-teacher\""))
+        assertTrue(gradle.contains("versionCode = 24"))
+        assertTrue(gradle.contains("versionName = \"0.7.1-teacher\""))
     }
 
     @Test

@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">Synapse</string>
-    <string name="badge_no_llm">SNN/HDC/LSM v0.7.0 · LifeHD + 리저버 · 온디바이스 교사 (클라우드 없음)</string>
+    <string name="badge_no_llm">SNN/HDC/LSM v0.7.1 · LifeHD + 리저버 · 온디바이스 교사 (클라우드 없음)</string>
     <string name="status_empty">오프라인으로 도는 스파이킹 기억 코어.</string>
     <string name="hint_input">코어에 무언가 가르쳐 보거나, 기억을 되물어 보세요…</string>
     <string name="coming_soon">준비 중입니다 — 아직 코어에 연결되지 않았습니다.</string>
@@ -309,4 +309,24 @@
     <string name="learning_score_trigger_manual">수동</string>
     <string name="bg_score">학습 점수 %1$d</string>
     <string name="bg_score_measuring">학습 점수 측정 중</string>
+
+    <!-- v0.7.1: Synapse 학습방 (학습방 프로토콜 v1) -->
+    <string name="learning_room_title">Synapse 학습방</string>
+    <string name="learning_room_sub">학습방의 GRP·방·발언만 읽습니다. [SYN-TEACH] 태그 항목만 학습하고 [EVAL]·다른 방은 버립니다. 서버 키는 이 폰에만 저장하며 로그에 남기지 않습니다.</string>
+    <string name="learning_room_key">서버 키</string>
+    <string name="learning_room_key_hint">서버 키 붙여넣기 (가림)</string>
+    <string name="learning_room_key_saved">저장됨 · ••••••••</string>
+    <string name="learning_room_key_missing">없음</string>
+    <string name="learning_room_key_state">키</string>
+    <string name="learning_room_room_id">방 ID</string>
+    <string name="learning_room_room_hint">방 ID (기본 rmxtxmsjt34)</string>
+    <string name="learning_room_save">설정 저장</string>
+    <string name="learning_room_sync">학습방 동기화</string>
+    <string name="learning_room_syncing">동기화 중…</string>
+    <string name="learning_room_last_sync">마지막 동기화</string>
+    <string name="learning_room_learned">학습</string>
+    <string name="learning_room_skipped">건너뜀</string>
+    <string name="learning_room_status">상태</string>
+    <string name="learning_room_never">없음</string>
+    <string name="learning_room_ok">정상</string>
 </resources>

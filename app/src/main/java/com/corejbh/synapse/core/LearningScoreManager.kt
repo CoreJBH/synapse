@@ -211,6 +211,11 @@ class LearningScoreManager(
         engineSection { probed = evaluator.probe(items, factsNow, aborted) }
         val probe = probed ?: return null
         if (aborted()) return null
+        // v0.7.1 (Kaya's 0.7.0 condition): a probe whose snapshot could not be
+        // restored (`restored == false`) is NOT a read-only evaluation — the
+        // live engine was left mutated. Commit nothing: no record, no state,
+        // no `learning_score.json` write.
+        if (!probe.restored) return null
 
         val temp = runCatching { thermalTempC() }.getOrDefault(Float.NaN)
         val record = evaluator.complete(
@@ -232,6 +237,9 @@ class LearningScoreManager(
         trigger: String,
         nowMs: Long,
     ): LearningScoreRecord? {
+        // v0.7.1 — the same guard at the commit itself: never persist a record
+        // whose probe could not put the engine back bit-for-bit.
+        if (!record.restored) return null
         val day = dayKey(nowMs)
         val next = when (trigger) {
             LearningScoreSchema.TRIGGER_AUTO -> {
