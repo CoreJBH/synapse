@@ -2312,6 +2312,89 @@ restore works again).
 
 ---
 
+## 5p. v0.7.2 — `Synapse 학습방` `bad response` diagnosis and fix (0.7.2-teacher)
+
+Owner report (Lab `05` screenshot): after saving the server key and tapping
+`학습방 동기화`, the status row showed only `bad response`. The endpoint itself
+is healthy — a GET with the current key returns `200 application/json`
+(`{"ok":true,"messages":[…2500…]}`, 333,948 chars / 460,297 UTF-8 bytes)
+through one `302` redirect to
+`https://script.googleusercontent.com/macros/echo…`, and a wrong key returns
+`200 {"ok":false,"error":"bad key"}`. The old client collapsed all failure
+shapes (HTML, non-JSON, `ok:false`, missing `messages`) into the single string
+`bad response`, and stored the pasted key with `trim()` only.
+
+### ① Pasted server key is cleaned (a 0.7.1 key is fixed on read)
+
+`LearningRoomManager.kt` → `sanitizeServerKey(raw)` removes the BOM and every
+whitespace character (including `\r` / `\n`, spaces and tabs), then unwraps
+matching surrounding `"…"` / `'…'` pairs repeatedly. `saveServerKey` stores the
+cleaned value and the `serverKey` getter applies the same function, so a key
+already saved by 0.7.1 with stray quotes or newlines works without re-entering
+it. The key is still never logged, never in `learning_room.json`, never in an
+error string, and never hardcoded (the existing source scan test still passes).
+
+### ② Redirects are followed explicitly (HTTPS only, ≤ 5 hops)
+
+`HttpLearningRoomFetcher` sets `instanceFollowRedirects = false` and
+`LearningRoomRedirect` applies the rules itself: 301/302/303/307/308 are
+redirects; `Location` is resolved against the current URL (the absolute
+`script.googleusercontent.com` target and relative paths both work); every
+target must be **https**; at most **5** hops. A missing `Location`, a non-https
+target or the hop limit becomes `http <code> (missing location | insecure
+redirect | redirect limit)` — fixed detail strings, never a URL or key.
+`LearningRoomHttpException(status, detail)` keeps the old `http <code>` message
+when there is no detail (e.g. a plain 403).
+
+### ③ Failure reasons instead of `bad response`
+
+`LearningRoomResponse.parseDetailed(raw)` returns `LearningRoomParse.Ok(messages)`
+or `LearningRoomParse.Failed(reason)`; `parse(raw)` stays as
+`(parseDetailed(raw) as? Ok)?.messages` for compatibility:
+
+| response | reason |
+| --- | --- |
+| starts with `<` (after BOM/whitespace) | `unexpected html (<n> B)` |
+| JSON parse fails or root is not an object | `invalid json (<n> B)` |
+| `ok != true` | `server: <sanitized error>` e.g. `server: bad key` |
+| `messages` missing / not a list | `missing messages (<n> B)` |
+
+`<n>` is the UTF-8 byte length. The server's `error` text is untrusted: URLs
+(`https://…`, `www.…`) are cut, characters outside `[A-Za-z0-9 _-]` become
+spaces, `ct-…` key-shaped tokens and ≥ 20-character tokens become `redacted`,
+whitespace is collapsed and the result is capped at 48 characters (the reason
+becomes `server: error` when nothing remains). `LearningRoomManager.syncOnce()` records the
+reason as `lastError` and leaves the cursor untouched.
+
+### Tests
+
+- **JVM (`./gradlew testDebugUnitTest`): 431 tests, 0 failures** (was 427; +4)
+  — `LearningRoomTest` (24, +4):
+  `responseDiagnosticsNameTheActualFailureWithoutTheKeyOrUrl`,
+  `saveServerKeyStripsQuotesWhitespaceAndNewlines`,
+  `managerReportsDetailedReasonsForBadResponses`,
+  `redirectRulesAreExplicitUpToFiveHopsOverHttpsOnly`;
+  `managerSyncsWithStoredConfigAndNeverExposesTheKey` now expects
+  `invalid json (7 B)` for a non-JSON body (was `bad response`);
+  `LearningScoreTest` (28): `versionIsBumpedTo072Teacher` asserts
+  versionCode 25 / `0.7.2-teacher`.
+- **C++ (`./tools/run_cpp_tests.sh`)**: unchanged (no C++ touched); CI runs the 8 gates.
+- `./gradlew assembleDebug --offline`: pass, `versionCode 25`,
+  `versionName 0.7.2-teacher`, local debug APK **15,270,633 B**
+  (SHA-256 `e59c0916bfd1dd88d85cae17e67f3ba1377e07f0d2a93a2b46871f2547b7c43a`).
+- Implementation commit: `eb21a4f3866d46752494d78245b4762acd0112c1`.
+
+**Owed on the phone — CI and the JVM cannot drive the real network or Compose:**
+
+- with the stored server key, tap `학습방 동기화`: the Apps Script `302` →
+  `script.googleusercontent.com` GET returns the JSON and the Lab `상태` row
+  shows `ok` (or a named reason: `server: bad key`, `unexpected html (… B)`,
+  `invalid json (… B)`, `missing messages (… B)`), never `bad response`.
+- a key pasted with surrounding quotes/newlines in Lab `05` saves clean and the
+  sync succeeds; a key already saved by 0.7.1 with quotes works on read.
+
+---
+
 ## 3. JNI (`core/SynapseNative.kt` ↔ `jni_bridge.cpp`)
 
 One global engine for the process; `SynapseCore` wraps it.
@@ -2791,6 +2874,19 @@ and the fixed order makes all 14 pass.
 ## 6. Verified vs still owed
 
 **Verified here**
+- **v0.7.2 `Synapse 학습방` `bad response` diagnosis and fix (§5p): 431 JVM
+  tests + 8 C++ gates (C++ untouched)** — a pasted server key is cleaned on
+  save and on read (BOM, all whitespace/CR/LF, surrounding `"…"`/`'…'` quotes);
+  Apps Script redirects are followed explicitly (`instanceFollowRedirects =
+  false`, 301/302/303/307/308, relative/absolute `Location`, HTTPS only, max 5
+  hops, fixed `http <code> (<detail>)` errors); every response failure is named
+  — `server: bad key` (error text sanitized: URLs cut, `ct-…`/long tokens
+  redacted, `[A-Za-z0-9 _-]` only, max 48 chars), `unexpected html (<n> B)`,
+  `invalid json (<n> B)`, `missing messages (<n> B)` — instead of `bad
+  response`, with `parse(raw)` kept as a wrapper. `./gradlew
+  testDebugUnitTest` and `./gradlew assembleDebug --offline` pass at
+  `versionCode 25` / `0.7.2-teacher`; local debug APK 15,270,633 B. No release
+  yet (Kaya QA first).
 - **v0.7.1 `Synapse 학습방` + `학습방 프로토콜 v1` + `restored=false` guard (§5o):
   427 JVM tests + 8 C++ gates (C++ untouched)** — kind whitelist
   `GRP·rmxtxmsjt34·발언` only; `[EVAL]`/`originTag=EVAL`/`[EVAL-RESULT]`
@@ -2982,6 +3078,11 @@ and the fixed order makes all 14 pass.
   (artifact `synapse-debug-apk`).
 
 **Not yet measured — nobody should claim these**
+- The phone's own `Synapse 학습방` sync after the 0.7.2 fix: with the stored key
+  the `302` → `script.googleusercontent.com` GET returns the JSON, the Lab
+  `상태` row shows `ok`, and a wrong/pasted-quoted key shows the named reason
+  (`server: bad key` / `invalid json (… B)` / `unexpected html (… B)`), never
+  `bad response` (CI/JVM prove the parsing, redirect rules and sanitizer only).
 - A real phone sync of `Synapse 학습방` (`0.7.1-teacher`): the Apps Script GET
   (~2,400 messages) against the stored key, `seed-001`..`seed-004` learned once
   each, a second sync learning 0, and the TEAM_TEACH recall score ppm the real
