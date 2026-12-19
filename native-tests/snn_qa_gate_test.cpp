@@ -69,7 +69,13 @@ int main(int argc, char** argv) {
 
   // ---- buffer contract -------------------------------------------------
   std::printf("\n[0] snapshot buffer contract\n");
-  checkEq(layout::kTotalBytes, 38400, "ByteBuffer.allocateDirect size");
+  checkEq(layout::kTotalBytes, 38432, "ByteBuffer.allocateDirect size");
+  checkEq(layout::kCounter64, 38400, "int64 counter block follows the reservoir block");
+  checkEq(layout::kCounter64 + layout::kCounter64Bytes, layout::kTotalBytes,
+          "int64 counter block ends the buffer");
+  checkEq(layout::kTimestep64 % 8, 0, "int64 counter block is 8-byte aligned");
+  checkEq(layout::kLtpCount64, layout::kTimestep64 + 16, "ltp64 offset");
+  checkEq(layout::kLtdCount64, layout::kTimestep64 + 24, "ltd64 offset");
   checkEq(layout::kVmem + kNeurons * 4, layout::kTheta, "V_mem ends where theta starts");
   checkEq(layout::kTheta + kNeurons * 4, layout::kSpikeMask, "theta ends where mask starts");
   checkEq(layout::kRing + kRingCap * layout::kRingStride, layout::kDwTable,
@@ -91,8 +97,8 @@ int main(int argc, char** argv) {
     e.recall(qaCase().cues[2]);
     h[r] = e.stateHash();
     sat += e.saturations();
-    std::printf("    run %d hash=%016llx ltp=%d ltd=%d\n", r + 1,
-                (unsigned long long)h[r], e.ltpCount(), e.ltdCount());
+    std::printf("    run %d hash=%016llx ltp=%lld ltd=%lld\n", r + 1,
+                (unsigned long long)h[r], (long long)e.ltpCount(), (long long)e.ltdCount());
   }
   check(h[0] == h[1] && (kRepro < 3 || h[1] == h[2]),
         "runs identical: V_mem, spikes, dW, weights");
@@ -234,7 +240,7 @@ int main(int argc, char** argv) {
       "    pass=%d reproIdentical=%d/%d sat=%d int32err=%d int16err=%d\n"
       "    steps=%d gap=%d drop=%d wraps=%d overflow=%d/%d\n"
       "    recall before=%d after=%d reload=%d unrelated=%d ablation=%d\n"
-      "    ltp=%d ltd=%d memories=%d\n"
+      "    ltp=%lld ltd=%lld memories=%d\n"
       "    hdc pass=%d repro=%d wm=%d ltm=%d prom=%d evict=%d\n"
       "    hdc novelty=%d consolidate=%d evict=%d persist=%d ablation=%d integration=%d\n"
       "    hdc boundary=%d dotParity=%d arena=%d corrupt=%d\n",
@@ -242,7 +248,8 @@ int main(int argc, char** argv) {
       g.reproInt16Errors,
       g.stepsRun, g.stepGaps, g.droppedEvents, g.ringWraps, g.overflowDropped,
       g.overflowBuffer, g.recallBefore, g.recallAfter, g.recallAfterReload,
-      g.recallUnrelated, g.recallAblation, g.ltp, g.ltd, g.memoryCount, g.hdcPass,
+      g.recallUnrelated, g.recallAblation, (long long)g.ltp, (long long)g.ltd, g.memoryCount,
+      g.hdcPass,
       g.hdcReproIdentical, g.hdcWmUsed, g.hdcLtmUsed, g.hdcPromotions, g.hdcEvictions,
       g.hdcNoveltyOk, g.hdcConsolidateOk, g.hdcEvictOk, g.hdcPersistOk, g.hdcAblationOk,
       g.hdcIntegrationOk, g.hdcBoundaryOk, g.hdcDotParityOk, g.hdcArenaOk, g.hdcCorruptOk);
@@ -293,6 +300,189 @@ int main(int argc, char** argv) {
     checkEq(droppedFromBuffer, e.droppedEvents(), "buffer droppedEvents == core");
     check(layout::kHdcTelemetry + 48 <= layout::kTotalBytes,
           "HDC telemetry block fits in the reserved padding");
+  }
+
+  // ---- (6) v0.6.8: int64 counters, saturation and v3 blob migration ----
+  std::printf("\n[6] int64 counters — v4 round-trip, INT64_MAX saturation, v3 migration\n");
+  auto rewriteChecksum = [](uint8_t* buf, size_t len) {
+    uint64_t sum = 1469598103934665603ull;
+    for (size_t i = 16; i < len; ++i) {
+      sum ^= buf[i];
+      sum *= 1099511628211ull;
+    }
+    const int32_t checksum = (int32_t)(sum & 0x7FFFFFFFull);
+    std::memcpy(buf + 12, &checksum, 4);
+  };
+  {
+    // v4: the wide block in the snapshot and the serialized blob agree with the
+    // engine, and a v4 blob round-trips with the memory intact.
+    Engine e;
+    e.init(42);
+    e.teach(qaCase().taught);
+    e.teach(qaCase().taught);
+    e.step(50);
+    const int64_t ts = e.timestep();
+    const int64_t sq = e.sequenceId();
+    const int64_t ltp = e.ltpCount();
+    const int64_t ltd = e.ltdCount();
+    check(ts == sq && ts > 0 && ltp > 0 && ltd > 0, "engine counters are positive int64");
+
+    static uint8_t snap[layout::kTotalBytes];
+    std::memset(snap, 0, sizeof(snap));
+    e.writeSnapshot(snap);
+    int64_t wide[4] = {0, 0, 0, 0};
+    std::memcpy(wide, snap + layout::kCounter64, sizeof(wide));
+    checkEq((long)wide[0], (long)ts, "snapshot timestep64 == core");
+    checkEq((long)wide[1], (long)sq, "snapshot sequenceId64 == core");
+    checkEq((long)wide[2], (long)ltp, "snapshot ltp64 == core");
+    checkEq((long)wide[3], (long)ltd, "snapshot ltd64 == core");
+    int32_t mirror = 0;
+    std::memcpy(&mirror, snap + layout::kLtpCount, 4);
+    checkEq(mirror, (int32_t)(ltp > INT32_MAX ? INT32_MAX : ltp), "int32 header mirror");
+    int32_t bufBytes = 0;
+    std::memcpy(&bufBytes, snap + layout::kBufferBytes, 4);
+    checkEq(bufBytes, layout::kTotalBytes, "bufferBytes header == kTotalBytes");
+
+    static uint8_t blob[kSerializedCap];
+    const size_t n = e.serialize(blob, sizeof(blob));
+    check(n > 0, "v4 serialize() produced a blob");
+    int32_t ver = 0;
+    std::memcpy(&ver, blob + 4, 4);
+    checkEq(ver, kVersion, "blob version is v4");
+    Engine r;
+    r.init(42);
+    check(r.deserialize(blob, n), "v4 blob accepted");
+    checkEq((long)r.timestep(), (long)ts, "v4 reload keeps timestep64");
+    checkEq((long)r.sequenceId(), (long)sq, "v4 reload keeps sequenceId64");
+    checkEq((long)r.ltpCount(), (long)ltp, "v4 reload keeps ltp64");
+    checkEq((long)r.ltdCount(), (long)ltd, "v4 reload keeps ltd64");
+    int hits = 0;
+    for (int i = 0; i < 10; ++i) {
+      r.recall(qaCase().cues[i]);
+      if (r.lastRecallSerial() > 0) ++hits;
+    }
+    check(hits >= 9, "v4 reload keeps the taught memory recallable");
+    checkEq(r.hdcWmUsed(), e.hdcWmUsed(), "v4 reload keeps WM");
+    checkEq(r.hdcLtmUsed(), e.hdcLtmUsed(), "v4 reload keeps LTM");
+  }
+  {
+    // Near INT64_MAX: every increment saturates instead of wrapping negative.
+    Engine e;
+    e.init(42);
+    e.teach(qaCase().taught);
+    static uint8_t blob[kSerializedCap];
+    const size_t n = e.serialize(blob, sizeof(blob));
+    const int64_t nearMax[4] = {INT64_MAX - 2, INT64_MAX - 2, INT64_MAX - 1, INT64_MAX - 1};
+    std::memcpy(blob + 80, nearMax, sizeof(nearMax));
+    rewriteChecksum(blob, n);
+    Engine s;
+    s.init(42);
+    check(s.deserialize(blob, n), "near-INT64_MAX v4 blob accepted");
+    s.teach(qaCase().taught);
+    s.step(5);
+    checkEq((long)s.timestep(), (long)INT64_MAX, "timestep saturates at INT64_MAX");
+    checkEq((long)s.sequenceId(), (long)INT64_MAX, "sequenceId saturates at INT64_MAX");
+    checkEq((long)s.ltpCount(), (long)INT64_MAX, "ltp saturates at INT64_MAX");
+    checkEq((long)s.ltdCount(), (long)INT64_MAX, "ltd saturates at INT64_MAX");
+    check(s.ltpCount() > 0 && s.ltdCount() > 0, "saturated counters are not negative");
+
+    static uint8_t snap[layout::kTotalBytes];
+    std::memset(snap, 0, sizeof(snap));
+    s.writeSnapshot(snap);
+    int32_t mirror = -1;
+    std::memcpy(&mirror, snap + layout::kLtpCount, 4);
+    checkEq(mirror, INT32_MAX, "legacy int32 header mirror saturates (never negative)");
+    int64_t wideLtp = 0;
+    std::memcpy(&wideLtp, snap + layout::kLtpCount64, 8);
+    checkEq((long)wideLtp, (long)INT64_MAX, "snapshot ltp64 holds INT64_MAX");
+
+    // A negative int64 counter is a corrupt v4 blob, not a valid state.
+    const int64_t negative[4] = {-1, -1, -1, -1};
+    std::memcpy(blob + 80, negative, sizeof(negative));
+    rewriteChecksum(blob, n);
+    Engine bad;
+    bad.init(42);
+    check(!bad.deserialize(blob, n), "negative int64 counters are rejected");
+  }
+  {
+    // A v3 blob exactly as the phone wrote it: 16 int32 counters, no wide block.
+    // Build one from a v4 blob by dropping the 32-byte wide block and writing
+    // wrapped negative int32 values (the device report's numbers).
+    Engine e;
+    e.init(42);
+    for (int i = 0; i < 3; ++i) e.teach(qaCase().taught);
+    e.step(100);
+    e.recall(qaCase().cues[0]);
+    static uint8_t v4[kSerializedCap];
+    const size_t n4 = e.serialize(v4, sizeof(v4));
+    const size_t wideOff = 16 + 16 * sizeof(int32_t);  // 80
+    const size_t n3 = n4 - 4 * sizeof(int64_t);
+    static uint8_t v3[kSerializedCap];
+    std::memcpy(v3, v4, 16);
+    const int32_t ver3 = 3;
+    const int32_t total3 = (int32_t)n3;
+    std::memcpy(v3 + 4, &ver3, 4);
+    std::memcpy(v3 + 8, &total3, 4);
+    std::memcpy(v3 + 16, v4 + 16, 16 * sizeof(int32_t));
+    const int32_t rawTs = -1638779978;   // uint32 2656187318, from the report
+    const int32_t rawLtp = -1638779978;
+    const int32_t rawLtd = -538303958;
+    std::memcpy(v3 + 16 + 4, &rawTs, 4);      // counters[1] timestep
+    std::memcpy(v3 + 16 + 8, &rawTs, 4);      // counters[2] seqId
+    std::memcpy(v3 + 16 + 7 * 4, &rawLtp, 4); // counters[7] ltp
+    std::memcpy(v3 + 16 + 8 * 4, &rawLtd, 4); // counters[8] ltd
+    std::memcpy(v3 + wideOff, v4 + wideOff + 4 * sizeof(int64_t), n4 - wideOff - 4 * sizeof(int64_t));
+    rewriteChecksum(v3, n3);
+
+    Engine r;
+    r.init(42);
+    check(r.deserialize(v3, n3), "legacy v3 blob accepted and migrated");
+    checkEq((long)r.timestep(), (long)(uint32_t)rawTs, "v3 wrapped timestep recovered via uint32");
+    checkEq((long)r.sequenceId(), (long)(uint32_t)rawTs, "v3 wrapped seqId recovered via uint32");
+    checkEq((long)r.ltpCount(), (long)(uint32_t)rawLtp, "v3 wrapped LTP recovered via uint32");
+    checkEq((long)r.ltdCount(), (long)(uint32_t)rawLtd, "v3 wrapped LTD recovered via uint32");
+    check(r.ltpCount() > 0 && r.ltdCount() > 0 && r.timestep() > 0,
+          "recovered v3 counters are positive int64");
+    // Existing memory, WM/LTM and weights survive the migration untouched.
+    checkEq(r.memoryCount(), e.memoryCount(), "v3 migration keeps memoryCount");
+    checkEq(r.hdcWmUsed(), e.hdcWmUsed(), "v3 migration keeps WM");
+    checkEq(r.hdcLtmUsed(), e.hdcLtmUsed(), "v3 migration keeps LTM");
+    int labelDiff = 0;
+    for (int i = 0; i < e.memoryCount(); ++i) {
+      if (std::strcmp(r.memoryLabel(i), e.memoryLabel(i)) != 0) ++labelDiff;
+    }
+    checkEq(labelDiff, 0, "v3 migration keeps every memory label");
+    int weightDiff = 0;
+    for (int pre = 0; pre < kL0; ++pre)
+      for (int post = 0; post < kL1; ++post)
+        if (r.weight(pre, post) != e.weight(pre, post)) ++weightDiff;
+    checkEq(weightDiff, 0, "v3 migration keeps every weight");
+    int hits = 0;
+    for (int i = 0; i < 10; ++i) {
+      r.recall(qaCase().cues[i]);
+      if (r.lastRecallSerial() > 0) ++hits;
+    }
+    check(hits >= 9, "v3 migrated engine still recalls the taught memory");
+
+    // Re-saving migrates the recovered counts into a v4 blob.
+    const int64_t migratedTs = r.timestep();
+    static uint8_t up[kSerializedCap];
+    const size_t nu = r.serialize(up, sizeof(up));
+    Engine u;
+    u.init(42);
+    check(nu > 0 && u.deserialize(up, nu), "migrated state re-saves as v4 and reloads");
+    checkEq((long)u.ltpCount(), (long)(uint32_t)rawLtp, "recovered LTP persists in v4");
+    checkEq((long)u.timestep(), (long)migratedTs, "recovered timestep persists in v4");
+
+    // A v3 blob with a negative structural counter is still refused.
+    static uint8_t badV3[kSerializedCap];
+    std::memcpy(badV3, v3, n3);
+    const int32_t badMem = -1;
+    std::memcpy(badV3 + 16 + 9 * 4, &badMem, 4);  // counters[9] memCount
+    rewriteChecksum(badV3, n3);
+    Engine bad;
+    bad.init(42);
+    check(!bad.deserialize(badV3, n3), "v3 negative memoryCount still rejected");
   }
 
   std::printf("\n=========================================================\n");

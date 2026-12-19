@@ -39,6 +39,21 @@ interface LlamaRuntime {
         grammar: String,
         stats: FloatArray,
     ): String
+
+    /**
+     * v0.6.8 — one short free-form reply for Chat. Returns "" when busy or out
+     * of time. A default keeps older test fakes source-compatible; the phone
+     * overrides it with [NativeLlama.reply].
+     */
+    fun reply(
+        handle: Long,
+        prompt: String,
+        maxTokens: Int,
+        temperature: Float,
+        topP: Float,
+        timeoutMs: Int,
+        stats: FloatArray,
+    ): String = ""
 }
 
 /** The phone's engine. */
@@ -67,6 +82,18 @@ object JniLlamaRuntime : LlamaRuntime {
         stats: FloatArray,
     ): String = NativeLlama.judge(
         handle, prompt, prediction, reference, maxTokens, temperature, topP, grammar, stats,
+    )
+
+    override fun reply(
+        handle: Long,
+        prompt: String,
+        maxTokens: Int,
+        temperature: Float,
+        topP: Float,
+        timeoutMs: Int,
+        stats: FloatArray,
+    ): String = NativeLlama.reply(
+        handle, prompt, maxTokens, temperature, topP, timeoutMs, stats,
     )
 }
 

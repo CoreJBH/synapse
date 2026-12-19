@@ -12,6 +12,8 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 
 /**
  * Stage B follow-up — the 0.5B teacher connected to the real bridge.
@@ -78,6 +80,7 @@ class LlamaTeacherTest {
         var loadResult: Long = 42L,
         var error: String = "",
         var answer: String = "",
+        var replyAnswer: String = "",
         var stats: FloatArray = floatArrayOf(40f, -0.1f, 800f),
         var onJudge: ((String) -> Unit)? = null,
     ) : LlamaRuntime {
@@ -104,6 +107,13 @@ class LlamaTeacherTest {
         var lastMaxTokens = -1
         val prompts = mutableListOf<Triple<String, String, String>>()
         val grammars = mutableListOf<String>()
+
+        // v0.6.8 — the auxiliary Chat reply path.
+        var replyCalls: Int = 0
+        var lastReplyPrompt: String = ""
+        var lastReplyMaxTokens: Int = -1
+        var lastReplyTimeoutMs: Int = -1
+        var onReply: (() -> Unit)? = null
 
         override fun inspect(path: String): String { inspects++; return inspectAnswer }
 
@@ -135,6 +145,24 @@ class LlamaTeacherTest {
             onJudge?.invoke(prompt)
             for (i in stats.indices) stats[i] = this.stats.getOrElse(i) { Float.NaN }
             return answer
+        }
+
+        override fun reply(
+            handle: Long,
+            prompt: String,
+            maxTokens: Int,
+            temperature: Float,
+            topP: Float,
+            timeoutMs: Int,
+            stats: FloatArray,
+        ): String {
+            replyCalls++
+            lastReplyPrompt = prompt
+            lastReplyMaxTokens = maxTokens
+            lastReplyTimeoutMs = timeoutMs
+            onReply?.invoke()
+            for (i in stats.indices) stats[i] = Float.NaN
+            return replyAnswer
         }
     }
 
@@ -520,6 +548,87 @@ class LlamaTeacherTest {
         bridge.teacherEnabled = true
         bridge.observe(prompt = prompt, userStated = false, reason = OfferReason.POST_TURN, reference = "콩이")
         bridge.drain()
+    }
+
+    // ------------------------------------------ v0.6.8 auxiliary Chat reply
+
+    @Test
+    fun aChatReplyRunsOnlyOnAnAlreadyLoadedIdleModel() {
+        val runtime = FakeLlama(answer = json(), replyAnswer = "강아지 이름은 콩이에요!")
+        val model = modelFile()
+        val health = TeacherHealth()
+        val llama = LlamaTeacher(runtime = runtime, modelFile = { model }, health = health)
+
+        // Not loaded yet: ready is false, and a reply never starts a load.
+        assertFalse(llama.ready)
+        assertEquals("", llama.tryReply("prompt", 48, 1_200))
+        assertEquals(0, runtime.replyCalls)
+        assertEquals(0, runtime.loads)
+
+        // A drain loads the model once; afterwards the reply path can use it.
+        offerAndDrain(llama, "강아지 이름은 콩이야")
+        assertEquals(1, runtime.loads)
+        assertTrue(llama.ready)
+        assertEquals("강아지 이름은 콩이에요!", llama.tryReply("<|im_start|>user\n...", 48, 1_200))
+        assertEquals(1, runtime.replyCalls)
+        assertEquals(48, runtime.lastReplyMaxTokens)
+        assertEquals(1_200, runtime.lastReplyTimeoutMs)
+        assertTrue(runtime.lastReplyPrompt.startsWith("<|im_start|>"))
+    }
+
+    @Test
+    fun aChatReplyReturnsAtOnceWhileATeacherDrainIsJudging() {
+        val runtime = FakeLlama(answer = json(), replyAnswer = "늦게 온 답")
+        val model = modelFile()
+        val health = TeacherHealth()
+        val llama = LlamaTeacher(runtime = runtime, modelFile = { model }, health = health)
+        offerAndDrain(llama, "첫 번째")  // loads the model (one judge, quick)
+        assertEquals(1, runtime.loads)
+
+        // Now a drain's judge blocks on a latch, the way Qwen inference blocks.
+        val entered = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        runtime.onJudge = {
+            entered.countDown()
+            release.await(5, TimeUnit.SECONDS)
+        }
+        val core = FakeCore()
+        val bridge = TeacherBridge.forDevice(MapKV(), core, FallbackTeacher(llama, health = health))
+        bridge.teacherEnabled = true
+        offer(bridge, "강아지 이름은 뭐야")
+        val drainThread = Thread { bridge.drain() }
+        drainThread.start()
+        assertTrue("the drain judge started", entered.await(5, TimeUnit.SECONDS))
+
+        // A Chat reply while the judge holds the model: not ready, and tryReply
+        // returns "" immediately without calling into the engine or waiting.
+        assertFalse("a judging model is not ready", llama.ready)
+        val started = System.nanoTime()
+        val reply = llama.tryReply("prompt", 48, 1_200)
+        val elapsedMs = (System.nanoTime() - started) / 1_000_000
+        assertEquals("", reply)
+        assertTrue("tryReply waited ${elapsedMs}ms on the judge", elapsedMs < 200)
+        assertEquals("the native reply is never called while a judge owns the model", 0, runtime.replyCalls)
+
+        release.countDown()
+        drainThread.join(5_000)
+        // Once the judge is done the model is idle again and a reply works.
+        assertTrue(llama.ready)
+        assertEquals("늦게 온 답", llama.tryReply("prompt", 48, 1_200))
+    }
+
+    @Test
+    fun aBusyOrTimedOutNativeReplyFallsBackWithAnEmptyString() {
+        val runtime = FakeLlama(answer = json(), replyAnswer = "")
+        val model = modelFile()
+        val health = TeacherHealth()
+        val llama = LlamaTeacher(runtime = runtime, modelFile = { model }, health = health)
+        offerAndDrain(llama, "첫 번째")
+        // The fake returns "" the way llama_jni does on ENGINE_BUSY / REPLY_TIMEOUT.
+        assertEquals("", llama.tryReply("prompt", 48, 1_200))
+        assertEquals(1, runtime.replyCalls)
+        // A failed reply never changes the teacher's health state.
+        assertEquals(TeacherEngineState.MODEL_READY, health.state)
     }
 
     @Test

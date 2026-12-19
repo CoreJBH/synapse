@@ -47,6 +47,23 @@ inline int32_t clampI32(int64_t v, int32_t lo, int32_t hi, int* sat) {
   return (int32_t)v;
 }
 
+// v0.6.8 — counters saturate at INT64_MAX instead of overflowing (the signed
+// 32-bit wrap that turned LTP/LTD negative on a phone at t=1.59e9).
+inline int64_t satInc64(int64_t v) { return v >= INT64_MAX ? INT64_MAX : v + 1; }
+
+// A legacy int32 header mirror: never negative, capped at INT32_MAX.
+inline int32_t satI32(int64_t v) {
+  if (v <= 0) return 0;
+  if (v >= (int64_t)INT32_MAX) return INT32_MAX;
+  return (int32_t)v;
+}
+
+inline int32_t clampI64ToI32(int64_t v) {
+  if (v > (int64_t)INT32_MAX) return INT32_MAX;
+  if (v < (int64_t)INT32_MIN) return INT32_MIN;
+  return (int32_t)v;
+}
+
 uint64_t mix64(uint64_t x) { return hdcMix64(x); }
 
 void rngSeed64(Rng& r, uint64_t x) {
@@ -222,8 +239,11 @@ void Engine::recordSpike(int neuron, int layer) {
   RingEntry& e = ring_[ringHead_];
   e.neuronId = neuron;
   e.layer = layer;
-  e.timestep = timestep_;
-  e.seq = ++spikeSeq_;
+  // The ring entry is a 16-byte display record; the low 32 bits keep the ring
+  // usable past INT32_MAX, and the sequence saturates instead of wrapping.
+  e.timestep = (int32_t)(uint32_t)timestep_;
+  if (spikeSeq_ < INT32_MAX) ++spikeSeq_;
+  e.seq = spikeSeq_;
   ringHead_ = (ringHead_ + 1) % kRingCap;
   if (ringCount_ < kRingCap) {
     ++ringCount_;
@@ -262,9 +282,9 @@ void Engine::applyStdp(int pre, int postIndex, bool ltp_event) {
   w = (int16_t)after;
   recordDw(pre, postIndex, (int16_t)(after - before), ltp_event);
   if (ltp_event) {
-    ++ltp_;
+    ltp_ = satInc64(ltp_);
   } else {
-    ++ltd_;
+    ltd_ = satInc64(ltd_);
   }
 }
 
@@ -319,8 +339,8 @@ void Engine::step(int steps) {
   for (int i = 0; i < steps; ++i) {
     stepInternal(learningEnabled_);
     stepReservoir();
-    ++timestep_;
-    ++seqId_;
+    timestep_ = satInc64(timestep_);
+    seqId_ = satInc64(seqId_);
   }
 }
 
@@ -477,8 +497,8 @@ void Engine::present(const int8_t* vec, bool learn, int reps, int32_t* counts) {
     for (int t = 0; t < kPresSteps; ++t) {
       stepInternal(learn);
       stepReservoir();
-      ++timestep_;
-      ++seqId_;
+      timestep_ = satInc64(timestep_);
+      seqId_ = satInc64(seqId_);
       for (int j = 0; j < kL1; ++j) sumV_[j] += v_[kL1Index + j];
       ++steps;
     }
@@ -511,8 +531,8 @@ int Engine::teach(const char* utf8) {
 
   int32_t before[kNeurons];
   std::memcpy(before, act_, sizeof(before));
-  int32_t ltp0 = ltp_;
-  int32_t ltd0 = ltd_;
+  int64_t ltp0 = ltp_;
+  int64_t ltd0 = ltd_;
 
   present(vec, true, 2, nullptr);
   homeostaticRenormalize();
@@ -533,8 +553,10 @@ int Engine::teach(const char* utf8) {
     if (acc < -32000) acc = -32000;
     m.hdc[d] = (int16_t)acc;
   }
-  m.teachLtp = ltp_ - ltp0;
-  m.teachLtd = ltd_ - ltd0;
+  // The per-memory delta stays int32 (the Memory struct is a fixed binary
+  // record); one teach never comes near the range.
+  m.teachLtp = clampI64ToI32(ltp_ - ltp0);
+  m.teachLtd = clampI64ToI32(ltd_ - ltd0);
 
   // L1 assembly: the kAssemblyK neurons that fired most while teaching. Stored
   // sparsely (1 = member) so a cue's assembly overlaps it exactly or not at all.
@@ -699,8 +721,8 @@ void Engine::writeSnapshot(uint8_t* base) const {
   int32_t* hdr = (int32_t*)base;
   int32_t vc = hdr[layout::kVersionCounter / 4];
   hdr[layout::kVersionCounter / 4] = vc + 1;  // odd: writing
-  hdr[layout::kTimestep / 4] = timestep_;
-  hdr[layout::kSequenceId / 4] = seqId_;
+  hdr[layout::kTimestep / 4] = satI32(timestep_);
+  hdr[layout::kSequenceId / 4] = satI32(seqId_);
   hdr[layout::kDroppedEvents / 4] = dropped_;
   hdr[layout::kSeed / 4] = seed_;
   hdr[layout::kBufferBytes / 4] = layout::kTotalBytes;
@@ -708,8 +730,8 @@ void Engine::writeSnapshot(uint8_t* base) const {
   hdr[layout::kSynapseCount / 4] = kL0 * kL1;
   hdr[layout::kRingCount / 4] = ringCount_;
   hdr[layout::kRingHead / 4] = ringHead_;
-  hdr[layout::kLtpCount / 4] = ltp_;
-  hdr[layout::kLtdCount / 4] = ltd_;
+  hdr[layout::kLtpCount / 4] = satI32(ltp_);
+  hdr[layout::kLtdCount / 4] = satI32(ltd_);
   hdr[layout::kMemoryCount / 4] = memCount_;
   hdr[layout::kLastRecallSerial / 4] = lastRecallSerial_;
   hdr[layout::kLastRecallScorePpm / 4] = lastRecallScore_;
@@ -722,10 +744,11 @@ void Engine::writeSnapshot(uint8_t* base) const {
 
   uint32_t mask[kNeurons / 32];
   std::memset(mask, 0, sizeof(mask));
+  const int32_t lastStep32 = (int32_t)(uint32_t)(timestep_ > 0 ? timestep_ - 1 : 0);
   for (int i = 0; i < ringCount_; ++i) {
     int idx = (ringHead_ - 1 - i + kRingCap) % kRingCap;
     const RingEntry& e = ring_[idx];
-    if (e.timestep == timestep_ - 1) {
+    if (e.timestep == lastStep32) {
       mask[e.neuronId / 32] |= (uint32_t)1 << (e.neuronId % 32);
     }
   }
@@ -818,13 +841,18 @@ void Engine::writeSnapshot(uint8_t* base) const {
   rt[10] = reservoir_.saturations();
   rt[11] = reservoir_.lastStepMicros();
 
+  // v0.6.8 — the 64-bit counters, inside the same seqlock write.
+  const int64_t wide[4] = {timestep_, seqId_, ltp_, ltd_};
+  std::memcpy(base + layout::kCounter64, wide, sizeof(wide));
+
   hdr[layout::kVersionCounter / 4] = vc + 2;  // even again: consistent
 }
 
 size_t Engine::serializedSize() const {
   size_t n = 0;
-  n += 16;                    // magic + version + length + reserved
-  n += 16 * sizeof(int32_t);  // counters
+  n += 16;                    // magic + version + length + checksum
+  n += 16 * sizeof(int32_t);  // counters (legacy int32 mirrors)
+  n += 4 * sizeof(int64_t);   // v0.6.8 wide counters {timestep, seqId, ltp, ltd}
   n += sizeof(v_);
   n += sizeof(theta_);
   n += sizeof(baseTheta_);
@@ -863,11 +891,13 @@ size_t Engine::serialize(uint8_t* out, size_t cap) const {
   int32_t zero = 0;
   put(&zero, 4);
 
-  int32_t counters[16] = {seed_,      timestep_,        seqId_,       spikeSeq_,
-                          dropped_,   saturations_,     weightClamps_, ltp_,
-                          ltd_,       memCount_,        memNext_,     ringHead_,
-                          ringCount_, (int32_t)ringWraps_, dwHead_,   dwCount_};
+  int32_t counters[16] = {seed_,      satI32(timestep_), satI32(seqId_), spikeSeq_,
+                          dropped_,   saturations_,      weightClamps_, satI32(ltp_),
+                          satI32(ltd_), memCount_,       memNext_,      ringHead_,
+                          ringCount_, (int32_t)ringWraps_, dwHead_,    dwCount_};
   put(counters, sizeof(counters));
+  const int64_t wide[4] = {timestep_, seqId_, ltp_, ltd_};
+  put(wide, sizeof(wide));
   put(v_, sizeof(v_));
   put(theta_, sizeof(theta_));
   put(baseTheta_, sizeof(baseTheta_));
@@ -923,9 +953,14 @@ bool Engine::deserialize(const uint8_t* in, size_t len) {
   char magic[4];
   if (!get(magic, 4) || std::memcmp(magic, "SYN1", 4) != 0) return false;
   int32_t ver = 0, total = 0, checksum = 0;
-  if (!get(&ver, 4) || ver != kVersion) return false;
+  if (!get(&ver, 4)) return false;
+  // v4 is this build; v3 is the phone's existing blob, migrated below.
+  if (ver != kVersion && ver != kLegacyVersion) return false;
   if (!get(&total, 4) || !get(&checksum, 4)) return false;
-  if ((size_t)total != len) return false;
+  const size_t expectedSize = ver == kVersion
+                                  ? serializedSize()
+                                  : serializedSize() - 4 * sizeof(int64_t);
+  if ((size_t)total != len || len != expectedSize) return false;
   {
     uint64_t sum = 1469598103934665603ull;
     for (size_t i = 16; i < len; ++i) {
@@ -938,14 +973,10 @@ bool Engine::deserialize(const uint8_t* in, size_t len) {
   int32_t counters[16];
   if (!get(counters, sizeof(counters))) return false;
   seed_ = counters[0];
-  timestep_ = counters[1];
-  seqId_ = counters[2];
   spikeSeq_ = counters[3];
   dropped_ = counters[4];
   saturations_ = counters[5];
   weightClamps_ = counters[6];
-  ltp_ = counters[7];
-  ltd_ = counters[8];
   memCount_ = counters[9];
   memNext_ = counters[10];
   ringHead_ = counters[11];
@@ -953,6 +984,28 @@ bool Engine::deserialize(const uint8_t* in, size_t len) {
   ringWraps_ = (uint32_t)counters[13];
   dwHead_ = counters[14];
   dwCount_ = counters[15];
+
+  // v0.6.8 migration. A v3 blob stored timestep/seqId/ltp/ltd in signed int32;
+  // past INT32_MAX they wrapped negative. Re-reading the raw bit pattern as
+  // uint32_t recovers the original positive count (e.g. -1638779978 ->
+  // 2656187318) without touching memories, weights, WM or LTM. A v4 blob has
+  // the exact 64-bit values right after the int32 counter block.
+  if (ver == kLegacyVersion) {
+    timestep_ = (int64_t)(uint32_t)counters[1];
+    seqId_ = (int64_t)(uint32_t)counters[2];
+    ltp_ = (int64_t)(uint32_t)counters[7];
+    ltd_ = (int64_t)(uint32_t)counters[8];
+  } else {
+    int64_t wide[4];
+    if (!get(wide, sizeof(wide))) return false;
+    for (int i = 0; i < 4; ++i) {
+      if (wide[i] < 0) return false;  // a counter is never negative
+    }
+    timestep_ = wide[0];
+    seqId_ = wide[1];
+    ltp_ = wide[2];
+    ltd_ = wide[3];
+  }
   if (memCount_ < 0 || memCount_ > kMaxMem) return false;
   if (ringHead_ < 0 || ringHead_ >= kRingCap) return false;
   if (ringCount_ < 0 || ringCount_ > kRingCap) return false;
@@ -1259,9 +1312,11 @@ GateReport runQaGate(int seed, int steps, int reproRuns) {
     int32_t vc = 0;
     std::memcpy(&vc, snap, 4);
     const bool seqOk = (vc & 1) == 0 && vc > 0;
-    // The bytes just before the Stage 2 block still carry the Stage 1 block.
+    // The bytes just before the Stage 2 block still carry the Stage 1 block,
+    // and the v0.6.8 int64 counter block follows the reservoir telemetry.
     const bool adjacent = layout::kReservoirTelemetry == layout::kHdcTelemetry + 48 &&
-                          layout::kReservoirTelemetry + 48 == layout::kTotalBytes;
+                          layout::kCounter64 == layout::kReservoirTelemetry + 48 &&
+                          layout::kCounter64 + layout::kCounter64Bytes == layout::kTotalBytes;
     g.resStage1Intact = (stage1 && adjacent) ? 1 : 0;
     g.resTelemetryOk = (tel && seqOk) ? 1 : 0;
     g.resBufferIsolationOk = (stage1 && tel && seqOk && adjacent) ? 1 : 0;

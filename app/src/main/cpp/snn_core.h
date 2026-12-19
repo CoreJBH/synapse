@@ -43,20 +43,25 @@ constexpr int kAssemblyK  = 20;    // neurons that make up a memory assembly
 constexpr int kGridN      = 64;    // weight grid is kGridN x kGridN
 constexpr int kPresSteps  = 24;    // timesteps used to present one vector
 constexpr int kLabelLen   = 160;   // bytes kept per memory label (UTF-8)
-constexpr int kVersion    = 3;     // 3 = SNN + LifeHD 2-tier HDC + Stage 2 reservoir
+// v4 (0.6.8): the 16 int32 counters stay at the head for layout compatibility,
+// followed by four int64 counters {timestep, sequenceId, ltp, ltd}. A v3 blob
+// is still accepted and its 32-bit counters are recovered through uint32_t
+// (a negative wrap becomes the original positive count).
+constexpr int kVersion    = 4;     // 4 = SNN + LifeHD + reservoir + int64 counters
+constexpr int kLegacyVersion = 3;  // v3 blobs are migrated on load
 constexpr int kSeedDefault = 42;
 // Upper bound of a serialized state blob (SNN ~70 KB + HDC 2-tier ~389 KB +
 // Stage 2 reservoir ~160 KB + block prefixes).
 constexpr size_t kSerializedCap = 1048576;
 
 // ------------------------------------------------------------ buffer sections
-// Snapshot buffer: one ByteBuffer.allocateDirect(38400) owned by Kotlin.
+// Snapshot buffer: one ByteBuffer.allocateDirect(38432) owned by Kotlin.
 // All fields little-endian. Write order is guarded by versionCounter (seqlock:
 // odd while a write is in progress, even when consistent).
 namespace layout {
 constexpr int kVersionCounter     = 0;      // int32  seqlock
-constexpr int kTimestep           = 4;      // int32  simulated ms
-constexpr int kSequenceId         = 8;      // int32  steps since reset
+constexpr int kTimestep           = 4;      // int32  saturated mirror of kTimestep64
+constexpr int kSequenceId         = 8;      // int32  saturated mirror of kSequenceId64
 constexpr int kDroppedEvents      = 12;     // int32  events lost by the core
 constexpr int kSeed               = 16;     // int32
 constexpr int kBufferBytes        = 20;     // int32
@@ -64,8 +69,8 @@ constexpr int kNeuronCount        = 24;     // int32
 constexpr int kSynapseCount       = 28;     // int32
 constexpr int kRingCount          = 32;     // int32  valid entries in ring
 constexpr int kRingHead           = 36;     // int32  next write slot
-constexpr int kLtpCount           = 40;     // int32  cumulative LTP events
-constexpr int kLtdCount           = 44;     // int32  cumulative LTD events
+constexpr int kLtpCount           = 40;     // int32  saturated mirror of kLtpCount64
+constexpr int kLtdCount           = 44;     // int32  saturated mirror of kLtdCount64
 constexpr int kMemoryCount        = 48;     // int32  memories stored
 constexpr int kLastRecallSerial   = 52;     // int32  memory serial, -1 = none
 constexpr int kLastRecallScorePpm = 56;     // int32  0..1000000
@@ -125,7 +130,17 @@ constexpr int kResTelTotalSteps   = 38388;
 constexpr int kResTelSaturations  = 38392;
 constexpr int kResTelStepUs       = 38396;  // last reservoir step, microseconds
 
-constexpr int kTotalBytes         = 38400;  // == kBufferBytes field
+// v0.6.8: the 64-bit counters, int64 x 4, appended after the reservoir block.
+// The int32 header fields above are saturated mirrors so an old reader never
+// sees a negative count; Kotlin reads these four.
+constexpr int kCounter64          = 38400;
+constexpr int kTimestep64         = 38400;  // int64 simulated ms
+constexpr int kSequenceId64       = 38408;  // int64 steps since reset
+constexpr int kLtpCount64         = 38416;  // int64 cumulative LTP events
+constexpr int kLtdCount64         = 38424;  // int64 cumulative LTD events
+constexpr int kCounter64Bytes     = 32;
+
+constexpr int kTotalBytes         = 38432;  // == kBufferBytes field
 }  // namespace layout
 
 // --------------------------------------------------------------- core types
@@ -192,8 +207,8 @@ struct GateReport {
   int      recallAfterReload;  // (>= 9 required)
   int      recallUnrelated;    // false recalls out of 10 (<= 1 required)
   int      recallAblation;     // with learning OFF (<= 1 required)
-  int      ltp;
-  int      ltd;
+  int64_t  ltp;
+  int64_t  ltd;
   int      memoryCount;
   // ---- Stage 1: LifeHD 2-tier HDC memory (12 ints, mirrored in GateResult)
   int      hdcPass;            // 1 when the HDC gate suite passed
@@ -308,15 +323,15 @@ class Engine {
   Reservoir& reservoir() { return reservoir_; }
   static int reservoirArenaBytes() { return (int)sizeof(Reservoir); }
 
-  int timestep() const { return timestep_; }
-  int sequenceId() const { return seqId_; }
+  int64_t timestep() const { return timestep_; }
+  int64_t sequenceId() const { return seqId_; }
   int droppedEvents() const { return dropped_; }
   int ringWraps() const { return ringWraps_; }
   int saturations() const { return saturations_; }
   int stepGaps() const { return stepGaps_; }
   int weightClamps() const { return weightClamps_; }
-  int ltpCount() const { return ltp_; }
-  int ltdCount() const { return ltd_; }
+  int64_t ltpCount() const { return ltp_; }
+  int64_t ltdCount() const { return ltd_; }
   int32_t vmem(int n) const { return v_[n]; }
   int32_t theta(int n) const { return theta_[n]; }
   int16_t weight(int pre, int post) const { return w_[(pre * kL1) + post]; }
@@ -397,9 +412,11 @@ class Engine {
   Rng      rng_;
 
   int      seed_;
-  int      timestep_;
-  int      seqId_;
-  int      spikeSeq_;
+  // v0.6.8: counters that outlive a phone's runtime are 64-bit and saturate at
+  // INT64_MAX instead of wrapping (a 32-bit wrap showed LTP/LTD as negative).
+  int64_t  timestep_;
+  int64_t  seqId_;
+  int32_t  spikeSeq_;
   int      dropped_;
   int      saturations_;
   int      weightClamps_;
@@ -408,8 +425,8 @@ class Engine {
   int      learnOps_;
   int      recallOps_;
   int      stepsRequested_;
-  int      ltp_;
-  int      ltd_;
+  int64_t  ltp_;
+  int64_t  ltd_;
   int      lastRecallSerial_;
   int      lastRecallScore_;
   int      lastSnnPpm_;

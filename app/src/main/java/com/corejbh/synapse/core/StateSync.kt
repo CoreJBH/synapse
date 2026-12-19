@@ -47,7 +47,7 @@ class SyncEnvelope(
     /** Epoch milliseconds UTC, written when the user exported. */
     val exportedAt: Long,
     /** The engine's `timestep` at export — the unified name for it. */
-    val logicalStep: Int,
+    val logicalStep: Long,
     val wmUsed: Int,
     val ltmUsed: Int,
     val resTotalSteps: Int,
@@ -74,7 +74,7 @@ class SyncEnvelope(
         var h = schemaVersion
         h = 31 * h + deviceId.hashCode()
         h = 31 * h + exportedAt.hashCode()
-        h = 31 * h + logicalStep
+        h = 31 * h + logicalStep.hashCode()
         h = 31 * h + wmUsed
         h = 31 * h + ltmUsed
         h = 31 * h + resTotalSteps
@@ -117,7 +117,7 @@ enum class SyncWarning(val code: String) {
 data class SyncNode(
     val deviceId: String,
     val schemaVersion: Int,
-    val logicalStep: Int,
+    val logicalStep: Long,
     val wmUsed: Int,
     val ltmUsed: Int,
     val exportedAt: Long,
@@ -275,7 +275,7 @@ object SyncFormat {
             ?: return SyncParse.Blocked(SyncBlockReason.BAD_HEADER, "schemaVersion")
         val exportedAt = long("exportedAt")
             ?: return SyncParse.Blocked(SyncBlockReason.BAD_HEADER, "exportedAt")
-        val logicalStep = int("logicalStep")
+        val logicalStep = long("logicalStep")
             ?: return SyncParse.Blocked(SyncBlockReason.BAD_HEADER, "logicalStep")
         val wmUsed = int("wmUsed")
             ?: return SyncParse.Blocked(SyncBlockReason.BAD_HEADER, "wmUsed")
@@ -432,8 +432,8 @@ interface SyncEnginePort {
     /** Load a checkpoint (`nativeDeserialize`); false on any failure. */
     fun applyState(bytes: ByteArray): Boolean
 
-    /** The engine's `timestep`, under its one sync name. */
-    fun logicalStep(): Int
+    /** The engine's `timestep`, under its one sync name. v0.6.8: 64-bit. */
+    fun logicalStep(): Long
 
     fun wmUsed(): Int
     fun ltmUsed(): Int
@@ -520,7 +520,7 @@ enum class SyncFailReason(val code: String) {
 }
 
 sealed class SyncApplyResult {
-    data class Applied(val logicalStep: Int, val payloadBytes: Int) : SyncApplyResult()
+    data class Applied(val logicalStep: Long, val payloadBytes: Int) : SyncApplyResult()
 
     /**
      * [rolledBack] means the engine and the state file are both back where they
@@ -571,7 +571,7 @@ class SyncApplier(
             return rollback(before, backup, beforeStep, SyncFailReason.DESERIALIZE, "nativeDeserialize returned false")
         }
 
-        val appliedStep = runCatching { engine.logicalStep() }.getOrDefault(-1)
+        val appliedStep = runCatching { engine.logicalStep() }.getOrDefault(-1L)
         if (appliedStep != envelope.logicalStep) {
             return rollback(
                 before, backup, beforeStep, SyncFailReason.VERIFY_MISMATCH,
@@ -584,12 +584,12 @@ class SyncApplier(
     private fun rollback(
         before: ByteArray,
         backup: ByteArray?,
-        beforeStep: Int,
+        beforeStep: Long,
         reason: SyncFailReason,
         detail: String,
     ): SyncApplyResult {
         val memOk = runCatching { engine.applyState(before) }.getOrDefault(false) &&
-            runCatching { engine.logicalStep() }.getOrDefault(-1) == beforeStep
+            runCatching { engine.logicalStep() }.getOrDefault(-1L) == beforeStep
         val fileOk = restoreFile(backup)
         return SyncApplyResult.Failed(
             reason = reason,

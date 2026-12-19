@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">Synapse</string>
-    <string name="badge_no_llm">SNN/HDC/LSM v0.6 · LifeHD + 리저버 · 온디바이스 교사 (클라우드 없음)</string>
+    <string name="badge_no_llm">SNN/HDC/LSM v0.6.8 · LifeHD + 리저버 · 온디바이스 교사 (클라우드 없음)</string>
     <string name="status_empty">오프라인으로 도는 스파이킹 기억 코어.</string>
     <string name="hint_input">코어에 무언가 가르쳐 보거나, 기억을 되물어 보세요…</string>
     <string name="coming_soon">준비 중입니다 — 아직 코어에 연결되지 않았습니다.</string>
@@ -11,13 +11,13 @@
     <string name="mode_echo">Echo</string>
 
     <string name="chat_echo">에코 (코어 스텝 없음): %1$s</string>
-    <string name="chat_learning_off">STDP OFF (Ablation) — 아무것도 저장되지 않았습니다.</string>
-    <string name="chat_learn">기억 #%1$d 학습됨 · LTP %2$d / LTD %3$d</string>
-    <string name="chat_match">기억 #%1$d 일치 — %2$s</string>
-    <string name="chat_no_match">저장된 기억과 일치 없음</string>
-    <string name="chat_score">점수 %1$s · SNN %2$s · HDC %3$s</string>
-    <string name="chat_hdc_match">HDC %1$s · 유사도 %2$s · %3$s</string>
-    <string name="chat_hdc_none">HDC · 2계층 일치 없음</string>
+    <!-- v0.6.8: 자연어 답장 (엔진 수치는 메시지 상세로만) -->
+    <string name="chat_reply_memory">기억하고 있어요: %1$s</string>
+    <string name="chat_reply_learned">기억할게요: %1$s</string>
+    <string name="chat_reply_unknown_empty">아직 배운 기억이 없어서 모르겠어요.</string>
+    <string name="chat_reply_unknown">그건 잘 모르겠어요. 아직 그런 기억은 없어요.</string>
+    <string name="chat_reply_learning_off">지금은 학습이 꺼져 있어서 새로 기억하지 못해요.</string>
+    <string name="chat_details">상세 정보</string>
 
     <string name="brain_running">RUN</string>
     <string name="brain_paused">PAUSED</string>

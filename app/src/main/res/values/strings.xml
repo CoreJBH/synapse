@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">Synapse</string>
-    <string name="badge_no_llm">SNN/HDC/LSM v0.6 · LifeHD + reservoir · on-device teacher (no cloud)</string>
+    <string name="badge_no_llm">SNN/HDC/LSM v0.6.8 · LifeHD + reservoir · on-device teacher (no cloud)</string>
     <string name="status_empty">A spiking memory core, running offline.</string>
     <string name="hint_input">Teach the core something, or ask it back…</string>
     <string name="coming_soon">Coming soon — not wired to the core yet.</string>
@@ -11,13 +11,13 @@
     <string name="mode_echo">Echo</string>
 
     <string name="chat_echo">Echo (no core step): %1$s</string>
-    <string name="chat_learning_off">STDP OFF (ablation) — nothing was stored.</string>
-    <string name="chat_learn">Learned memory #%1$d · LTP %2$d / LTD %3$d</string>
-    <string name="chat_match">Match #%1$d — %2$s</string>
-    <string name="chat_no_match">No stored memory matched</string>
-    <string name="chat_score">score %1$s · SNN %2$s · HDC %3$s</string>
-    <string name="chat_hdc_match">HDC %1$s · sim %2$s · %3$s</string>
-    <string name="chat_hdc_none">HDC · no 2-tier match</string>
+    <!-- v0.6.8: natural-language Chat replies (the engine ledger is message detail only) -->
+    <string name="chat_reply_memory">I remember this: %1$s</string>
+    <string name="chat_reply_learned">I\'ll remember that: %1$s</string>
+    <string name="chat_reply_unknown_empty">I haven\'t learned anything yet, so I don\'t know.</string>
+    <string name="chat_reply_unknown">I don\'t know that — I haven\'t learned anything about it yet.</string>
+    <string name="chat_reply_learning_off">Learning is off right now, so I can\'t store anything new.</string>
+    <string name="chat_details">Details</string>
 
     <string name="brain_running">RUN</string>
     <string name="brain_paused">PAUSED</string>

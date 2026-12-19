@@ -62,6 +62,12 @@ data class BeforeSnapshot(
     val novel: Boolean,
     val uncertain: Boolean,
     val capturedAtMs: Long,
+    /** v0.6.8 — the LifeHD WM/LTM label the recall matched, when the cosine cleared
+     *  `kHdcMatchPpm`; Chat quotes it when the SNN recall did not match. */
+    val hdcLabel: String = "",
+    /** v0.6.8 — the LifeHD best cosine in ppm (gates `hdcLabel`: `query` reports a
+     *  tier for any slot, even below the 0.30 match threshold). */
+    val hdcMaxPpm: Int = 0,
 )
 
 /** One queued question for the teacher, snapshot already frozen. */

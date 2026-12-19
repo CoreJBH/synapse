@@ -714,4 +714,178 @@ Java_com_corejbh_synapse_teacher_NativeLlama_nativeJudge(JNIEnv * env, jobject, 
     }
 }
 
+/**
+ * v0.6.8 — one short natural-language reply, as auxiliary generation for Chat.
+ *
+ * The prompt is built by the Kotlin side (`ChatReplyPrompt`, chatml-shaped for
+ * Qwen) so this function only does what llama.cpp has to do: tokenize, prefill,
+ * sample without a grammar, and stop. It is **non-blocking by construction**:
+ *
+ *   - `session->busy` is a compare-and-swap; a judge already running returns
+ *     "" at once (`ENGINE_BUSY`) instead of waiting for tens of seconds;
+ *   - `timeout_ms` is checked before the prefill, after it, and before every
+ *     token; a reply that would run long returns "" (`REPLY_TIMEOUT`) so the
+ *     Kotlin side falls back to its recall-based reply immediately;
+ *   - max_tokens bounds the decode and `kReplyMaxChars` bounds the text.
+ *
+ * `stats` receives `[generatedTokens, NaN, elapsedMs, NaN, 0]` — a reply is not
+ * a calibrated verdict, so no token log-probability is reported.
+ */
+JNIEXPORT jstring JNICALL
+Java_com_corejbh_synapse_teacher_NativeLlama_nativeReply(JNIEnv * env, jobject, jlong handle,
+                                                       jstring prompt, jint max_tokens,
+                                                       jfloat temperature, jfloat top_p,
+                                                       jint timeout_ms, jfloatArray stats) {
+    auto write_stats = [&](float tokens, float ms) {
+        if (stats == nullptr) return;
+        if (env->GetArrayLength(stats) < 5) return;
+        jfloat values[5] = { tokens, std::nanf(""), ms, std::nanf(""), 0.f };
+        env->SetFloatArrayRegion(stats, 0, 5, values);
+    };
+    write_stats(0.f, std::nanf(""));
+
+    Session * session = as_session(handle);
+    if (session == nullptr) return to_jstring(env, "");
+
+    bool expected = false;
+    if (!session->busy.compare_exchange_strong(expected, true)) {
+        note_problem("ENGINE_BUSY");
+        return to_jstring(env, "");
+    }
+    struct BusyGuard {
+        Session * session;
+        ~BusyGuard() { session->busy.store(false); }
+    } busy_guard{session};
+
+    try {
+        const std::string text = to_string(env, prompt);
+        if (text.empty()) return to_jstring(env, "");
+        const int max_new = max_tokens > 0 ? max_tokens : 48;
+        const int64_t budget_ms = timeout_ms > 0 ? timeout_ms : 1200;
+        constexpr std::size_t kReplyMaxChars = 512;
+
+        const auto started = std::chrono::steady_clock::now();
+        auto elapsed_ms = [&]() {
+            return static_cast<float>(std::chrono::duration_cast<std::chrono::microseconds>(
+                                          std::chrono::steady_clock::now() - started)
+                                          .count()) / 1000.f;
+        };
+
+        std::vector<llama_token> tokens;
+        if (!tokenize(session->vocab, text, tokens)) {
+            note_problem("TOKENIZE_FAILED");
+            return to_jstring(env, "");
+        }
+        const int32_t room = session->n_ctx - 8;
+        if (static_cast<int32_t>(tokens.size()) >= room) {
+            note_problem("PROMPT_TOO_LONG");
+            write_stats(0.f, elapsed_ms());
+            return to_jstring(env, "");
+        }
+
+        llama_synchronize(session->ctx);
+        llama_memory_clear(llama_get_memory(session->ctx), true);
+
+        const int32_t n_batch = static_cast<int32_t>(llama_n_batch(session->ctx));
+        for (size_t offset = 0; offset < tokens.size();) {
+            if (elapsed_ms() > static_cast<float>(budget_ms)) {
+                note_problem("REPLY_TIMEOUT");
+                write_stats(0.f, elapsed_ms());
+                return to_jstring(env, "");
+            }
+            const int32_t chunk = static_cast<int32_t>(
+                std::min<size_t>(static_cast<size_t>(n_batch), tokens.size() - offset));
+            llama_batch batch = llama_batch_get_one(tokens.data() + offset, chunk);
+            if (llama_decode(session->ctx, batch) != 0) {
+                note_problem("DECODE_FAILED");
+                write_stats(0.f, elapsed_ms());
+                return to_jstring(env, "");
+            }
+            offset += static_cast<size_t>(chunk);
+        }
+
+        llama_sampler_chain_params sparams = llama_sampler_chain_default_params();
+        sparams.no_perf = true;
+        llama_sampler * chain = llama_sampler_chain_init(sparams);
+        struct ChainGuard {
+            llama_sampler * chain;
+            ~ChainGuard() {
+                if (chain != nullptr) llama_sampler_free(chain);
+            }
+        } chain_guard{chain};
+        if (chain == nullptr) {
+            note_problem("SAMPLER_INIT_FAILED");
+            return to_jstring(env, "");
+        }
+        llama_sampler_chain_add(chain, llama_sampler_init_penalties(
+            llama_vocab_n_tokens(session->vocab), 64, 1.05f, 0.0f, 0.0f));
+        llama_sampler_chain_add(chain, llama_sampler_init_top_k(40));
+        llama_sampler_chain_add(chain, llama_sampler_init_top_p(top_p > 0.f ? top_p : 0.95f, 1));
+        llama_sampler_chain_add(chain, llama_sampler_init_temp(temperature > 0.f ? temperature : 0.3f));
+        llama_sampler_chain_add(chain, llama_sampler_init_dist(LLAMA_DEFAULT_SEED));
+
+        std::string scratch;
+        std::string pending;
+        std::string output;
+        int32_t generated_count = 0;
+        bool timed_out = false;
+        const int32_t n_vocab = vocab_size_of(session->vocab);
+        std::vector<llama_token_data> candidates(static_cast<size_t>(n_vocab));
+
+        for (int32_t generated = 0; generated < max_new; ++generated) {
+            if (elapsed_ms() > static_cast<float>(budget_ms)) {
+                timed_out = true;
+                break;
+            }
+            const float * logits = llama_get_logits_ith(session->ctx, -1);
+            if (logits == nullptr) {
+                note_problem("LOGITS_MISSING");
+                break;
+            }
+            for (int32_t i = 0; i < n_vocab; ++i) {
+                candidates[static_cast<size_t>(i)] = llama_token_data{i, logits[i], 0.0f};
+            }
+            llama_token_data_array cur_p = {candidates.data(), candidates.size(), -1, false};
+            llama_sampler_apply(chain, &cur_p);
+            if (cur_p.selected < 0 || static_cast<size_t>(cur_p.selected) >= cur_p.size) {
+                note_problem("SAMPLER_SELECTED_NOTHING");
+                break;
+            }
+            llama_token id = cur_p.data[cur_p.selected].id;
+            llama_sampler_accept(chain, id);
+            if (llama_vocab_is_eog(session->vocab, id)) break;
+            ++generated_count;
+
+            const char * piece = piece_of(session->vocab, id, scratch);
+            if (piece == nullptr) break;
+            pending.append(piece, scratch.size());
+            const size_t usable = complete_utf8_prefix(pending);
+            output.append(pending, 0, usable);
+            pending.erase(0, usable);
+            if (output.find("<|im_end|>") != std::string::npos) break;
+            if (output.size() > kReplyMaxChars) break;
+
+            llama_batch batch = llama_batch_get_one(&id, 1);
+            if (llama_decode(session->ctx, batch) != 0) {
+                note_problem("DECODE_FAILED_AFTER_TOKEN");
+                break;
+            }
+        }
+
+        const float ms = elapsed_ms();
+        write_stats(static_cast<float>(generated_count), ms);
+        if (timed_out) {
+            note_problem("REPLY_TIMEOUT");
+            return to_jstring(env, "");
+        }
+        return to_jstring(env, output);
+    } catch (const std::exception & e) {
+        note_problem(std::string("native reply failed: ") + e.what());
+        return to_jstring(env, "");
+    } catch (...) {
+        note_problem("native reply failed: unknown native error");
+        return to_jstring(env, "");
+    }
+}
+
 }  // extern "C"

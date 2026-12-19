@@ -4,15 +4,19 @@ package com.corejbh.synapse.ui
  *  so the JVM unit tests can check it without an Android runtime. */
 
 /** "1234567" -> "1,234,567" without a formatter per frame. */
-fun groupDigits(value: Int): String {
+fun groupDigits(value: Int): String = groupDigits(value.toLong())
+
+/** v0.6.8 — the int64 counters (timestep, LTP/LTD) are formatted as Long. */
+fun groupDigits(value: Long): String {
+    if (value == Long.MIN_VALUE) return "-9,223,372,036,854,775,808"
     val negative = value < 0
-    var v = if (negative) -value.toLong() else value.toLong()
+    var v = if (negative) -value else value
     val sb = StringBuilder()
-    while (v >= 1000) {
-        val part = (v % 1000).toInt()
+    while (v >= 1000L) {
+        val part = (v % 1000L).toInt()
         sb.insert(0, part.toString().padStart(3, '0'))
         sb.insert(0, ',')
-        v /= 1000
+        v /= 1000L
     }
     sb.insert(0, v.toString())
     if (negative) sb.insert(0, '-')

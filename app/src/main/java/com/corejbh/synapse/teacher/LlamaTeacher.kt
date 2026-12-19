@@ -1,11 +1,13 @@
 package com.corejbh.synapse.teacher
 
+import com.corejbh.synapse.core.ChatReplyModel
 import com.corejbh.synapse.core.RuleBasedTeacher
 import com.corejbh.synapse.core.TeacherCase
 import com.corejbh.synapse.core.TeacherEngine
 import com.corejbh.synapse.core.TeacherSignal
 import com.corejbh.synapse.core.TeacherVerdictSchema
 import java.io.File
+import java.util.concurrent.locks.ReentrantLock
 
 /**
  * The on-device teacher: Qwen 0.5B (a `.gguf` on the phone) judged through
@@ -39,12 +41,29 @@ class LlamaTeacher(
     private val maxTokens: Int = DEFAULT_MAX_TOKENS,
     private val temperature: Float = 0.3f,
     private val topP: Float = 0.95f,
-) : TeacherEngine {
+) : TeacherEngine, ChatReplyModel {
 
     override val name: String = "qwen-gguf"
 
+    /**
+     * v0.6.8 — two locks, so a Chat reply can never wait on a teacher judge:
+     *
+     *  - [stateLock] guards the session handle, the loaded path and load/free;
+     *  - [generationGate] admits one generation at a time (a judge or a reply).
+     *    `judge` waits for a short reply to finish (`lock()`), while `tryReply`
+     *    only `tryLock()`s: a drain judge holding the model makes Chat fall back
+     *    to its recall reply at once, never block for the tens-of-seconds judge.
+     *
+     * Before v0.6.8 `judge` was `@Synchronized` on the whole object, so any
+     * reply attempt would have queued behind a running inference.
+     */
+    private val stateLock = Any()
+    private val generationGate = ReentrantLock()
+    @Volatile
     private var handle: Long = 0L
+    @Volatile
     private var loadedPath: String = ""
+    @Volatile
     private var signal: TeacherSignal? = null
 
     /** Mean token log-probability of the last answer, for calibration. */
@@ -53,72 +72,128 @@ class LlamaTeacher(
     /** The context window the loaded model was opened with (0 when not loaded). */
     fun contextSize(): Int = if (handle != 0L) contextSize else 0
 
-    @Synchronized
     override fun judge(case: TeacherCase): String {
-        signal = null
-        // The model file is asked for first, on purpose: a phone without a model
-        // is the common case, and reading `runtime.available` would load
-        // `libsynapse_llama.so` (~10 MB of native code and its init) just to
-        // discover there is nothing to judge with. No file → MODEL_MISSING and
-        // the rule-based teacher answers, with the engine never touched.
-        val file = modelFile()
-        if (file == null || !file.isFile) {
-            health.markMissing()
-            return ""
-        }
-        if (!runtime.available) {
-            health.markError("libsynapse_llama is not in this build")
-            return ""
-        }
+        generationGate.lock()
+        try {
+            signal = null
+            // The model file is asked for first, on purpose: a phone without a model
+            // is the common case, and reading `runtime.available` would load
+            // `libsynapse_llama.so` (~10 MB of native code and its init) just to
+            // discover there is nothing to judge with. No file → MODEL_MISSING and
+            // the rule-based teacher answers, with the engine never touched.
+            val file = modelFile()
+            if (file == null || !file.isFile) {
+                health.markMissing()
+                return ""
+            }
+            if (!runtime.available) {
+                health.markError("libsynapse_llama is not in this build")
+                return ""
+            }
 
-        val session = ensureLoaded(file) ?: return ""
+            val session = synchronized(stateLock) { ensureLoadedLocked(file) } ?: return ""
 
-        val stats = FloatArray(5)
-        val startedNs = System.nanoTime()
-        val raw = runCatching {
-            runtime.judge(
-                handle = session,
-                prompt = case.before.prompt,
-                prediction = case.before.prediction,
-                reference = case.reference,
-                maxTokens = maxTokens,
-                temperature = temperature,
-                topP = topP,
-                grammar = TeacherVerdictSchema.GBNF,
-                stats = stats,
+            val stats = FloatArray(5)
+            val startedNs = System.nanoTime()
+            val raw = runCatching {
+                runtime.judge(
+                    handle = session,
+                    prompt = case.before.prompt,
+                    prediction = case.before.prediction,
+                    reference = case.reference,
+                    maxTokens = maxTokens,
+                    temperature = temperature,
+                    topP = topP,
+                    grammar = TeacherVerdictSchema.GBNF,
+                    stats = stats,
+                )
+            }.getOrElse { t ->
+                health.markError("judge failed: ${t.javaClass.simpleName}", file)
+                synchronized(stateLock) { closeLocked() }
+                ""
+            }
+            val measuredMs = (System.nanoTime() - startedNs) / 1_000_000
+            // The engine reports its own wall time; it is the honest one for a batch
+            // that includes tokenising and decoding the prompt. Fall back to the
+            // stopwatch when the engine did not fill the stats array.
+            val latency = if (stats[2].isNaN() || stats[2] <= 0f) measuredMs else stats[2].toLong()
+            // v0.6.4: index 1 is the mean over the `correction`'s tokens only, taken
+            // after the grammar's mask; index 3 is the schema's own mean (log only) and
+            // index 4 counts the tokens the first mean was taken over. A PASS has no
+            // content token at all, so its mean is NaN — "nothing measured", which the
+            // calibrator must not read as confidence 1.0.
+            val meanLogprob = stats[1].takeIf { !it.isNaN() && !it.isInfinite() }
+            val structuralLogprob = stats[3].takeIf { !it.isNaN() && !it.isInfinite() }
+            signal = TeacherSignal(
+                meanLogprob = meanLogprob,
+                tokens = if (stats[0].isNaN()) 0 else stats[0].toInt(),
+                latencyMs = latency,
+                contentTokens = if (stats[4].isNaN() || stats[4] <= 0f) 0 else stats[4].toInt(),
+                structuralLogprob = structuralLogprob,
             )
-        }.getOrElse { t ->
-            health.markError("judge failed: ${t.javaClass.simpleName}", file)
-            close()
-            ""
+            if (raw.isBlank()) {
+                // A blank answer is a malformed one from the bridge's point of view;
+                // the reason is kept where the Lab can show it (empty answer, decode
+                // failure, context full, invalid grammar…).
+                health.noteAnswer(runtime.lastError().ifEmpty { "empty answer" })
+                return ""
+            }
+            return raw
+        } finally {
+            generationGate.unlock()
         }
-        val measuredMs = (System.nanoTime() - startedNs) / 1_000_000
-        // The engine reports its own wall time; it is the honest one for a batch
-        // that includes tokenising and decoding the prompt. Fall back to the
-        // stopwatch when the engine did not fill the stats array.
-        val latency = if (stats[2].isNaN() || stats[2] <= 0f) measuredMs else stats[2].toLong()
-        // v0.6.4: index 1 is the mean over the `correction`'s tokens only, taken
-        // after the grammar's mask; index 3 is the schema's own mean (log only) and
-        // index 4 counts the tokens the first mean was taken over. A PASS has no
-        // content token at all, so its mean is NaN — "nothing measured", which the
-        // calibrator must not read as confidence 1.0.
-        val meanLogprob = stats[1].takeIf { !it.isNaN() && !it.isInfinite() }
-        val structuralLogprob = stats[3].takeIf { !it.isNaN() && !it.isInfinite() }
-        signal = TeacherSignal(
-            meanLogprob = meanLogprob,
-            tokens = if (stats[0].isNaN()) 0 else stats[0].toInt(),
-            latencyMs = latency,
-            contentTokens = if (stats[4].isNaN() || stats[4] <= 0f) 0 else stats[4].toInt(),
-            structuralLogprob = structuralLogprob,
-        )
-        if (raw.isBlank()) {
-            // A blank answer is a malformed one from the bridge's point of view;
-            // the reason is kept where the Lab can show it (empty answer, decode
-            // failure, context full, invalid grammar…).
-            health.noteAnswer(runtime.lastError().ifEmpty { "empty answer" })
-            return ""
+    }
+
+    /**
+     * v0.6.8 — true only while a loaded model is idle: a file is on disk, the
+     * session is loaded, and neither a judge nor a load holds the generation
+     * gate. Never starts a load by itself.
+     */
+    override val ready: Boolean
+        get() {
+            if (handle == 0L || generationGate.isLocked) return false
+            val file = modelFile() ?: return false
+            return file.isFile && loadedPath == file.absolutePath
         }
-        return raw
+
+    /**
+     * v0.6.8 — one short natural-language reply from the already-loaded model.
+     *
+     * Non-blocking: if a judge owns the gate this returns "" immediately, and
+     * the native call itself is bounded by [timeoutMs]. It never starts a model
+     * load (loading hundreds of megabytes is several seconds; the recall reply
+     * is shown instead while the model is not resident).
+     */
+    override fun tryReply(prompt: String, maxTokens: Int, timeoutMs: Int): String {
+        if (prompt.isBlank()) return ""
+        if (!generationGate.tryLock()) return ""
+        try {
+            val session = synchronized(stateLock) {
+                val file = modelFile()
+                if (file == null || !file.isFile) null
+                else if (handle == 0L || loadedPath != file.absolutePath) null
+                else handle
+            } ?: return ""
+            val stats = FloatArray(5)
+            return runCatching {
+                runtime.reply(
+                    handle = session,
+                    prompt = prompt,
+                    maxTokens = maxTokens,
+                    temperature = temperature,
+                    topP = topP,
+                    timeoutMs = timeoutMs,
+                    stats = stats,
+                )
+            }.getOrElse { t ->
+                // A failed reply never breaks the recall sentence or the teacher's
+                // health state; the next judge still sees the same session.
+                health.noteAnswer("reply failed: ${t.javaClass.simpleName}")
+                ""
+            }
+        } finally {
+            generationGate.unlock()
+        }
     }
 
     /**
@@ -136,41 +211,55 @@ class LlamaTeacher(
      * Blocks for the length of a load (seconds, and ~469 MB of mmap), so it is a
      * worker-thread call — the Lab runs it on `Dispatchers.IO`.
      */
-    @Synchronized
     fun preload(): TeacherEngineState {
-        val file = modelFile()
-        if (file == null || !file.isFile) {
-            health.markMissing()
+        generationGate.lock()
+        try {
+            val file = modelFile()
+            if (file == null || !file.isFile) {
+                health.markMissing()
+                return health.state
+            }
+            if (!runtime.available) {
+                health.markError("libsynapse_llama is not in this build", file)
+                return health.state
+            }
+            synchronized(stateLock) { ensureLoadedLocked(file) }
             return health.state
+        } finally {
+            generationGate.unlock()
         }
-        if (!runtime.available) {
-            health.markError("libsynapse_llama is not in this build", file)
-            return health.state
-        }
-        ensureLoaded(file)
-        return health.state
     }
 
-    @Synchronized
     fun close() {
+        generationGate.lock()
+        try {
+            synchronized(stateLock) { closeLocked() }
+        } finally {
+            generationGate.unlock()
+        }
+    }
+
+    private fun closeLocked() {
         if (handle != 0L) {
-            runCatching { runtime.free(handle) }
+            val old = handle
             handle = 0L
             loadedPath = ""
+            runCatching { runtime.free(old) }
         }
     }
 
     /**
      * The session for [file], loading it when it is not the file already loaded.
+     * Caller holds [stateLock].
      *
      * `inspect` runs first: it reads 256 KB of the header and reports the
      * architecture, so a truncated download or a saved HTML page fails here with
      * a name (`NOT_GGUF`, `TRUNCATED`) instead of inside `llama_model_load`.
      */
-    private fun ensureLoaded(file: File): Long? {
+    private fun ensureLoadedLocked(file: File): Long? {
         val path = file.absolutePath
         if (handle != 0L && loadedPath == path) return handle
-        close()
+        closeLocked()
 
         val architecture = runtime.inspect(path)
         if (architecture in MARKERS) {

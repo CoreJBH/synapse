@@ -35,9 +35,9 @@ class StateSyncTest {
         return b
     }
 
-    private fun stepOf(b: ByteArray): Int =
-        ((b[8].toInt() and 0xff) shl 24) or ((b[9].toInt() and 0xff) shl 16) or
-            ((b[10].toInt() and 0xff) shl 8) or (b[11].toInt() and 0xff)
+    private fun stepOf(b: ByteArray): Long =
+        (((b[8].toInt() and 0xff) shl 24) or ((b[9].toInt() and 0xff) shl 16) or
+            ((b[10].toInt() and 0xff) shl 8) or (b[11].toInt() and 0xff)).toLong()
 
     private fun sha256(b: ByteArray): ByteArray = MessageDigest.getInstance("SHA-256").digest(b)
 
@@ -47,7 +47,7 @@ class StateSyncTest {
         schemaVersion: Int = 1,
         deviceId: String = "SYN-0A1B2C",
         exportedAt: Long = 1_765_000_000_000L,
-        logicalStep: Int = 12_045,
+        logicalStep: Long = 12_045L,
         wmUsed: Int = 3,
         ltmUsed: Int = 1,
         resTotalSteps: Int = 372,
@@ -90,7 +90,7 @@ class StateSyncTest {
         payload: ByteArray = state(1, 12_045),
         deviceId: String = "SYN-0A1B2C",
         exportedAt: Long = 1_765_000_000_000L,
-        logicalStep: Int = stepOf(payload),
+        logicalStep: Long = stepOf(payload),
         wmUsed: Int = 3,
         ltmUsed: Int = 1,
         resTotalSteps: Int = 372,
@@ -108,7 +108,7 @@ class StateSyncTest {
 
     private fun local(
         deviceId: String = "SYN-FFFFFF",
-        logicalStep: Int = 1_000,
+        logicalStep: Long = 1_000L,
         lastSavedAt: Long = 1_700_000_000_000L,
         wmUsed: Int = 2,
         ltmUsed: Int = 0,
@@ -164,7 +164,7 @@ class StateSyncTest {
         assertFalse(preview.sameDevice)
         assertTrue(preview.warnings.isEmpty())
         assertEquals(bytes.size, preview.fileBytes)
-        assertEquals(12_045, preview.incoming?.logicalStep)
+        assertEquals(12_045L, preview.incoming?.logicalStep)
     }
 
     @Test
@@ -173,7 +173,7 @@ class StateSyncTest {
         val p = state(3, 12_045)
         val parsed = SyncFormat.decode(craft(headerLines(payload = p), p))
         assertTrue(parsed is SyncParse.Ok)
-        assertEquals(12_045, (parsed as SyncParse.Ok).envelope.logicalStep)
+        assertEquals(12_045L, (parsed as SyncParse.Ok).envelope.logicalStep)
         assertArrayEquals(p, parsed.envelope.payload)
     }
 
@@ -352,7 +352,7 @@ class StateSyncTest {
         assertTrue(result.rolledBack)
         assertTrue(result.stateIntact)
         assertArrayEquals(before, engine.state)
-        assertEquals(120, engine.logicalStep())
+        assertEquals(120L, engine.logicalStep())
         assertTrue("recall must survive a failed import", engine.recallOk)
         assertArrayEquals(before, file.bytes)
     }
@@ -372,7 +372,7 @@ class StateSyncTest {
         assertTrue(result.stateIntact)
         assertTrue(result.rolledBack)
         assertArrayEquals(before, engine.state)
-        assertEquals(120, engine.logicalStep())
+        assertEquals(120L, engine.logicalStep())
         assertArrayEquals(before, file.bytes)
     }
 
@@ -390,7 +390,7 @@ class StateSyncTest {
         assertEquals(SyncFailReason.VERIFY_MISMATCH, result.reason)
         assertTrue(result.rolledBack)
         assertArrayEquals(before, engine.state)
-        assertEquals(120, engine.logicalStep())
+        assertEquals(120L, engine.logicalStep())
         assertArrayEquals(before, file.bytes)
     }
 
@@ -420,7 +420,7 @@ class StateSyncTest {
 
         assertTrue(result is SyncApplyResult.Applied)
         result as SyncApplyResult.Applied
-        assertEquals(42, result.logicalStep)
+        assertEquals(42L, result.logicalStep)
         assertEquals(incoming.payload.size, result.payloadBytes)
         assertArrayEquals(incoming.payload, engine.state)
         assertArrayEquals(incoming.payload, file.bytes)
@@ -436,7 +436,7 @@ class StateSyncTest {
         val fileA = FakeFile(payloadA.copyOf())
 
         val exportA = exportEnvelope(phoneA, "SYN-AAAAAA", 1_765_000_100_000L)!!
-        assertEquals(120, exportA.logicalStep)
+        assertEquals(120L, exportA.logicalStep)
         val fileABytes = SyncFormat.encode(exportA)
 
         // Phone B is empty; it imports A's file through the same preview + apply.
@@ -449,7 +449,7 @@ class StateSyncTest {
 
         val appliedOnB = SyncApplier(phoneB, fileB).apply(previewOnB.envelope!!)
         assertTrue(appliedOnB is SyncApplyResult.Applied)
-        assertEquals(120, phoneB.logicalStep())
+        assertEquals(120L, phoneB.logicalStep())
         assertArrayEquals(payloadA, phoneB.state)
         assertArrayEquals(payloadA, fileB.bytes)
 
@@ -458,7 +458,7 @@ class StateSyncTest {
         phoneB.state = payloadB.copyOf()
         phoneB.setStep(140)
         val exportB = exportEnvelope(phoneB, "SYN-BBBBBB", 1_765_000_200_000L)!!
-        assertEquals(140, exportB.logicalStep)
+        assertEquals(140L, exportB.logicalStep)
         val fileBBytes = SyncFormat.encode(exportB)
 
         // Back to A: preview against A's live state, then apply.
@@ -472,14 +472,14 @@ class StateSyncTest {
         assertFalse(previewOnA.sameDevice)
         val appliedOnA = SyncApplier(phoneA, fileA).apply(previewOnA.envelope!!)
         assertTrue(appliedOnA is SyncApplyResult.Applied)
-        assertEquals(140, phoneA.logicalStep())
+        assertEquals(140L, phoneA.logicalStep())
         assertArrayEquals(payloadB, phoneA.state)
         assertArrayEquals(payloadB, fileA.bytes)
 
         // A's next export carries B's engine state byte for byte.
         val exportAAgain = exportEnvelope(phoneA, "SYN-AAAAAA", 1_765_000_300_000L)!!
         assertArrayEquals(exportB.payload, exportAAgain.payload)
-        assertEquals(140, exportAAgain.logicalStep)
+        assertEquals(140L, exportAAgain.logicalStep)
         assertEquals(exportB.wmUsed, exportAAgain.wmUsed)
         assertEquals(exportB.ltmUsed, exportAAgain.ltmUsed)
         assertEquals(exportB.resTotalSteps, exportAAgain.resTotalSteps)
@@ -495,7 +495,7 @@ class StateSyncTest {
             assertTrue(parsed is SyncParse.Ok)
             val back = (parsed as SyncParse.Ok).envelope
             assertArrayEquals(p, back.payload)
-            assertEquals(120, back.logicalStep)
+            assertEquals(120L, back.logicalStep)
             bytes = SyncFormat.encode(back)
         }
         assertEquals(SyncFormat.sha256Hex(SyncFormat.encode(e)), SyncFormat.sha256Hex(bytes))
@@ -519,14 +519,14 @@ class StateSyncTest {
 
     private class FakeEngine(initial: ByteArray) : SyncEnginePort {
         var state: ByteArray = initial.copyOf()
-        private var stepValue: Int = stepOf(initial)
+        private var stepValue: Long = stepOf(initial)
         var recallOk: Boolean = true
 
         /** When the payload equals this, mutate first and then report failure. */
         var poison: ByteArray? = null
 
         /** Report this logicalStep once after an accepted apply (wrong on purpose). */
-        var stepOverride: Int? = null
+        var stepOverride: Long? = null
 
         /** Every applyState fails, including the rollback's restore. */
         var breakRestore: Boolean = false
@@ -547,20 +547,20 @@ class StateSyncTest {
             return true
         }
 
-        override fun logicalStep(): Int = stepValue
+        override fun logicalStep(): Long = stepValue
 
         override fun wmUsed(): Int = 3
         override fun ltmUsed(): Int = 1
         override fun resTotalSteps(): Int = 372
 
-        fun setStep(step: Int) {
+        fun setStep(step: Long) {
             stepValue = step
         }
 
-        private fun stepOf(b: ByteArray): Int =
-            if (b.size < 12) 0
-            else ((b[8].toInt() and 0xff) shl 24) or ((b[9].toInt() and 0xff) shl 16) or
-                ((b[10].toInt() and 0xff) shl 8) or (b[11].toInt() and 0xff)
+        private fun stepOf(b: ByteArray): Long =
+            if (b.size < 12) 0L
+            else (((b[8].toInt() and 0xff) shl 24) or ((b[9].toInt() and 0xff) shl 16) or
+                ((b[10].toInt() and 0xff) shl 8) or (b[11].toInt() and 0xff)).toLong()
     }
 
     private class FakeFile(var bytes: ByteArray?) : SyncFilePort {

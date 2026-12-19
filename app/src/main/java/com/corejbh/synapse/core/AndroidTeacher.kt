@@ -53,18 +53,24 @@ class SynapseTeacherCore(
         val serial = core.recall(prompt)
         val score = core.lastRecallScorePpm()
         val prediction = if (serial > 0) core.memoryLabel(serial - 1) else ""
+        val hdcTier = core.hdcLastTier()
+        val hdcMaxPpm = core.hdcLastMaxPpm()
         BeforeSnapshot(
             prompt = prompt,
             topic = topic,
             prediction = prediction,
             serial = serial,
             scorePpm = score,
-            tier = core.hdcLastTier(),
+            tier = hdcTier,
             novel = core.hdcNovelty(),
             // The same line the recall path uses (§4 of HANDOFF): below 0.42 is
             // "no confident memory", which for the teacher is an uncertainty.
             uncertain = serial <= 0 || score < RECALL_THRESHOLD_PPM,
             capturedAtMs = clock(),
+            // v0.6.8 — Chat quotes the LifeHD match when SNN did not match; the
+            // label is only a match when the cosine cleared kHdcMatchPpm.
+            hdcLabel = if (hdcTier > 0 && hdcMaxPpm >= HDC_MATCH_PPM) core.hdcMatchLabel() else "",
+            hdcMaxPpm = hdcMaxPpm,
         )
     }
 
@@ -81,5 +87,8 @@ class SynapseTeacherCore(
     companion object {
         /** The recall match threshold the core uses (HANDOFF §4). */
         const val RECALL_THRESHOLD_PPM = 420_000
+
+        /** `kHdcMatchPpm` (hdc_memory.h): the LifeHD cosine match threshold. */
+        const val HDC_MATCH_PPM = 300_000
     }
 }

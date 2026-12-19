@@ -151,6 +151,7 @@ fun SynapseApp(
                         worker = worker,
                         chat = chat,
                         teacher = app.teacher,
+                        replyModel = app.teacherEngine,
                         conversationId = conversationId,
                         modeSnn = modeSnn,
                         onModeChange = { modeSnn = it },

@@ -7,12 +7,14 @@ package com.corejbh.synapse.core
  * ByteOrder.nativeOrder() (arm64/x86_64 Android devices are little-endian).
  */
 object BufferLayout {
-    const val TOTAL = 38400
+    // v0.6.8: the int32 header keeps saturating mirrors at the old offsets; the
+    // real 64-bit timestep/sequenceId/ltp/ltd live in the appended block at 38400.
+    const val TOTAL = 38432
 
     // header (int32 each)
     const val VERSION_COUNTER = 0
-    const val TIMESTEP = 4
-    const val SEQUENCE_ID = 8
+    const val TIMESTEP = 4          // int32 saturated mirror of TIMESTEP64
+    const val SEQUENCE_ID = 8       // int32 saturated mirror of SEQUENCE_ID64
     const val DROPPED_EVENTS = 12
     const val SEED = 16
     const val BUFFER_BYTES = 20
@@ -20,8 +22,8 @@ object BufferLayout {
     const val SYNAPSE_COUNT = 28
     const val RING_COUNT = 32
     const val RING_HEAD = 36
-    const val LTP_COUNT = 40
-    const val LTD_COUNT = 44
+    const val LTP_COUNT = 40        // int32 saturated mirror of LTP_COUNT64
+    const val LTD_COUNT = 44        // int32 saturated mirror of LTD_COUNT64
     const val MEMORY_COUNT = 48
     const val LAST_RECALL_SERIAL = 52
     const val LAST_RECALL_SCORE_PPM = 56
@@ -82,6 +84,16 @@ object BufferLayout {
     const val RES_TEL_STEP_US = 38396      // last reservoir step, microseconds
     const val RESERVOIR_TELEMETRY_BYTES = 48
 
+    // v0.6.8: int64 x 4 counters appended after the reservoir block (38400..38432).
+    // Read with ByteBuffer.getLong (little-endian native order) inside the same
+    // seqlock as the rest of the snapshot.
+    const val COUNTER64 = 38400
+    const val TIMESTEP64 = 38400         // int64 simulated ms
+    const val SEQUENCE_ID64 = 38408      // int64 steps since reset
+    const val LTP_COUNT64 = 38416        // int64 cumulative LTP events
+    const val LTD_COUNT64 = 38424        // int64 cumulative LTD events
+    const val COUNTER64_BYTES = 32
+
     // dimensions
     const val NEURONS = 256
     const val L0 = 160
@@ -94,6 +106,7 @@ object BufferLayout {
     const val HDC_WM_SLOTS = 64
     const val HDC_LTM_SLOTS = 256
     const val HDC_CONSOLIDATE_HITS = 3
+    const val HDC_MATCH_PPM = 300_000
     const val RES_NEURONS = 1024
     const val RES_EXCITATORY = 819
     const val RES_INHIBITORY = 205

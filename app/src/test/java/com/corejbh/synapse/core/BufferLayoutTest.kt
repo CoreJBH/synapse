@@ -9,8 +9,9 @@ class BufferLayoutTest {
 
     @Test
     fun totalSizeMatchesNativeBuffer() {
-        assertEquals(38400, BufferLayout.TOTAL)
-        assertEquals(38400, BufferLayout.TOTAL)
+        // v0.6.8: 38,400 + the 32-byte int64 counter block {timestep, seqId, ltp, ltd}.
+        assertEquals(38432, BufferLayout.TOTAL)
+        assertEquals(38432, BufferLayout.TOTAL)
     }
 
     @Test
@@ -81,8 +82,11 @@ class BufferLayoutTest {
         // Stage 1 ends exactly where Stage 2 begins: no overlap, nothing lost.
         assertEquals(BufferLayout.HDC_TELEMETRY + BufferLayout.HDC_TELEMETRY_BYTES,
             BufferLayout.RESERVOIR_TELEMETRY)
-        assertEquals(BufferLayout.TOTAL,
+        // v0.6.8: the int64 counter block starts right after Stage 2 and ends the buffer.
+        assertEquals(BufferLayout.COUNTER64,
             BufferLayout.RESERVOIR_TELEMETRY + BufferLayout.RESERVOIR_TELEMETRY_BYTES)
+        assertEquals(BufferLayout.TOTAL,
+            BufferLayout.COUNTER64 + BufferLayout.COUNTER64_BYTES)
         // The 12 int32 fields are contiguous from 38352 to 38396.
         val fields = listOf(
             BufferLayout.RES_TEL_NEURONS, BufferLayout.RES_TEL_SYNAPSES,
@@ -101,6 +105,38 @@ class BufferLayoutTest {
         assertEquals(1024, BufferLayout.RES_EXCITATORY + BufferLayout.RES_INHIBITORY)
         assertEquals(819, BufferLayout.RES_EXCITATORY)
         assertEquals(16384, BufferLayout.RES_SYNAPSES)
+    }
+
+    @Test
+    fun int64CounterBlockIsAppendedAfterStage2AndRoundTrips() {
+        assertEquals(38400, BufferLayout.COUNTER64)
+        assertEquals(38400, BufferLayout.TIMESTEP64)
+        assertEquals(38408, BufferLayout.SEQUENCE_ID64)
+        assertEquals(38416, BufferLayout.LTP_COUNT64)
+        assertEquals(38424, BufferLayout.LTD_COUNT64)
+        assertEquals(32, BufferLayout.COUNTER64_BYTES)
+        assertEquals(0, BufferLayout.TIMESTEP64 % 8)
+        assertEquals(0, BufferLayout.SEQUENCE_ID64 % 8)
+        assertEquals(0, BufferLayout.LTP_COUNT64 % 8)
+        assertEquals(0, BufferLayout.LTD_COUNT64 % 8)
+        // A direct buffer with the same size carries the four Long values at the
+        // documented offsets (little-endian like the phone).
+        val buf = java.nio.ByteBuffer.allocateDirect(BufferLayout.TOTAL)
+            .order(java.nio.ByteOrder.nativeOrder())
+        val ts = 1_586_237_816L + 5_000_000_000L
+        val ltp = 2_656_187_318L
+        val ltd = 3_756_663_338L
+        buf.putLong(BufferLayout.TIMESTEP64, ts)
+        buf.putLong(BufferLayout.SEQUENCE_ID64, ts)
+        buf.putLong(BufferLayout.LTP_COUNT64, ltp)
+        buf.putLong(BufferLayout.LTD_COUNT64, ltd)
+        assertEquals(ts, buf.getLong(BufferLayout.TIMESTEP64))
+        assertEquals(ts, buf.getLong(BufferLayout.SEQUENCE_ID64))
+        assertEquals(ltp, buf.getLong(BufferLayout.LTP_COUNT64))
+        assertEquals(ltd, buf.getLong(BufferLayout.LTD_COUNT64))
+        // The legacy int32 header mirrors stay where they were.
+        assertEquals(40, BufferLayout.LTP_COUNT)
+        assertEquals(44, BufferLayout.LTD_COUNT)
     }
 
     @Test

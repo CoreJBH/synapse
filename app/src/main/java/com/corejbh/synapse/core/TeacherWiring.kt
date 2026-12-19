@@ -195,10 +195,12 @@ object TeacherTurnFlow {
 
     /**
      * A chat turn. [teach] runs between the freeze and the queue, and may return
-     * whatever the caller needs (the reply message).
+     * whatever the caller needs (the reply message). v0.6.8: it also receives the
+     * pinned [BeforeSnapshot] (null when there is no bridge), so Chat replies
+     * from the same pre-teach recall the teacher saw instead of recalling twice.
      */
-    fun <T> chatTurn(teacher: TeacherBridge?, text: String, teach: () -> T): T {
-        if (teacher == null) return teach()
+    fun <T> chatTurn(teacher: TeacherBridge?, text: String, teach: (BeforeSnapshot?) -> T): T {
+        if (teacher == null) return teach(null)
         val plan = ChatTurnPolicy.plan(text)
         return pinned(
             teacher = teacher,
@@ -217,8 +219,8 @@ object TeacherTurnFlow {
      * the rehearsed fact is Synapse's own memory, never a user statement, so the
      * case is offered with `IDLE_CHARGING` and the fact as its reference.
      */
-    fun <T> rehearsal(teacher: TeacherBridge?, fact: String, teach: () -> T): T {
-        if (teacher == null) return teach()
+    fun <T> rehearsal(teacher: TeacherBridge?, fact: String, teach: (BeforeSnapshot?) -> T): T {
+        if (teacher == null) return teach(null)
         return pinned(
             teacher = teacher,
             prompt = fact,
@@ -239,11 +241,11 @@ object TeacherTurnFlow {
         userStated: Boolean,
         reason: OfferReason,
         reference: String,
-        teach: () -> T,
+        teach: (BeforeSnapshot?) -> T,
     ): T {
         // ①: a bridge failure may lose the case, never the turn.
         val before = runCatching { teacher.captureBefore(prompt, topic) }.getOrNull()
-        val result = teach()
+        val result = teach(before)
         // ⑤: the engine moved, so an old checkpoint must not be restored over it.
         runCatching { teacher.markEngineMutation() }
         if (before != null) {

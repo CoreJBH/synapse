@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">Synapse</string>
-    <string name="badge_no_llm">SNN/HDC/LSM v0.6 · LifeHD + リザバー · オンデバイス教師 (クラウドなし)</string>
+    <string name="badge_no_llm">SNN/HDC/LSM v0.6.8 · LifeHD + リザバー · オンデバイス教師 (クラウドなし)</string>
     <string name="status_empty">オフラインで動くスパイキング記憶コア。</string>
     <string name="hint_input">コアに何か教えるか、記憶を尋ねてください…</string>
     <string name="coming_soon">準備中です — まだコアに接続されていません。</string>
@@ -11,13 +11,13 @@
     <string name="mode_echo">Echo</string>
 
     <string name="chat_echo">エコー（コアステップなし）: %1$s</string>
-    <string name="chat_learning_off">STDP OFF（アブレーション） — 何も保存されていません。</string>
-    <string name="chat_learn">記憶 #%1$d を学習 · LTP %2$d / LTD %3$d</string>
-    <string name="chat_match">記憶 #%1$d に一致 — %2$s</string>
-    <string name="chat_no_match">保存済み記憶に一致なし</string>
-    <string name="chat_score">スコア %1$s · SNN %2$s · HDC %3$s</string>
-    <string name="chat_hdc_match">HDC %1$s · 類似度 %2$s · %3$s</string>
-    <string name="chat_hdc_none">HDC · 2層の一致なし</string>
+    <!-- v0.6.8: 自然言語の返答（エンジンの数値はメッセージ詳細のみ） -->
+    <string name="chat_reply_memory">覚えています: %1$s</string>
+    <string name="chat_reply_learned">覚えました: %1$s</string>
+    <string name="chat_reply_unknown_empty">まだ何も覚えていないので、わかりません。</string>
+    <string name="chat_reply_unknown">それはまだわかりません。まだその記憶はありません。</string>
+    <string name="chat_reply_learning_off">今は学習がオフなので、新しく覚えられません。</string>
+    <string name="chat_details">詳細</string>
 
     <string name="brain_running">RUN</string>
     <string name="brain_paused">PAUSED</string>

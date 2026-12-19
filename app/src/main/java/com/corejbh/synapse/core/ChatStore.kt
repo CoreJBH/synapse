@@ -9,10 +9,18 @@ interface KVStore {
 data class ChatMessage(
     val id: Long,
     val role: String,       // "user" | "core"
+    /** The bubble body. v0.6.8: natural language only — never the engine ledger. */
     val text: String,
     val scorePpm: Int = 0,
     val serial: Int = 0,
     val timeMs: Long = 0L,
+    /**
+     * v0.6.8 — the engine ledger for this turn (`learned=#4 · score=0.832 · …`),
+     * kept as message detail shown only when the user expands it. Never the
+     * bubble body. An optional 8th column in the v1 line format: older files
+     * (7 columns) load with an empty meta, and older readers ignore the column.
+     */
+    val meta: String = "",
 )
 
 data class Conversation(
@@ -117,7 +125,9 @@ class ChatStore(private val kv: KVStore) {
             for (m in c.messages) {
                 sb.append("M\t").append(m.id).append('\t').append(m.role).append('\t')
                     .append(m.scorePpm).append('\t').append(m.serial).append('\t')
-                    .append(m.timeMs).append('\t').append(escape(m.text)).append('\n')
+                    .append(m.timeMs).append('\t').append(escape(m.text))
+                if (m.meta.isNotEmpty()) sb.append('\t').append(escape(m.meta))
+                sb.append('\n')
             }
         }
         kv.putString(KEY, sb.toString())
@@ -148,6 +158,7 @@ class ChatStore(private val kv: KVStore) {
                         serial = parts[4].toIntOrNull() ?: 0,
                         timeMs = parts[5].toLongOrNull() ?: 0L,
                         text = unescape(parts[6]),
+                        meta = parts.getOrNull(7)?.let { unescape(it) } ?: "",
                     )
                 )
             }

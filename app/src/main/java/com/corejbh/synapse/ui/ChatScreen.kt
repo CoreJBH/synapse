@@ -1,6 +1,8 @@
 package com.corejbh.synapse.ui
 
+import android.content.Context
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -34,17 +36,35 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.corejbh.synapse.R
 import com.corejbh.synapse.core.ChatMessage
+import com.corejbh.synapse.core.ChatReplyModel
+import com.corejbh.synapse.core.ChatReplyStrings
 import com.corejbh.synapse.core.ChatStore
+import com.corejbh.synapse.core.ChatTurnFlow
 import com.corejbh.synapse.core.CoreWorker
 import com.corejbh.synapse.core.SynapseCore
 import com.corejbh.synapse.core.TeacherBridge
 import com.corejbh.synapse.core.TeacherTurnFlow
+import com.corejbh.synapse.core.chatProbe
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+/** The localized sentences the reply policy quotes; nothing here is a counter. */
+private fun replyStrings(context: Context): ChatReplyStrings = object : ChatReplyStrings {
+    override fun memoryReply(label: String): String =
+        context.getString(R.string.chat_reply_memory, label)
+
+    override fun learnedReply(fact: String): String =
+        context.getString(R.string.chat_reply_learned, fact)
+
+    override fun unknownNoMemory(): String = context.getString(R.string.chat_reply_unknown_empty)
+    override fun unknown(): String = context.getString(R.string.chat_reply_unknown)
+    override fun learningOff(): String = context.getString(R.string.chat_reply_learning_off)
+}
 
 @Composable
 fun ChatScreen(
@@ -58,6 +78,8 @@ fun ChatScreen(
     onOpenDrawer: () -> Unit,
     onNewConversation: () -> Unit,
     onUnavailable: () -> Unit,
+    /** v0.6.8 — the optional on-device Qwen, tried briefly after the recall draft. */
+    replyModel: ChatReplyModel? = null,
 ) {
     val context = LocalContext.current
     var input by remember { mutableStateOf("") }
@@ -67,73 +89,7 @@ fun ChatScreen(
     val listState = rememberLazyListState()
     val scope = rememberCoroutineScope()
     var sending by remember { mutableStateOf(false) }
-
-    // Kept as a local function of the composable so the strings and the mode
-    // stay exactly where the screen already reads them.
-    fun replyFor(core: SynapseCore, text: String, now: Long): ChatMessage {
-        core.setStimulus(text)
-        core.step(24)
-        return when {
-            !modeSnn -> ChatMessage(
-                now + 1, "core", context.getString(R.string.chat_echo, text)
-            )
-            !core.learningEnabled() -> ChatMessage(
-                now + 1, "core", context.getString(R.string.chat_learning_off)
-            )
-            else -> {
-                val serial = core.teach(text)
-                core.save()
-                // `matched`/`score` are from the recall `TeacherTurnFlow` pinned
-                // immediately before this teach — what the engine matched for this
-                // cue *before* learning it. (Read after `teach`, they used to be
-                // whatever some earlier recall had left behind.)
-                val matched = core.lastSerial()
-                val score = core.lastRecallScorePpm()
-                val builder = StringBuilder()
-                if (serial > 0) {
-                    builder.append(
-                        context.getString(R.string.chat_learn, serial, core.pdLtp(), core.pdLtd())
-                    )
-                } else {
-                    builder.append(context.getString(R.string.chat_learning_off))
-                }
-                builder.append('\n')
-                if (matched > 0) {
-                    builder.append(
-                        context.getString(
-                            R.string.chat_match, matched, core.memoryLabel(matched - 1)
-                        )
-                    )
-                } else {
-                    builder.append(context.getString(R.string.chat_no_match))
-                }
-                builder.append('\n').append(
-                    context.getString(
-                        R.string.chat_score,
-                        ppmToString(score),
-                        ppmToString(core.lastSnnPpm()),
-                        ppmToString(core.lastHdcPpm()),
-                    )
-                )
-                // Stage 1: what the LifeHD 2-tier store did with this text.
-                val tier = core.hdcLastTier()
-                builder.append('\n')
-                if (tier > 0) {
-                    builder.append(
-                        context.getString(
-                            R.string.chat_hdc_match,
-                            if (tier == 2) "LTM" else "WM",
-                            signedPpmToString(core.hdcLastMaxPpm()),
-                            core.hdcMatchLabel(),
-                        )
-                    )
-                } else {
-                    builder.append(context.getString(R.string.chat_hdc_none))
-                }
-                ChatMessage(now + 1, "core", builder.toString(), score, matched)
-            }
-        }
-    }
+    val sentences = remember(context) { replyStrings(context) }
 
     fun send() {
         if (sending) return
@@ -144,26 +100,50 @@ fun ChatScreen(
         input = ""
         sending = true
         scope.launch {
-            // One worker for the whole turn: the native engine is stepped and
-            // taught here, never on the UI thread and never beside the
-            // background learner.
-            //
-            // Stage B (fix pass): the teacher bridge is driven by
-            // [TeacherTurnFlow], which pins the `before` snapshot *before* this
-            // turn teaches and only then queues the case. Taking the snapshot
-            // after `core.teach` recorded the answer the turn itself had just
-            // taught, which made every `before` a copy of the fact (Kaya's
-            // finding ①). The same call classifies the turn, so a question no
-            // longer becomes a `USER_EXPLICIT` fact and a plain statement still
-            // gives the teacher a reference to judge (finding ②).
-            val reply: ChatMessage = worker.withCore { core ->
-                TeacherTurnFlow.chatTurn(teacher.takeIf { modeSnn }, text) {
-                    replyFor(core, text, now)
+            try {
+                if (!modeSnn) {
+                    // Echo mode: no core step, no learning — the line says so.
+                    val at = maxOf(System.currentTimeMillis(), now + 1)
+                    chat.append(
+                        conversationId,
+                        ChatMessage(at, "core", context.getString(R.string.chat_echo, text), timeMs = at),
+                    )
+                } else {
+                    // 1) Engine half on CoreWorker: the teacher's `before` snapshot is
+                    // pinned before this turn teaches (TeacherTurnFlow), the reply is
+                    // drafted from that recall, and `teach` + `save` still happen —
+                    // learning continues in the background, tied to no teacher queue.
+                    val prepared = worker.withCore { coreNow ->
+                        TeacherTurnFlow.chatTurn(teacher, text) { before ->
+                            ChatTurnFlow.prepare(coreNow.chatProbe(), text, before, sentences)
+                        }
+                    }
+                    // 2) Optional Qwen sentence, outside CoreWorker and never waiting on
+                    // a teacher drain: LlamaTeacher.tryReply is tryLock + a 1.2 s native
+                    // timeout, so a busy/loaded-elsewhere model falls back at once.
+                    val reply = withContext(Dispatchers.IO) {
+                        ChatTurnFlow.finish(prepared, replyModel)
+                    }
+                    val at = maxOf(System.currentTimeMillis(), now + 1)
+                    chat.append(
+                        conversationId,
+                        ChatMessage(
+                            id = at,
+                            role = "core",
+                            // The bubble body is natural language only. The engine
+                            // ledger lives in `meta`, shown only when expanded.
+                            text = reply.text,
+                            scorePpm = prepared.recall.scorePpm.coerceAtLeast(0),
+                            serial = prepared.recall.serial.coerceAtLeast(0),
+                            timeMs = at,
+                            meta = prepared.detail,
+                        ),
+                    )
                 }
+                messages = chat.conversation(conversationId)?.messages ?: messages
+            } finally {
+                sending = false
             }
-            chat.append(conversationId, reply)
-            messages = chat.conversation(conversationId)?.messages ?: messages
-            sending = false
         }
     }
 
@@ -261,23 +241,54 @@ fun ChatScreen(
 @Composable
 private fun MessageBubble(message: ChatMessage) {
     val isUser = message.role == "user"
-    Row(Modifier.fillMaxWidth(), horizontalArrangement = if (isUser) Arrangement.End else Arrangement.Start) {
-        Box(
-            Modifier
-                .widthIn(max = 320.dp)
-                .background(
-                    if (isUser) SynapseCyanDim.copy(alpha = 0.30f) else SynapsePanel,
-                    RoundedCornerShape(14.dp),
+    var expanded by remember(message.id) { mutableStateOf(false) }
+    Column(
+        Modifier.fillMaxWidth(),
+        horizontalAlignment = if (isUser) Alignment.End else Alignment.Start,
+    ) {
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = if (isUser) Arrangement.End else Arrangement.Start) {
+            Box(
+                Modifier
+                    .widthIn(max = 320.dp)
+                    .background(
+                        if (isUser) SynapseCyanDim.copy(alpha = 0.30f) else SynapsePanel,
+                        RoundedCornerShape(14.dp),
+                    )
+                    .padding(horizontal = 13.dp, vertical = 9.dp),
+            ) {
+                // v0.6.8: `message.text` is the natural-language reply only; the
+                // engine ledger (`message.meta`) is a separate, collapsed detail.
+                Text(
+                    message.text,
+                    color = if (isUser) SynapseText else SynapseCyan,
+                    fontSize = if (isUser) 14.sp else 12.sp,
+                    fontFamily = if (isUser) FontFamily.Default else FontFamily.Monospace,
                 )
-                .padding(horizontal = 13.dp, vertical = 9.dp),
-        ) {
-            Text(
-                message.text,
-                color = if (isUser) SynapseText else SynapseCyan,
-                fontSize = if (isUser) 14.sp else 12.sp,
-                fontFamily = if (isUser) FontFamily.Default else FontFamily.Monospace,
-                textAlign = if (isUser) TextAlign.Start else TextAlign.Start,
-            )
+            }
+        }
+        if (!isUser && message.meta.isNotBlank()) {
+            Row(
+                Modifier
+                    .padding(start = 4.dp, top = 2.dp)
+                    .clickable { expanded = !expanded },
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    (if (expanded) "▾ " else "▸ ") + stringResource(R.string.chat_details),
+                    color = SynapseMuted,
+                    fontSize = 9.sp,
+                    fontFamily = FontFamily.Monospace,
+                )
+            }
+            if (expanded) {
+                Text(
+                    message.meta,
+                    color = SynapseMuted,
+                    fontSize = 9.sp,
+                    fontFamily = FontFamily.Monospace,
+                    modifier = Modifier.padding(start = 4.dp, top = 2.dp, end = 8.dp, bottom = 2.dp),
+                )
+            }
         }
     }
 }

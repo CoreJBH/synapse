@@ -1,4 +1,4 @@
-# HANDOFF — Synapse MVP + Stage 1 + Stage 2 + Stage A + Stage B (+ fix pass) + two-phone sync + the Qwen 0.5B teacher + the in-app model download + the v0.6.2 stop/exit pass + the v0.6.3 wake lock / teacher-ANR pass + the v0.6.4 confidence-gate / wake-lock-generation pass + the v0.6.5 NaN-signal / duplicate-return pass + the v0.6.6 progress / thermal-drain-hold / teacher-latency pass + the v0.6.7 async teacher-drain pass (C++17 SNN · LifeHD 2-tier HDC · LSM reservoir · NEON int8 dot · burst learning · fast-check · on-device teacher bridge · **llama.cpp teacher engine with GBNF and telemetry** · **one-button, checksum-verified Qwen download** · Chat + Lab (2 destinations, 4 cards) · Auto Run · Background learning · SYNSYNC1 · approved splash · **live teacher rows · background cycle counter · Stop / Exit from the running state** · **PARTIAL_WAKE_LOCK `Synapse:BgLearning` · lock-free teacher status / drain** · **content-only, post-mask teacher log-probability · PASS anchored to the fact it reinforces · wake-lock generation tokens** · **guard decision shown before the cycle ends · THROTTLE holds the teacher drain · 4 threads / 512 ctx / early JSON stop**) 
+# HANDOFF — Synapse MVP + Stage 1 + Stage 2 + Stage A + Stage B (+ fix pass) + two-phone sync + the Qwen 0.5B teacher + the in-app model download + the v0.6.2 stop/exit pass + the v0.6.3 wake lock / teacher-ANR pass + the v0.6.4 confidence-gate / wake-lock-generation pass + the v0.6.5 NaN-signal / duplicate-return pass + the v0.6.6 progress / thermal-drain-hold / teacher-latency pass + the v0.6.7 async teacher-drain pass + the v0.6.8 int64-counter / v3-migration / natural-language Chat pass (C++17 SNN · LifeHD 2-tier HDC · LSM reservoir · NEON int8 dot · burst learning · fast-check · on-device teacher bridge · **llama.cpp teacher engine with GBNF and telemetry** · **one-button, checksum-verified Qwen download** · Chat + Lab (2 destinations, 4 cards) · Auto Run · Background learning · SYNSYNC1 · approved splash · **live teacher rows · background cycle counter · Stop / Exit from the running state** · **PARTIAL_WAKE_LOCK `Synapse:BgLearning` · lock-free teacher status / drain** · **content-only, post-mask teacher log-probability · PASS anchored to the fact it reinforces · wake-lock generation tokens** · **guard decision shown before the cycle ends · THROTTLE holds the teacher drain · 4 threads / 512 ctx / early JSON stop**) 
 
 For Kaya and Iris. Everything below is in `CoreJBH/synapse@main`.
 No release was published and `CoreJBH.github.io` was not touched.
@@ -28,6 +28,7 @@ No release was published and `CoreJBH.github.io` was not touched.
 | **v0.6.4 confidence gate + wake-lock generation** (teacher `meanLogprob` over the `correction`'s tokens only and after the grammar's mask; a `PASS` anchored to the fact it would reinforce and capped by that anchor, so a claim of 0.95 with nothing behind it cannot clear `0.65`; `BgWakeLockLease` with `synchronized` state, monotonic `generation`, `WakeToken`, `releaseAll()` and a counted `staleReleases`; a wake-lock failure is recorded in Lab (`bg_wake_error` row) / `bg_learn.log` / logcat instead of swallowed) | `core/TeacherCalibration.kt`, `core/TeacherBridge.kt`, `teacher/LlamaTeacher.kt`, `teacher/NativeLlama.kt`, `app/src/main/cpp/llama_jni.cpp`, **new** `app/src/main/cpp/teacher_logprob.{h,cpp}`, **new** `native-tests/teacher_logprob_gate_test.cpp`, `core/WakeLockPolicy.kt`, `core/BgProgress.kt`, `bg/BgLearningService.kt`, `ui/AutoRunPanel.kt`, `res/values*/strings.xml`, `tools/run_cpp_tests.sh`, `app/src/main/cpp/CMakeLists.txt` | done, 315 JVM tests + 8 C++ gates (§5h) |
 | **v0.6.5 NaN token signal + duplicate return** (`BgWakeLockLease.apply()` duplicate unreachable `return acquire()` removed; a `CORRECT` with a NaN / ±inf / missing token mean inside a reported signal calibrates to 0 and is quarantined as `invalid-token-signal` instead of passing on claim + anchor) | `core/WakeLockPolicy.kt`, `core/TeacherCalibration.kt`, `core/TeacherBridge.kt`; tests `TeacherCalibrationTest`, `TeacherBridgeTest`, `LlamaTeacherTest`; `app/build.gradle.kts` | done, 320 JVM tests + 8 C++ gates (§5i) |
 | **v0.6.7 device report `[device-20261219-0727]`** (the Wake-Sleep teacher drain is taken **off the learning cycle** and off `CoreWorker`: `BgTeacherDrain` runs one single-flight drain on `Dispatchers.IO` after `runCycle()` and `WakeSleep.shouldDrain` is true; a 52 s Qwen judge no longer freezes the counter at `#12`; `SynapseTeacherCore` serializes the short drain-time engine touches through `CoreWorker` (with an `onCoreThread` re-entrancy path for rollback), `settleCase` is split into monitor phases so the bridge monitor is never held across `CoreWorker`, and a drain of the queue is abortable/requeued on Pause/Stop/Auto Run; `draining` is shown on `BgProgressBoard` / `TeacherStatus` / Lab / Auto Run panel (en/ko/ja)) | `core/BgTeacherDrain.kt` (new), `core/AndroidTeacher.kt`, `core/AutoRun.kt` (`CoreWorker`), `core/TeacherBridge.kt`, `core/BgProgress.kt`, `bg/BgLearningService.kt`, `SynapseApplication.kt`, `ui/LabScreen.kt`, `ui/AutoRunPanel.kt`, `res/values*/strings.xml`; tests `TeacherDrainTest` (new), `BgProgressTest`; `app/build.gradle.kts` | done, 337 JVM tests + 8 C++ gates / 74 checks (§5k) |
+| **v0.6.8 device report `[chat-20261219-0934]` / `[chat2-20261219]`** (the 32-bit counter wrap fixed: `timestep`/`sequenceId`/`ltp`/`ltd` are `int64_t`/`Long`, saturating at `INT64_MAX`; `SYN1` v4 writes the four int64 counters after the int32 mirrors, and a legacy v3 blob is migrated on load with `static_cast<uint32_t>(raw_i32)` without touching memories/WM/LTM/weights; snapshot buffer 38400 → 38432 with the int64 block; `SyncEnvelope.logicalStep` Long. Chat replies are natural language: `ChatResponder` quotes a recalled memory, acknowledges a taught declaration, or says honestly that it does not know (no-match never invents); the debug ledger is message `meta` only, collapsed behind `Details`, never the bubble body. Optional Qwen auxiliary via `LlamaTeacher.tryReply` — `ReentrantLock.tryLock` + a 1.2 s native timeout + `session->busy` CAS, so a teacher drain judge means an instant recall fallback; `llama_jni.cpp nativeReply` free-form sampling. Strings en/ko/ja) | `core/ChatReply.kt` (new), `core/ChatTurnFlow.kt` (new), `core/EngineCounters.kt` (new), `core/AndroidChat.kt` (new), `core/ChatStore.kt` (`meta`), `ui/ChatScreen.kt`, `ui/Format.kt` (`groupDigits(Long)`), `core/BufferLayout.kt`, `core/SynapseCore.kt`, `core/StateSync.kt`, `core/AndroidSync.kt`, `core/TeacherBridge.kt` (`BeforeSnapshot.hdcLabel/hdcMaxPpm`), `core/TeacherWiring.kt` (`chatTurn` passes the pinned snapshot), `core/AndroidTeacher.kt`, `teacher/LlamaTeacher.kt`, `teacher/LlamaRuntime.kt`, `teacher/NativeLlama.kt`, `app/src/main/cpp/snn_core.{h,cpp}`, `app/src/main/cpp/jni_bridge.cpp`, `app/src/main/cpp/llama_jni.cpp`, `res/values*/strings.xml`, `native-tests/snn_qa_gate_test.cpp`, `native-tests/reservoir_gate_test.cpp`, `native-tests/golden_replay_test.cpp`, `native-tests/golden/replay_v046.txt`; tests `ChatReplyTest` (new), `ChatTurnFlowTest` (new), `EngineCountersTest` (new), `BufferLayoutTest`, `StateSyncTest`, `LlamaTeacherTest`; `app/build.gradle.kts` | done, 370 JVM tests + 8 C++ gates / 101 checks (§5l) |
 | **v0.6.6 device report `[device-20261219-0220]`** (the guard's decision is shown on `BgProgressBoard` the moment it is made — `onDecision` — and PAUSE reads `cooldown · paused` instead of `run 0/rest 0`; `WakeSleep` never drains on cycle 0 or on THROTTLE, `BATCH` 4 → 1; a thermal hold is named on the Lab rows and in `bg_learn.log` as `event=teacher-drain-paused reason=THROTTLE` / `teacher-drain-resumed`; `LlamaTeacher` 4 threads / 512 context / 96 tokens; `llama_jni.cpp` applies the grammar on its own, compacts the masked `-inf` entries before penalties/top_k/top_p, reuses its two vectors, and **breaks as soon as the first complete JSON object closes**; `teacher.log` gains one line per judged case with `outcome=` and `reason=`) | `core/BgProgress.kt`, `core/ThermalGuard.kt`, `core/TeacherWiring.kt`, `bg/BgLearningService.kt`, `core/TeacherBridge.kt`, `teacher/LlamaTeacher.kt`, `app/src/main/cpp/llama_jni.cpp`, `ui/AutoRunPanel.kt`, `ui/LabScreen.kt`, `res/values*/strings.xml`, `native-tests/teacher_prompt_test.cpp`; tests `BgProgressTest`, `TeacherWiringTest`, `LlamaTeacherTest`, `AutoRunTest`; `app/build.gradle.kts` | done, 331 JVM tests + 8 C++ gates / 74 checks (§5j) |
 | App | `app/src/main/java/com/corejbh/synapse/**` | **Chat / Lab only** (v0.4.2: Lab holds 4 cards — Auto Run · Brain state · Bench & gates · Sync) |
 | Strings | `res/values`, `res/values-ko`, `res/values-ja` | en / ko / ja, system locale (download states included) |
@@ -81,9 +82,11 @@ once first — the signature change is exactly the failure this file prevents.
 
 ## 2. Snapshot buffer — exact binary layout
 
-Kotlin allocates **one** `ByteBuffer.allocateDirect(38400)` (`ByteOrder.nativeOrder()`,
+Kotlin allocates **one** `ByteBuffer.allocateDirect(38432)` (`ByteOrder.nativeOrder()`,
 little-endian on every arm64/x86_64 phone), passes it to `nativeInit` once, and
 reads fields directly. The core writes in place: nothing is copied per frame.
+(v0.6.8 appended the 32-byte int64 counter block at 38400; the first 38,400 bytes
+keep their old layout.)
 
 Write discipline: `versionCounter` is **odd while writing, even when consistent**
 (seqlock). `SynapseCore.consistent {}` retries if it read during a write.
@@ -93,17 +96,17 @@ Write discipline: `versionCounter` is **odd while writing, even when consistent*
 | Offset | Field | Meaning |
 | --- | --- | --- |
 | 0 | `versionCounter` | seqlock, even = consistent |
-| 4 | `timestep` | simulated ms |
-| 8 | `sequenceId` | steps since reset (must equal `timestep` shifts) |
+| 4 | `timestep` | **int32 saturated mirror** of `timestep64` (capped at INT32_MAX, never negative) |
+| 8 | `sequenceId` | **int32 saturated mirror** of `sequenceId64` |
 | 12 | `droppedEvents` | events the core could not process (must stay 0) |
 | 16 | `seed` | PRNG seed (default 42) |
-| 20 | `bufferBytes` | 38400 |
+| 20 | `bufferBytes` | 38432 |
 | 24 | `neuronCount` | 256 |
 | 28 | `synapseCount` | 160 × 96 = 15360 |
 | 32 | `ringCount` | valid entries in the spike ring |
 | 36 | `ringHead` | next ring write slot |
-| 40 | `ltpCount` | cumulative LTP events |
-| 44 | `ltdCount` | cumulative LTD events |
+| 40 | `ltpCount` | **int32 saturated mirror** of `ltp64` (see the int64 block below) |
+| 44 | `ltdCount` | **int32 saturated mirror** of `ltd64` |
 | 48 | `memoryCount` | stored memories (≤ 8) |
 | 52 | `lastRecallSerial` | matched memory serial, −1 = none |
 | 56 | `lastRecallScorePpm` | 0..1,000,000 |
@@ -125,7 +128,40 @@ Write discipline: `versionCounter` is **odd while writing, even when consistent*
 | 37248 | 1024 | int32 × 256 | spike count per neuron since reset |
 | 38272 | 32 | int32 × 8 | telemetry: `[gapSteps, ringWraps, saturations, weightClamps, stepsRequested, learnOps, recallOps, driveClamps]` |
 | 38304 | 48 | int32 × 12 | **Stage 1 HDC telemetry** (see the table below) |
-| 38352 | 48 | int32 × 12 | **Stage 2 reservoir telemetry** (see §2c) — the last 48 bytes |
+| 38352 | 48 | int32 × 12 | **Stage 2 reservoir telemetry** (see §2c) |
+| 38400 | 32 | int64 × 4 | **v0.6.8 int64 counters** `{timestep, sequenceId, ltp, ltd}` — appended after Stage 2 |
+
+### int64 counters (v0.6.8)
+
+`t=15억` (`[chat2-20261219]`: `t=1586237816`, `LTP -1638779978 / LTD -538303958`)
+overflowed the old signed 32-bit counters and wrapped negative. They are now
+`int64_t` in C++ and `Long` in Kotlin, in a block appended after the reservoir
+telemetry (same seqlock write):
+
+| Offset | Field | Meaning |
+| --- | --- | --- |
+| 38400 | `timestep` (int64) | simulated ms — saturates at `INT64_MAX` |
+| 38408 | `sequenceId` (int64) | steps since reset — saturates at `INT64_MAX` |
+| 38416 | `ltpCount` (int64) | cumulative LTP events — saturates at `INT64_MAX` |
+| 38424 | `ltdCount` (int64) | cumulative LTD events — saturates at `INT64_MAX` |
+
+The int32 header fields at 4/8/40/44 remain (saturated at `INT32_MAX`)
+as mirrors; `SynapseCore.timestep()/sequenceId()/pdLtp()/pdLtd()` read the int64 block
+(`ByteBuffer.getLong`). `SyncEnvelope.logicalStep` is `Long` too; `groupDigits(Long)`
+formats them.
+
+**Saved-state migration**: `SYN1` is now **v4**. v4 writes the same 16 int32 counters
+(mirrors) followed by the 4 int64 values, then the unchanged SNN/HDC/reservoir
+payload. A v3 blob (the phone's existing `snn_state.bin`) is still accepted: its
+wrapped counters are recovered with `static_cast<uint32_t>(raw_i32)` → `int64_t`
+(`-1638779978` → `2656187318`, `-538303958` → `3756663338`) while memories, WM/LTM
+and weights are read from the same offsets untouched; the next save writes v4.
+A negative v4 wide counter is rejected as corrupt. `EngineCounters.kt` is the same
+rule in Kotlin (`EngineCountersTest`); the C++ gate `snn_gate [6]` builds a real v3
+blob from v4 and checks the recovery, the intact memory and saturation at
+`INT64_MAX`. `stateHash()` now hashes the 64-bit counters, so the golden
+`engine_state_hash` was re-recorded (`58095d2c8dcd6f02` → `199871ecac2745b2`); every
+other golden field is unchanged (ltp 89582, ltd 104781, recall 9/10).
 
 ### HDC 2-tier telemetry block (`layout::kHdcTelemetry`, int32)
 
@@ -1797,6 +1833,114 @@ same lock.
 
 ---
 
+## 5l. v0.6.8 — the 32-bit counter wrap, its saved-state migration, and natural-language Chat (0.6.8-teacher)
+
+`[chat-20261219-0934]` / `[chat2-20261219]` (JBH on the phone): after 1,000
+learning cycles Chat "answered" every prompt with the four-line debug ledger
+(`Learned memory #N · LTP ... / LTD ...`, `score ... SNN ... HDC ...`, `WM/LTM ...`)
+and the footer read **`LTP -1638779978 / LTD -538303958` at `t=1586237816`**.
+Two bugs, fixed together (Iris confirmed both, `[chat2-20261219]`).
+
+### ① `timestep`, `sequenceId`, `ltp`, `ltd` are int64 and saturate
+
+| Piece | What changed |
+| --- | --- |
+| `snn_core.h` | `timestep_`, `seqId_`, `ltp_`, `ltd_` are `int64_t` (were `int`). `ltpCount()/ltdCount()/timestep()/sequenceId()` return `int64_t`; `GateReport.ltp/ltd` are `int64_t`. `kVersion` is **4** (`kLegacyVersion = 3`). `layout::kCounter64 = 38400` → `kTotalBytes = 38432` |
+| `snn_core.cpp` | every increment goes through `satInc64()` (stops at `INT64_MAX` — no wrap, no signed-overflow UB). `spikeSeq_` saturates at `INT32_MAX`; ring entries keep the low 32 bits of `timestep_` so the display ring still works past 2^31. `Memory.teachLtp/teachLtd` stay int32 and are clamped per teach. The 16 int32 header counters are written as **saturated mirrors** (`satI32`, never negative); the four true int64 values are appended in the snapshot at 38400..38432 inside the same seqlock write |
+| `jni_bridge.cpp` | `GateReport` ltp/ltd are clamped to a non-negative `jint` for the 57-int array (display channel); version string `Core v0.4` |
+| `BufferLayout.kt` | `TOTAL = 38432`; `COUNTER64 = 38400`, `TIMESTEP64 = 38400`, `SEQUENCE_ID64 = 38408`, `LTP_COUNT64 = 38416`, `LTD_COUNT64 = 38424`, `COUNTER64_BYTES = 32`; legacy offsets documented as mirrors |
+| `SynapseCore.kt` | `timestep()/sequenceId()/pdLtp()/pdLtd()` return `Long` from the int64 block under the same `consistent {}` seqlock |
+| `Format.kt` / UI | `groupDigits(Long)` overload; Chat footer, Lab, Brain, Sync read the Long values (`SyncEnvelope.logicalStep`, `SyncNode`, `SyncEnginePort.logicalStep()`, `SyncApplyResult.Applied` are `Long`; schema stays v1, header text unchanged) |
+| golden | `stateHash()` hashes the 64-bit counters, so `engine_state_hash` moved (`58095d2c8dcd6f02` → `199871ecac2745b2`); every other golden field is identical (ltp 89582, ltd 104781, recall 9/10, weight sums, HDC/reservoir hashes). Re-recorded in the same commit, as the golden header requires |
+
+### ② A v3 blob on the phone is migrated, not discarded
+
+`SYN1` **v4** = 16-int32 counter block (saturated mirrors) + **four int64**
+`{timestep, seqId, ltp, ltd}` + the unchanged SNN/HDC/reservoir payload.
+`deserialize()` accepts both:
+
+- **v3** (the phone's existing `snn_state.bin`): the four counters are re-read as
+  `static_cast<uint32_t>(raw_i32)` → `int64_t` — `-1638779978` → `2656187318`,
+  `-538303958` → `3756663338` — and everything after the counter block is read at
+  the old offsets, so memories (labels/serials), WM/LTM slots, weights and both
+  reservoirs are untouched. Structural counters (`memCount`, heads, counts) are
+  validated exactly as before (a negative `memCount` is still rejected).
+- **v4**: the exact int64 values must be ≥ 0 (a negative wide counter is a corrupt
+  blob, rejected); the blob length must equal the v4 size (v3 = v4 − 32 bytes).
+- saving after a v3 load writes v4, so the recovered counts persist.
+
+`EngineCounters.kt` (pure Kotlin) writes the same rule down: `recoverLegacyInt32`
+is `raw.toLong() and 0xFFFF_FFFFL`, `saturatingIncrement` stops at `Long.MAX_VALUE`,
+`readBlobCounters` decodes the v3/v4 offsets (`EngineCountersTest`).
+
+### ③ Chat replies are natural language; the ledger is message detail
+
+`ChatScreen.replyFor()` used to return only the four-line ledger. Now:
+
+| Piece | What it does |
+| --- | --- |
+| **new** `core/ChatReply.kt` | `ChatResponder.draft()` picks one sentence from what was recalled: **MEMORY** (quotes the SNN recall label, or the LifeHD WM/LTM label when its cosine cleared `kHdcMatchPpm = 0.30`), **LEARNED** (acknowledges a `DECLARATION` this turn taught, with the stripped fact), **LEARNING_OFF**, **UNKNOWN_NO_MEMORY** (nothing learned yet), **UNKNOWN** (memories exist, none matched — "그건 잘 모르겠어요…"). No match is never filled with an invented answer. `ChatReplyPrompt` builds the small ChatML prompt grounded only on the recalled memory; `acceptModelReply` strips template tags/quotes, collapses whitespace, and refuses blanks, prompt echoes and verdict JSON |
+| **new** `core/ChatTurnFlow.kt` | two halves: `prepare()` runs **inside** `CoreWorker` and inside `TeacherTurnFlow.chatTurn`, so the teacher's pinned `BeforeSnapshot` (now also `hdcLabel`/`hdcMaxPpm`) is the pre-teach recall used for the sentence; `teach(text)` + `save()` still run every SNN turn (learning continues, tied to no teacher queue). `finish()` runs **outside** the worker: a ready Qwen is asked for one short sentence (48 tokens / 1,200 ms); anything else returns the recall draft. `detail` is the old ledger as `key=value` metadata |
+| **new** `core/AndroidChat.kt` | `SynapseCore.chatProbe()` adapter (serial → `memoryLabel(serial - 1)`) |
+| `core/ChatStore.kt` | `ChatMessage.meta` (optional 8th v1 column; old 7-column files load with empty meta). Chat bubble shows **`message.text` only** — a collapsed `▸ 상세 정보` line under a core bubble reveals `meta` (score/serial/HDC tier/LTP/LTD/t) on tap; the footer status line and Lab are unchanged |
+| `core/TeacherWiring.kt` | `TeacherTurnFlow.chatTurn(teacher, text) { before -> … }` passes the pinned `BeforeSnapshot?` to the teach lambda (null when no bridge); `rehearsal` matches. The test lambdas need no change (implicit `it`) |
+| `teacher/LlamaTeacher.kt` | two locks: `stateLock` for the session and `generationGate` (`ReentrantLock`) for one generation at a time. `judge` takes `generationGate.lock()`, `tryReply` only **`tryLock()`** → while a drain judge runs, `ready` is false and `tryReply` returns "" at once (never waits for the tens-of-seconds judge). `tryReply` never starts a model load (uses the already-loaded session) |
+| `teacher/LlamaRuntime.kt`, `NativeLlama.kt` | `reply(...)` (+ default in the interface so older test fakes compile) → `nativeReply` |
+| `app/src/main/cpp/llama_jni.cpp` | `nativeReply`: free-form sampling (no grammar), `session->busy` compare-and-swap (`ENGINE_BUSY` → ""), `timeout_ms` checked before/after prefill and before every token (`REPLY_TIMEOUT` → ""), stops at EOG / `<\|im_end\|>` / max tokens / 512 chars. A timed-out/partial answer is discarded so Kotlin falls back cleanly |
+| `ui/ChatScreen.kt` | no `replyFor()` ledger; SNN turn = `worker.withCore { TeacherTurnFlow.chatTurn { ChatTurnFlow.prepare } }` then `withContext(Dispatchers.IO) { ChatTurnFlow.finish(prepared, replyModel) }`. Echo mode returns the echo line without touching the core (as HANDOFF §7 already said) |
+| `ui/App.kt` | passes `replyModel = app.teacherEngine` (`LlamaTeacher : ChatReplyModel`) |
+| `res/values*/strings.xml` | removed `chat_learn`, `chat_match`, `chat_no_match`, `chat_score`, `chat_hdc_match`, `chat_hdc_none`, `chat_learning_off`; added `chat_reply_memory`, `chat_reply_learned`, `chat_reply_unknown_empty`, `chat_reply_unknown`, `chat_reply_learning_off`, `chat_details` in en / ko / ja |
+
+### Tests
+
+- **JVM (`./gradlew testDebugUnitTest`): 370 tests, 0 failures** (was 337; +33).
+  **new** `ChatReplyTest` (11): SNN-memory reply, LifeHD match only at ≥ 0.30,
+  declaration acknowledgement, honest unknown/empty answers, STDP-off, no
+  telemetry in any reply body, grounded+clipped ChatML prompt, model-answer
+  sanitizing, and a source check that the three string files carry the new keys
+  (no old debug keys) and `ChatScreen` uses `reply.text` / `meta = prepared.detail`.
+  **new** `ChatTurnFlowTest` (11): pinned `before` is used without a second recall,
+  teach+save still run, own recall when no snapshot, LifeHD-only match, unmatched
+  question honest while still learning, declaration fact, learning-off no teach,
+  detail-vs-body ledger, model used only when ready+sanitized, a busy model is
+  never called, no model → recall sentence.
+  **new** `EngineCountersTest` (7): unsigned recovery of the phone's exact
+  negative counts, `Long.MAX_VALUE` saturation, v3 blob decode, v4 wide decode,
+  negative-v4 rejection, short/bad-magic/unknown-version rejection, offsets.
+  `BufferLayoutTest` (+1, TOTAL 38432 + int64 block offsets/round-trip),
+  `StateSyncTest` (`Long` logicalStep assertions),
+  `LlamaTeacherTest` (+3: reply only on an already-loaded idle model; a reply
+  while a drain judge holds a latch returns "" in < 200 ms and never calls the
+  runtime; empty native answer falls back without changing health).
+- **C++ (`./tools/run_cpp_tests.sh`): 8 gates, `snn_gate` 101 checks** (was 74),
+  exit 0; `./tools/fast_check.sh`: pass.
+  `snn_gate [6]` builds a real v3 blob from a v4 one (drops the 32-byte wide
+  block, writes the report's negative int32 counters, recomputes FNV checksum):
+  v4 round-trip keeps all four counters + memory/WM/LTM, near-`INT64_MAX`
+  increments saturate, the legacy int32 snapshot mirror is `INT32_MAX`, a
+  negative v4 counter is rejected, a v3 blob migrates to the positive counts
+  with labels/weights/WM/LTM intact and recalls 9+/10, re-saves as v4, and a v3
+  negative `memCount` is still rejected. `reservoir_gate` checks the new buffer
+  end (38352+48 = 38400, +32 = 38432).
+- `./gradlew assembleDebug --offline`: pass, `versionCode 21`,
+  `versionName 0.6.8-teacher`, local debug APK **15,420,463 B**
+  (SHA-256 `ede681dfa436246846d1d0cfedda193ab58d75f8329a8f35349c6561d0e66ca6`).
+
+**Owed on the phone — CI cannot drive llama.cpp or the real saved blob:**
+
+- installing `0.6.8-teacher` over the phone's existing v3 `snn_state.bin` and
+  seeing the footer `LTP`/`LTD`/`t` come back positive (the v3 fixture in the
+  C++ gate emulates the report's numbers; the actual file lives only on the
+  phone).
+- a Chat question matched to a learned memory (natural sentence, collapsed
+  `상세 정보`), an unknown question ("그건 잘 모르겠어요…"), and a declaration
+  acknowledgement.
+- with Qwen loaded: a Chat turn while no drain runs (short sentence or a
+  fallback at ~1.2 s) and while a drain judge runs (recall sentence appears at
+  once, no wait).
+
+---
+
 ## 3. JNI (`core/SynapseNative.kt` ↔ `jni_bridge.cpp`)
 
 One global engine for the process; `SynapseCore` wraps it.
@@ -2276,6 +2420,19 @@ and the fixed order makes all 14 pass.
 ## 6. Verified vs still owed
 
 **Verified here**
+- **v0.6.8 device report `[chat-20261219-0934]` / `[chat2-20261219]` (§5l): 370
+  JVM tests + 8 C++ gates (`snn_gate` 101 checks)** — `timestep`/`sequenceId`/
+  `ltp`/`ltd` are int64/Long and saturate at `INT64_MAX`; the 38,432-byte snapshot
+  carries them at 38400..38432 while the int32 header stays a saturated mirror;
+  `SYN1` v4 writes the wide block and a legacy v3 blob migrates via
+  `static_cast<uint32_t>` without touching memories/WM/LTM/weights; the golden
+  `engine_state_hash` was re-recorded (all other fields identical). Chat replies
+  are natural language from recall (memory quote / declaration acknowledgement /
+  honest unknown), the ledger is collapsed message `meta`, and the optional Qwen
+  sentence is `tryLock` + 1.2 s timeout + native `busy` CAS so a teacher drain
+  means an instant recall fallback. `./tools/run_cpp_tests.sh`, `./tools/fast_check.sh`,
+  `./gradlew testDebugUnitTest` and `./gradlew assembleDebug` pass at
+  `versionCode 21` / `0.6.8-teacher`; local debug APK 15,420,463 B.
 - **v0.6.7 device report `[device-20261219-0727]` (§5k): 337 JVM tests + 8 C++
   gates (74 checks)** — the Wake-Sleep drain runs on one `Dispatchers.IO` job
   outside `CoreWorker` and single-flight (a slow judge does not block cycles and
@@ -2418,6 +2575,12 @@ and the fixed order makes all 14 pass.
   (artifact `synapse-debug-apk`).
 
 **Not yet measured — nobody should claim these**
+- v0.6.8 on the phone's own saved blob: installing `0.6.8-teacher` over the existing
+  v3 `snn_state.bin` and reading positive `LTP`/`LTD`/`t` in the footer (the C++
+  gate emulates the report's numbers; the file is only on the phone).
+- Chat with the loaded Qwen: a short model sentence when idle, and the recall
+  sentence appearing immediately while a drain judge runs (CI/JVM prove the
+  lock-free fallback; they cannot time llama.cpp).
 - A real-device teacher session: the rule-based bridge compiling is not the same
   as watching `pending → judged → quarantined/applied` move on a phone while the
   0.65 gate holds (the JVM test proves the arithmetic, the Lab card is where the

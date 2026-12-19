@@ -179,13 +179,15 @@ class SynapseCore(private val store: StateStore? = null) : RecallProbe {
         return read()
     }
 
-    fun timestep(): Int = consistent { buffer.getInt(BufferLayout.TIMESTEP) }
-    fun sequenceId(): Int = consistent { buffer.getInt(BufferLayout.SEQUENCE_ID) }
+    // v0.6.8 — 64-bit counters. The int32 header offsets are saturated mirrors;
+    // these read the appended int64 block inside the same seqlock window.
+    fun timestep(): Long = consistent { buffer.getLong(BufferLayout.TIMESTEP64) }
+    fun sequenceId(): Long = consistent { buffer.getLong(BufferLayout.SEQUENCE_ID64) }
     fun droppedEvents(): Int = consistent { buffer.getInt(BufferLayout.DROPPED_EVENTS) }
     fun seed(): Int = consistent { buffer.getInt(BufferLayout.SEED) }
     fun bufferBytes(): Int = consistent { buffer.getInt(BufferLayout.BUFFER_BYTES) }
-    fun pdLtp(): Int = consistent { buffer.getInt(BufferLayout.LTP_COUNT) }
-    fun pdLtd(): Int = consistent { buffer.getInt(BufferLayout.LTD_COUNT) }
+    fun pdLtp(): Long = consistent { buffer.getLong(BufferLayout.LTP_COUNT64) }
+    fun pdLtd(): Long = consistent { buffer.getLong(BufferLayout.LTD_COUNT64) }
     fun memoryCount(): Int = consistent { buffer.getInt(BufferLayout.MEMORY_COUNT) }
     fun lastRecallSerial(): Int = consistent { buffer.getInt(BufferLayout.LAST_RECALL_SERIAL) }
     fun lastRecallScorePpm(): Int = consistent { buffer.getInt(BufferLayout.LAST_RECALL_SCORE_PPM) }

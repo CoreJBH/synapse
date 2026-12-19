@@ -3,7 +3,7 @@
 format=1
 script=teach(taught)x3 -> setStimulus(cue0) -> step(200) -> recall(cue1) -> recall(cue0..cue9)
 seed=42
-engine_state_hash=58095d2c8dcd6f02
+engine_state_hash=199871ecac2745b2
 hdc_state_hash=1d4c9e6ac085124d
 reservoir_state_hash=114b2b5ab52823b7
 snn_weight_sum=46041

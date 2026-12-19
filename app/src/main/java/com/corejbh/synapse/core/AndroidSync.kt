@@ -14,13 +14,13 @@ import java.io.FileOutputStream
  */
 
 /** The engine's `timestep`, named the one way the sync surfaces use. */
-fun SynapseCore.logicalStep(): Int = timestep()
+fun SynapseCore.logicalStep(): Long = timestep()
 
 /** [SyncEnginePort] over the one native engine. */
 fun SynapseCore.syncPort(): SyncEnginePort = object : SyncEnginePort {
     override fun snapshot(): ByteArray? = snapshotState()
     override fun applyState(bytes: ByteArray): Boolean = restoreState(bytes)
-    override fun logicalStep(): Int = timestep()
+    override fun logicalStep(): Long = timestep()
     override fun wmUsed(): Int = hdcWmUsed()
     override fun ltmUsed(): Int = hdcLtmUsed()
     override fun resTotalSteps(): Int = resTotalSteps()
@@ -46,7 +46,7 @@ object SyncFiles {
     /** OpenDocument needs a list; some pickers only offer the wildcard type. */
     val IMPORT_MIME = arrayOf(MIME, "*/*")
 
-    fun suggestName(deviceId: String, logicalStep: Int): String =
+    fun suggestName(deviceId: String, logicalStep: Long): String =
         "synapse-$deviceId-$logicalStep$EXTENSION"
 
     fun read(context: Context, uri: Uri): ByteArray? = runCatching {

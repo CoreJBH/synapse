@@ -44,8 +44,8 @@ struct Replay {
   int lastScore;
   int hdcTier;
   int hdcTag;
-  int ltp;
-  int ltd;
+  int64_t ltp;
+  int64_t ltd;
   int memoryCount;
   int hdcWmUsed;
   int hdcLtmUsed;
@@ -115,8 +115,8 @@ int writeGolden(const Replay& r, const char* path) {
   std::fprintf(f, "last_recall_score_ppm=%d\n", r.lastScore);
   std::fprintf(f, "hdc_match_tier=%d\n", r.hdcTier);
   std::fprintf(f, "hdc_match_tag=%d\n", r.hdcTag);
-  std::fprintf(f, "ltp=%d\n", r.ltp);
-  std::fprintf(f, "ltd=%d\n", r.ltd);
+  std::fprintf(f, "ltp=%lld\n", (long long)r.ltp);
+  std::fprintf(f, "ltd=%lld\n", (long long)r.ltd);
   std::fprintf(f, "memory_count=%d\n", r.memoryCount);
   std::fprintf(f, "hdc_wm_used=%d\n", r.hdcWmUsed);
   std::fprintf(f, "hdc_ltm_used=%d\n", r.hdcLtmUsed);
@@ -141,8 +141,9 @@ int main(int argc, char** argv) {
   std::printf("       engine %016llx  hdc %016llx  res %016llx\n",
               (unsigned long long)r.engineHash, (unsigned long long)r.hdcHash,
               (unsigned long long)r.resHash);
-  std::printf("       snn wsum %lld  res wsum %lld  recall %d/10  ltp %d  ltd %d\n",
-              (long long)r.snnWeightSum, (long long)r.resWeightSum, r.recallAfter, r.ltp, r.ltd);
+  std::printf("       snn wsum %lld  res wsum %lld  recall %d/10  ltp %lld  ltd %lld\n",
+              (long long)r.snnWeightSum, (long long)r.resWeightSum, r.recallAfter,
+              (long long)r.ltp, (long long)r.ltd);
 
   if (record) return writeGolden(r, kGoldenPath);
 
@@ -157,7 +158,8 @@ int main(int argc, char** argv) {
   int bad = 0;
   char wantEngine[64] = {0}, wantHdc[64] = {0}, wantRes[64] = {0};
   char wantSnn[64] = {0}, wantResW[64] = {0};
-  int wantSerial = 0, wantScore = 0, wantTier = 0, wantTag = 0, wantLtp = 0, wantLtd = 0;
+  int wantSerial = 0, wantScore = 0, wantTier = 0, wantTag = 0;
+  long long wantLtp = 0, wantLtd = 0;
   int wantMem = 0, wantWm = 0, wantLtm = 0, wantRecall = 0;
   while (std::fgets(line, sizeof(line), f)) {
     if (line[0] == '#' || line[0] == '\n') continue;
@@ -173,8 +175,8 @@ int main(int argc, char** argv) {
     else if (std::strcmp(key, "last_recall_score_ppm") == 0) wantScore = std::atoi(value);
     else if (std::strcmp(key, "hdc_match_tier") == 0) wantTier = std::atoi(value);
     else if (std::strcmp(key, "hdc_match_tag") == 0) wantTag = std::atoi(value);
-    else if (std::strcmp(key, "ltp") == 0) wantLtp = std::atoi(value);
-    else if (std::strcmp(key, "ltd") == 0) wantLtd = std::atoi(value);
+    else if (std::strcmp(key, "ltp") == 0) wantLtp = std::strtoll(value, nullptr, 10);
+    else if (std::strcmp(key, "ltd") == 0) wantLtd = std::strtoll(value, nullptr, 10);
     else if (std::strcmp(key, "memory_count") == 0) wantMem = std::atoi(value);
     else if (std::strcmp(key, "hdc_wm_used") == 0) wantWm = std::atoi(value);
     else if (std::strcmp(key, "hdc_ltm_used") == 0) wantLtm = std::atoi(value);
@@ -206,15 +208,15 @@ int main(int argc, char** argv) {
 
   struct IntField {
     const char* name;
-    int got;
-    int want;
+    long long got;
+    long long want;
   } ints[] = {
       {"last_recall_serial", r.lastSerial, wantSerial},
       {"last_recall_score_ppm", r.lastScore, wantScore},
       {"hdc_match_tier", r.hdcTier, wantTier},
       {"hdc_match_tag", r.hdcTag, wantTag},
-      {"ltp", r.ltp, wantLtp},
-      {"ltd", r.ltd, wantLtd},
+      {"ltp", (long long)r.ltp, wantLtp},
+      {"ltd", (long long)r.ltd, wantLtd},
       {"memory_count", r.memoryCount, wantMem},
       {"hdc_wm_used", r.hdcWmUsed, wantWm},
       {"hdc_ltm_used", r.hdcLtmUsed, wantLtm},
@@ -222,8 +224,8 @@ int main(int argc, char** argv) {
   };
   for (const IntField& field : ints) {
     const bool ok = field.got == field.want;
-    std::printf("  [%s] %s = %d (golden %d)\n", ok ? "PASS" : "FAIL", field.name, field.got,
-                field.want);
+    std::printf("  [%s] %s = %lld (golden %lld)\n", ok ? "PASS" : "FAIL", field.name,
+                field.got, field.want);
     if (!ok) ++bad;
     ++checked;
   }

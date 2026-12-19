@@ -85,8 +85,10 @@ int main(int argc, char** argv) {
   checkEq(kResI, 205, "inhibitory neurons (20 %)");
   checkEq(kResSynapses, 16384, "CSR synapses (k = 16)");
   checkEq(layout::kReservoirTelemetry, 38352, "Stage 2 telemetry starts at 38352");
-  checkEq(layout::kReservoirTelemetry + 48, layout::kTotalBytes,
-          "Stage 2 block ends exactly at the buffer end");
+  checkEq(layout::kReservoirTelemetry + 48, layout::kCounter64,
+          "Stage 2 block ends where the int64 counter block begins");
+  checkEq(layout::kCounter64 + layout::kCounter64Bytes, layout::kTotalBytes,
+          "int64 counter block ends exactly at the buffer end");
   checkEq(layout::kHdcTelemetry + 48, layout::kReservoirTelemetry,
           "Stage 1 block ends where Stage 2 begins (no overlap)");
 
@@ -199,7 +201,7 @@ int main(int argc, char** argv) {
   }
 
   // ---------------------------------------------------- [6] persistence round-trip
-  std::printf("\n[6] persistence: the reservoir rides in SYN1 v3\n");
+  std::printf("\n[6] persistence: the reservoir rides in SYN1 v4\n");
   {
     static Engine a;
     a.init(seed);

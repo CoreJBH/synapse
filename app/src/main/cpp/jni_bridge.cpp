@@ -1,6 +1,6 @@
 // JNI surface for the Synapse SNN/HDC core.
 //
-// The Kotlin side owns one direct ByteBuffer (38400 bytes) and passes it in
+// The Kotlin side owns one direct ByteBuffer (38432 bytes) and passes it in
 // once; every call writes raw state straight into that memory, so reading
 // V_mem or a spike never copies. See HANDOFF.md for the binary layout.
 
@@ -43,6 +43,14 @@ jintArray makeIntArray(JNIEnv* env, const jint* v, int n) {
   jintArray arr = env->NewIntArray(n);
   if (arr) env->SetIntArrayRegion(arr, 0, n, v);
   return arr;
+}
+
+// The gate result is a jint array; a counter that grew past INT32_MAX (v0.6.8
+// made ltp/ltd int64) is clamped for this display-only channel, never wrapped.
+jint clampJint(int64_t v) {
+  if (v > (int64_t)INT32_MAX) return INT32_MAX;
+  if (v < 0) return 0;
+  return (jint)v;
 }
 
 }  // namespace
@@ -159,7 +167,7 @@ Java_com_corejbh_synapse_core_SynapseNative_nativeStateHash(JNIEnv*, jobject) {
 
 JNIEXPORT jstring JNICALL
 Java_com_corejbh_synapse_core_SynapseNative_nativeVersion(JNIEnv* env, jobject) {
-  return env->NewStringUTF("SNN/HDC/LSM Core v0.3 (LifeHD 2-tier + reservoir) · No LLM");
+  return env->NewStringUTF("SNN/HDC/LSM Core v0.4 (LifeHD 2-tier + reservoir + int64 counters) · No LLM");
 }
 
 // Label of the slot the last HDC query/remember matched (WM or LTM).
@@ -244,8 +252,8 @@ Java_com_corejbh_synapse_core_SynapseNative_nativeRunGate(JNIEnv* env, jobject) 
                 g.recallAfterReload,
                 g.recallUnrelated,
                 g.recallAblation,
-                g.ltp,
-                g.ltd,
+                clampJint(g.ltp),
+                clampJint(g.ltd),
                 g.memoryCount,
                 g.hdcPass,
                 g.hdcReproIdentical,

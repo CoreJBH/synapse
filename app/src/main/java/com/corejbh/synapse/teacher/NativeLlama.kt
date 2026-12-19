@@ -59,6 +59,25 @@ object NativeLlama {
         ""
     }
 
+    /**
+     * v0.6.8 — one short free-form reply for Chat (no grammar). `stats` receives
+     * `[generatedTokens, NaN, elapsedMs, NaN, 0]`. Returns "" when the session is
+     * busy with a judge (`ENGINE_BUSY`), times out (`REPLY_TIMEOUT`) or fails.
+     */
+    fun reply(
+        handle: Long,
+        prompt: String,
+        maxTokens: Int,
+        temperature: Float,
+        topP: Float,
+        timeoutMs: Int,
+        stats: FloatArray,
+    ): String = if (loaded) {
+        nativeReply(handle, prompt, maxTokens, temperature, topP, timeoutMs, stats)
+    } else {
+        ""
+    }
+
     private external fun nativeBackendInit()
     private external fun nativeInspectModel(path: String): String
     private external fun nativeLoad(path: String, contextSize: Int, threads: Int, batch: Int): Long
@@ -73,6 +92,16 @@ object NativeLlama {
         temperature: Float,
         topP: Float,
         grammar: String,
+        stats: FloatArray,
+    ): String
+
+    private external fun nativeReply(
+        handle: Long,
+        prompt: String,
+        maxTokens: Int,
+        temperature: Float,
+        topP: Float,
+        timeoutMs: Int,
         stats: FloatArray,
     ): String
 }
