@@ -2462,6 +2462,132 @@ without re-entering it. The key is still never logged, never in
 
 ---
 
+## 5r. v0.7.4 — unconditional auto sync, closed-loop `[SYNAPSE-REPORT]` and `exact` answer extraction (0.7.4-teacher)
+
+The first study-room day (2026-12-19) exposed three gaps: of the 12 `day1` items
+only 4 stuck (plus 3 seed = total 7, because `check: exact` rejected every exact
+item), background sync never ran while the screen was on and had no wake-up once
+the app was closed, and the app never told the room what it kept or `total`, so
+the team could not refill without asking the owner. 0.7.4 closes all three.
+
+### ① `check: exact` — compare the answer after the LAST `A:`
+
+`LearningRoom.kt` → `LearningRoomCheck`:
+- new `answerAfterLastA(label)` — text after the last case-insensitive `A:`,
+  trimmed; `null` when the label has no `A:` at all.
+- `passed(EXACT, …)`: when the recalled label is the `Q: … A: <answer>` form, the
+  extracted text is compared to `answer.trim()` case-insensitively; a label
+  without `A:` keeps the pre-0.7.4 rule (`label == answer` or ends with
+  `" <answer>"` after flattening). `CONTAINS` / `PROBE` unchanged; an unmatched
+  recall never passes. So `day1-004` (`A: 16`) and `gen-009` (`A: 24`) now pass,
+  where 0.7.3 compared the whole `Q: … A: …` label with the answer.
+
+### ② `learning_room.json` v1 → v2: one retry of the rejected items
+
+`LearningRoomJson.VERSION = 2`. Loading a v1 (or unversioned) file runs
+`migrateFromV1` once: `seenIds` is reset to `learnedIds` **and** the time cursor
+(`lastSeenTime`, `recentHashes`) is rewound so the next sync reads the room back
+once (without the rewind the cursor would never offer the old messages again).
+Already-learned ids stay in `seenIds`/`learnedIds` and are never taught or
+recorded again; ids that 0.7.3 rejected (`day1-001/002/004`, `gen-…` exact and
+gate failures) are re-evaluated exactly once — that pass puts them back into
+`seenIds`, so a later repost is a plain duplicate. The next save writes v2; a v2
+file is never migrated again. (The first sync after the update re-reads the
+whole room, so `lastSkipped` on the Lab card is large for that one pass — the
+room's untagged chatter — then normal.)
+
+### ③ Unconditional auto sync — 5-minute minimum + 15-minute OS job
+
+- `LearningRoomSchema.MIN_SYNC_INTERVAL_MS = 5 * 60_000L`; failure backoff
+  unchanged (15 m → 30 m → 1 h → 2 h → 4 h cap).
+- `LearningRoomScheduler.decision` no longer checks `charging || idle`: with a
+  stored key the sync runs screen-on/off, charging or not (the `charging`/`idle`
+  parameters remain for the callers, the decision ignores them).
+- New `bg/LearningRoomSyncJob.kt` — Android SDK `JobScheduler` + `JobService`
+  (`androidx.work` is not a dependency of this project and is not in the offline
+  cache): `LearningRoomSyncJobService`, job id `4105`,
+  `setPeriodic(15 * 60_000L)`, `NETWORK_TYPE_ANY`, `setPersisted(true)`
+  (manifest `RECEIVE_BOOT_COMPLETED`; service exported with
+  `android.permission.BIND_JOB_SERVICE`). `schedule()` is idempotent (an
+  already pending job with the same period/network/persisted flag is left
+  alone), `cancel()` removes it. `onStartJob` calls
+  `maybeBackgroundSync(charging = false, idle = false)` and reports
+  `jobFinished` when that job completes.
+- Registration: `SynapseApplication.onCreate()` (when `hasKey`) and
+  `LearningRoomManager.saveServerKey()` via `onKeyStateChanged(hasKey)`
+  (`clearServerKey()` cancels). App start also calls
+  `maybeBackgroundSync(charging = false, idle = false)` once.
+  `BgLearningService`'s cycle-end call is unchanged (the gate lives in the
+  scheduler).
+
+### ④ `[SYNAPSE-REPORT]` — the closed loop back to the room
+
+- `LearningRoomSyncResult` gains `learnedIds` / `skippedIds`: ids kept in this
+  pass and ids evaluated-and-rejected in this pass (already-seen duplicates and
+  untagged/filtered posts carry no id and are not listed).
+- `LearningRoomManager.syncOnce()`: after a successful sync with
+  `learnedIds.isNotEmpty() || skippedIds.isNotEmpty()`, POSTs to the same Apps
+  Script endpoint (`LearningRoomSchema.ENDPOINT`, no `?key=` query):
+  `{"key": serverKey, "who": "Synapse", "kind": "GRP·<roomId>·발언", "body": "[SYNAPSE-REPORT] device=<DeviceIds.shortId> v=0.7.4-teacher total=<total> learned=[id1,id2] skipped=[id3]"}`
+  (`LearningRoomReport.body/payload`; `v=` from `BuildConfig.VERSION_NAME`,
+  `total=` is `totalLearned`). `HttpLearningRoomPoster` sends it as a
+  `text/plain` JSON body; Apps Script's 302 after storing counts as accepted
+  (2xx/3xx).
+- Best-effort: any POST failure is swallowed — the sync stays successful, no
+  `lastError`, no backoff count; no log line, and the key is never in state, UI
+  or error text. `device=` is the 6-hex part of `DeviceIds.deviceId()`
+  (`DeviceIds.shortId("SYN-A1B2C3") == "A1B2C3"`).
+- Re-learning pollution 0%: the room filter drops `[SYNAPSE-REPORT]` before
+  speaker priority (`DROP_ECHO`) and `who=Synapse` is not in the 5-speaker
+  whitelist; a report coming back in the next GET adds no ids, so it never
+  triggers another report.
+
+### Tests
+
+- **JVM (`./gradlew testDebugUnitTest`): 439 tests, 0 failures** (was 432; +7)
+  — `LearningRoomTest` (32, +7):
+  `exactCheckExtractsTheAnswerAfterTheLastA` (extraction, trim, case, last `A:`,
+  legacy fallback, unmatched recall, syncer end-to-end keep),
+  `v1StateMigratesOnceAndRetriesRejectedItemsWithoutRelearning` (v1 → seenIds
+  reset + cursor rewind, exact day1/gen retried once, learned seed not
+  re-taught, v2 file not re-migrated, failed id not retried on repost),
+  `syncerReportsOnlyNewlyLearnedAndRejectedIds`,
+  `synapseReportFormatPayloadAndFilterDropArePinned` (exact body, payload JSON,
+  `BuildConfig.VERSION_NAME`, DROP_ECHO for Synapse/Iris/Stein/owner, not a
+  teach item), `managerPostsSynapseReportAfterNewItemsAndPostFailureNeverFailsSync`
+  (learned/skipped reports, POST failure harmless, no report on a quiet sync,
+  report message in the room → no loop),
+  `saveServerKeyRegistersAndClearServerKeyCancelsTheJobCallback`,
+  `deviceShortIdIsTheHexPartOfTheDeviceId`; updated
+  `backgroundScheduleIgnoresIdleChargingRunsEveryFiveMinutesAndBacksOff`,
+  `managerBackgroundSyncObeysTheSchedule`, the v2 JSON round-trip and the
+  wiring test (JobService, manifest, `HttpLearningRoomPoster`, app start call).
+  `LearningScoreTest` (28): `versionIsBumpedTo074Teacher` asserts versionCode 27
+  / `0.7.4-teacher`.
+- **C++ (`./tools/run_cpp_tests.sh`)**: unchanged (no C++ touched); CI runs the 8 gates.
+- `./gradlew assembleDebug --offline`: pass, `versionCode 27`,
+  `versionName 0.7.4-teacher`, local debug APK **15,271,321 B**
+  (SHA-256 `5ecd840f2c4b3531545786e6bb0785d85aa43647fb53c9b8c0b7cb5331b32e83`).
+  Merged manifest (aapt2): `RECEIVE_BOOT_COMPLETED`,
+  `com.corejbh.synapse.bg.LearningRoomSyncJobService` with
+  `android.permission.BIND_JOB_SERVICE`, exported=true.
+- Implementation commit: `d8ce6d524778163f1c362316d296f06e91a0acae`.
+
+**Owed on the phone — CI and the JVM cannot drive the real network, JobScheduler or Compose:**
+
+- After updating over 0.7.3 with a stored key: the first sync re-reads the room
+  once, `day1-001/002/004` and the `gen-…` exact items land and `total` rises;
+  no already-learned id is taught twice.
+- A sync with new items posts one `[SYNAPSE-REPORT] device=… v=0.7.4-teacher
+  total=… learned=[…] skipped=[…]` message (who `Synapse`, kind
+  `GRP·rmxtxmsjt34·발언`) to the room; that message does not come back as a new
+  learned item on the next sync.
+- While the screen is on and not charging, syncs run at most once every 5
+  minutes; with the app closed (or BgLearningService off) the OS job wakes the
+  sync about every 15 minutes; the job survives a reboot.
+
+---
+
 ## 3. JNI (`core/SynapseNative.kt` ↔ `jni_bridge.cpp`)
 
 One global engine for the process; `SynapseCore` wraps it.
@@ -2941,6 +3067,22 @@ and the fixed order makes all 14 pass.
 ## 6. Verified vs still owed
 
 **Verified here**
+- **v0.7.4 unconditional auto sync, `[SYNAPSE-REPORT]` and exact extraction
+  (§5r): 439 JVM tests + 8 C++ gates (C++ untouched)** — `check: exact` compares
+  the text after the LAST case-insensitive `A:` of a `Q: … A: <answer>` recall
+  label (trimmed, case-insensitive; no `A:` keeps the old rule); `learning_room.json`
+  v2 migrates a v1 file once (`seenIds = learnedIds`, cursor rewound) so 0.7.3's
+  rejected `day1`/`gen` exact items are re-evaluated once and learned ids are
+  never taught twice; `MIN_SYNC_INTERVAL_MS = 5 min`, idle/charging gate removed
+  (backoff 15 m → 4 h kept); `LearningRoomSyncJobService` (SDK `JobScheduler`,
+  15-min periodic, `NETWORK_TYPE_ANY`, persisted/boot permission) registered on
+  app start and on key save; app start calls `maybeBackgroundSync(false, false)`;
+  after new items the app POSTs `[SYNAPSE-REPORT] device=<short> v=0.7.4-teacher
+  total=… learned=[…] skipped=[…]` as `who=Synapse` to `GRP·<room>·발언`
+  (best-effort, key never logged; filter drops the marker/sender so no
+  re-learning). `./gradlew testDebugUnitTest` and `./gradlew assembleDebug
+  --offline` pass at `versionCode 27` / `0.7.4-teacher`; local debug APK
+  15,271,321 B. No release yet (Kaya QA first).
 - **v0.7.3 pasted-key wrappers and a length-only key row (§5q): 432 JVM tests +
   8 C++ gates (C++ untouched)** — `sanitizeServerKey` loops until stable:
   BOM + all whitespace removed, matching `"…"` / `'…'` / `` `…` `` pairs
