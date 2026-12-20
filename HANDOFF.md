@@ -2713,6 +2713,98 @@ confirmed.
 
 ---
 
+## 5t. v0.7.6 — per-item confidence and rejection reason in `[SYNAPSE-REPORT]` `skipped=[…]` (0.7.6-teacher)
+
+0.7.5's report listed rejected ids only (`skipped=[gen-fail]`), so the room could
+not tell a low-confidence miss from a failed check or a refused teach (Kaya's QA
+request, Iris's approval). 0.7.6 writes each rejected item as
+`<id>@<confidence 0.xx>:<reason>` in `skipped=[…]` — e.g.
+`sup20261220-001@0.61:gate`, `g20261220-003@0.72:check` — while `learned=[…]`,
+`seenIds` and `learnedIds` stay plain ids.
+
+### ① Format — `LearningRoomSkip` + `LearningRoomApply` (`LearningRoom.kt`)
+
+- `LearningRoomSkip.REASON_TEACH = "teach"`, `REASON_GATE = "gate"`,
+  `REASON_CHECK = "check"`, `REASON_BOTH = "both"`.
+- `LearningRoomSkip.format(itemId, confidencePpm, reason)` →
+  `"$itemId@${String.format(Locale.US, "%.2f", confidencePpm / 1_000_000.0)}:$reason"`
+  (two decimals, Locale.US so no comma locale slips in).
+- `LearningRoomApply(applied, confidencePpm, reason)` is what `applyOwner` /
+  `applyTeam` return; `sync()` formats only rejected items into `newlySkipped`
+  (→ `LearningRoomSyncResult.skippedIds` → `[SYNAPSE-REPORT] skipped=[…]`).
+
+### ② Reason per rejected item
+
+- `serial <= 0` → `teach`, `confidencePpm = 0` (`0.00`). The same `teach` 0.00 is
+  used when the TEAM snapshot is unavailable (nothing could be taught) and when
+  the owner's item is refused by the engine (`serial <= 0`).
+- Otherwise `confidencePpm = recall.confidencePpm`, `gatePassed =
+  confidencePpm >= gatePpm` (0.65), `checkPassed = LearningRoomCheck.passed(
+  item.check, item.answer, recall)`:
+  - `!gatePassed && !checkPassed` → `both`
+  - `!gatePassed` → `gate`
+  - `!checkPassed` → `check`
+  - both pass → kept (`save()`, `markEngineMutation()`), unchanged.
+- A rejected TEAM item is still restored from its snapshot and never saved.
+
+### ③ What stays plain, and what does not change
+
+- `learnedIds` / `newlyLearned` stay plain `item.id`; the `seen += item.id` and
+  `learnedIds += item.id` ledger never receives the `@0.xx:reason` suffix, so
+  dedup, `seenIds`/`learnedIds` in `learning_room.json` and `learned=[…]` are
+  untouched. Duplicates are still not listed in `skippedIds`.
+- `LearningRoomJson.VERSION` stays **2** — no cursor rewind and no v1→v2
+  migration retrigger.
+- `[SYNAPSE-REPORT]` stays single-line (`@`, `.`, `:` only — no comma or space
+  inside an entry) and the `DROP_ECHO`-before-speaker-whitelist order is
+  unchanged; entries are joined with `,` by `LearningRoomReport.body` as before.
+- `LearningRoomManager.pendingReportFor` passes `result.skippedIds` straight into
+  the report body, so `pendingReport` (and the retry path) keeps the formatted
+  `skipped=[…]` verbatim. `LabScreen.kt` shows only the `lastSkipped` count
+  (`learning_room_skipped`), so no UI change was needed.
+
+### Tests
+
+- **JVM (`./gradlew testDebugUnitTest --offline`): 444 tests, 0 failures** (was
+  443; +1) — `LearningRoomTest` (37, +1):
+  `skippedIdsCarryConfidenceAndRejectionReasonPerItem` (`LearningRoomSkip.format`
+  pins `sup20261220-001@0.61:gate` / `g20261220-003@0.72:check` / `id@0.00:teach`
+  / `id@0.40:both`; a TEAM `gate` at 0.62 → `s-gate@0.62:gate`, `check` at 0.80
+  → `s-check@0.80:check`, `both` at 0.40 → `s-both@0.40:both`, `serial <= 0` →
+  `s-teach@0.00:teach` with no probe, owner refused → `s-owner@0.00:teach`;
+  `seenIds` / `learnedIds` hold only plain ids, file stays `{"v":2`; a kept item
+  keeps `learnedIds=[s-ok]` while the rejected one is `s-low@0.80:check`; a
+  `pendingReport` kept after a failed POST is
+  `… v=0.7.6-teacher total=0 learned=[] skipped=[sup20261220-001@0.61:gate]`
+  verbatim on disk and in the POST json), plus updated
+  `v1StateMigratesOnceAndRetriesRejectedItemsWithoutRelearning` (`gen-fail@0.80:check`),
+  `syncerReportsOnlyNewlyLearnedAndRejectedIds` (`id-2@0.80:check`),
+  `managerPostsSynapseReportAfterNewItemsAndPostFailureNeverFailsSync`
+  (`skipped=[gen-fail@0.80:check]`), `synapseReportFormatPayloadAndFilterDropArePinned`
+  (v=0.7.6-teacher, a formatted skip entry in the body), and the 0.7.6-teacher
+  version strings in the report tests. `LearningScoreTest` (28):
+  `versionIsBumpedTo076Teacher` asserts `versionCode = 29` / `0.7.6-teacher`.
+- **C++ (`./tools/run_cpp_tests.sh`)**: unchanged (no C++ touched).
+- `./gradlew assembleDebug --offline`: pass, `versionCode 29`,
+  `versionName 0.7.6-teacher`, local debug APK **15,289,133 B**
+  (SHA-256 `894598d43eef4dfa6243bec7f35d41246680750e3a193b2cbcaf2084c2cec336`).
+- Implementation commit: `b10234f9eb2e183626729e16918edb6807cfd457`.
+- CI run `50563888911` (https://github.com/CoreJBH/synapse/actions/runs/50563888911):
+  both jobs `success` — `C++17 SNN/HDC gate tests` and `Android unit tests + debug
+  APK`. CI APK artifact `synapse-debug-apk` (id 17340771042, expires
+  2027-01-19): 15,292,317 B, SHA-256
+  `b104016363da1b209dc294951d0a161d5f57a88425ab761be6c1c1e0a8b8d20e`.
+
+**Owed on the phone — CI and the JVM cannot drive the real Apps Script room:**
+
+- After updating to 0.7.6, the next `[SYNAPSE-REPORT]` with a rejected item shows
+  `skipped=[<id>@<0.xx>:<reason>]` in the room (e.g. a below-gate TEAM item as
+  `…@0.61:gate`, a gate-passing item with a wrong answer as `…@0.72:check`), and
+  `learned=[…]` stays plain ids.
+- Kaya QA and Iris approval are still pending; **no GitHub Release** was made.
+
+---
+
 ## 3. JNI (`core/SynapseNative.kt` ↔ `jni_bridge.cpp`)
 
 One global engine for the process; `SynapseCore` wraps it.
@@ -3192,6 +3284,17 @@ and the fixed order makes all 14 pass.
 ## 6. Verified vs still owed
 
 **Verified here**
+- **v0.7.6 per-item confidence and rejection reason in `[SYNAPSE-REPORT]`
+  `skipped=[…]` (§5t): 444 JVM tests + 8 C++ gates (C++ untouched)** — each
+  rejected item is `<id>@<0.xx>:<reason>` (`gate` / `check` / `both` / `teach`;
+  `LearningRoomSkip.format`, `Locale.US`, two decimals; `teach` and 0.00 when
+  `serial <= 0` or no snapshot). `learnedIds` / `seenIds` / `learnedIds` in
+  `learning_room.json` stay plain `item.id`, `LearningRoomJson.VERSION` stays 2
+  (no migration), `[SYNAPSE-REPORT]` stays single-line and `DROP_ECHO` is
+  untouched; `pendingReport` keeps the formatted `skipped=[…]` verbatim. Local
+  `./gradlew testDebugUnitTest --offline` and `./gradlew assembleDebug --offline`
+  pass at `versionCode 29` / `0.7.6-teacher`; local debug APK 15,289,133 B. CI run
+  50563888911 both jobs success. No release yet (Kaya QA first).
 - **v0.7.5 report as `Stein`, `{"ok":false}` detection, persisted `pendingReport`
   retry, Lab `보고` row (§5s): 443 JVM tests + 8 C++ gates (C++ untouched)** —
   `LearningRoomSchema.REPORT_WHO = "Stein"` and `LearningRoomReport.WHO` is it
