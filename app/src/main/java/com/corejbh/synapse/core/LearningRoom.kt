@@ -20,7 +20,9 @@ import java.util.Locale
  * speaker priority, so a report is never re-learned. Since v0.7.5 the report is
  * posted as `who="Stein"` (Apps Script rejects an unknown `who` with
  * `{"ok":false,"error":"bad who"}`) and is kept in `pendingReport` until the
- * POST is confirmed. Everything here
+ * POST is confirmed. Since v0.7.6 each `skipped=[…]` entry carries the
+ * measured confidence and the rejection reason (`<id>@<0.xx>:<gate|check|both|teach>`)
+ * so the room can tell a low-confidence miss from a failed check without asking. Everything here
  * is pure Kotlin (no Android, no native call) so `LearningRoomTest` drives
  * exactly the object the phone runs; the phone adapters (HTTP GET/POST,
  * `CoreWorker` engine section, Lab/background/JobService wiring) live in
@@ -753,10 +755,43 @@ data class LearningRoomSyncResult(
     val skipped: Int = 0,
     val error: String = "",
     val state: LearningRoomState = LearningRoomState(),
-    /** v0.7.4 — ids kept in THIS pass (for the `[SYNAPSE-REPORT]` learned=[…]). */
+    /** v0.7.4 — ids kept in THIS pass, plain `item.id` (for the `[SYNAPSE-REPORT]` learned=[…]). */
     val learnedIds: List<String> = emptyList(),
-    /** v0.7.4 — ids evaluated and rejected in THIS pass (for the `[SYNAPSE-REPORT]` skipped=[…]). */
+    /**
+     * v0.7.4 — ids evaluated and rejected in THIS pass (for the `[SYNAPSE-REPORT]` skipped=[…]).
+     * v0.7.6 — each entry is `<id>@<confidence 0.xx>:<reason>` (see [LearningRoomSkip]), e.g.
+     * `sup20261220-001@0.61:gate`, `g20261220-003@0.72:check`. `seenIds` / `learnedIds`
+     * always keep the plain `item.id` — the diagnostic suffix never enters the ledger.
+     */
     val skippedIds: List<String> = emptyList(),
+)
+
+/**
+ * v0.7.6 — why an evaluated item was not kept, and the `[SYNAPSE-REPORT]`
+ * `skipped=[…]` entry format: `<id>@<confidence 0.xx>:<reason>`.
+ *
+ *  - [REASON_TEACH] — the engine did not accept the teach (`serial <= 0`, or no
+ *    snapshot to roll back to): `confidence = 0.00`.
+ *  - [REASON_GATE] — confidence below the 0.65 gate (`check` may have passed).
+ *  - [REASON_CHECK] — confidence cleared the gate but the item's `check:` failed.
+ *  - [REASON_BOTH] — both the gate and the check failed.
+ */
+object LearningRoomSkip {
+    const val REASON_TEACH = "teach"
+    const val REASON_GATE = "gate"
+    const val REASON_CHECK = "check"
+    const val REASON_BOTH = "both"
+
+    /** `sup20261220-001@0.61:gate` — the confidence is the measured ppm as `0.00` (Locale.US). */
+    fun format(itemId: String, confidencePpm: Int, reason: String): String =
+        "$itemId@${String.format(Locale.US, "%.2f", confidencePpm / 1_000_000.0)}:$reason"
+}
+
+/** v0.7.6 — one apply attempt's outcome: kept, or the measured confidence and [LearningRoomSkip] reason. */
+data class LearningRoomApply(
+    val applied: Boolean,
+    val confidencePpm: Int = 0,
+    val reason: String = "",
 )
 
 /**
@@ -765,7 +800,11 @@ data class LearningRoomSyncResult(
  * not (`skipped=[…]`) and the cumulative `total` without asking the owner.
  *
  * Format (one line, the marker first):
- * `[SYNAPSE-REPORT] device=<DeviceIds.shortId> v=<versionName> total=<total> learned=[id1,id2] skipped=[id3]`
+ * `[SYNAPSE-REPORT] device=<DeviceIds.shortId> v=<versionName> total=<total> learned=[id1,id2] skipped=[id3@0.61:gate]`
+ *
+ * v0.7.6: each `skipped=[…]` entry is `<id>@<confidence 0.xx>:<reason>`
+ * ([LearningRoomSkip]; `gate` / `check` / `both` / `teach`) while `learned=[…]`
+ * stays plain ids, so a skip says how close it was without a separate message.
  *
  * v0.7.5: posted as `who="Stein"` ([LearningRoomSchema.REPORT_WHO] — Apps Script
  * answers `{"ok":false,"error":"bad who"}` for `Synapse`) to
@@ -899,8 +938,10 @@ class LearningRoomSyncer(
                 RoomDisposition.OWNER -> applyOwner(item)
                 else -> applyTeam(item)
             }
+            // v0.7.6: the ledger gets the plain item.id only — the `@0.xx:reason`
+            // diagnostic suffix never enters seenIds / learnedIds.
             seen += item.id
-            if (applied) {
+            if (applied.applied) {
                 learnedIds += item.id
                 newlyLearned += item.id
                 learned++
@@ -908,7 +949,8 @@ class LearningRoomSyncer(
                 // v0.7.4: an item id that was evaluated and rejected in THIS pass.
                 // Duplicates (already seen/learned) are not "skipped" ids: they
                 // were not re-evaluated, so the report does not list them.
-                newlySkipped += item.id
+                // v0.7.6: each rejected id carries its measured confidence and reason.
+                newlySkipped += LearningRoomSkip.format(item.id, applied.confidencePpm, applied.reason)
                 skipped++
             }
         }
@@ -944,16 +986,16 @@ class LearningRoomSyncer(
     }
 
     /** 전병헌: `USER_EXPLICIT` — apply immediately, no confidence gate. */
-    private fun applyOwner(item: SynTeach): Boolean {
+    private fun applyOwner(item: SynTeach): LearningRoomApply {
         val serial = engine.withEngine {
             val s = teach(item.factText)
             if (s > 0) save()
             s
         }
-        if (serial <= 0) return false
+        if (serial <= 0) return LearningRoomApply(false, 0, LearningRoomSkip.REASON_TEACH)
         engine.markEngineMutation()
         engine.recordUserExplicit(item.question, item.factText)
-        return true
+        return LearningRoomApply(true)
     }
 
     /**
@@ -962,29 +1004,38 @@ class LearningRoomSyncer(
      * clears the 0.65 gate. Below the gate the snapshot is restored and nothing
      * is kept.
      */
-    private fun applyTeam(item: SynTeach): Boolean {
-        val kept = engine.withEngine {
-            val blob = snapshot() ?: return@withEngine false
+    private fun applyTeam(item: SynTeach): LearningRoomApply {
+        val outcome = engine.withEngine {
+            // No snapshot to roll back to: the item is not taught at all (v0.7.6: reason `teach`, 0.00).
+            val blob = snapshot() ?: return@withEngine LearningRoomApply(false, 0, LearningRoomSkip.REASON_TEACH)
             val serial = teach(item.factText)
             if (serial <= 0) {
                 restore(blob)
-                return@withEngine false
+                return@withEngine LearningRoomApply(false, 0, LearningRoomSkip.REASON_TEACH)
             }
             val recall = probe(item.question)
-            val pass = recall.confidencePpm >= gatePpm &&
-                LearningRoomCheck.passed(item.check, item.answer, recall)
-            if (pass) {
+            // v0.7.6 — keep both halves of the gate decision separately so a
+            // rejected item reports which one refused it and the measured confidence.
+            val confidencePpm = recall.confidencePpm
+            val gatePassed = confidencePpm >= gatePpm
+            val checkPassed = LearningRoomCheck.passed(item.check, item.answer, recall)
+            if (gatePassed && checkPassed) {
                 save()
-                true
+                LearningRoomApply(true, confidencePpm, "")
             } else {
-                // Below the gate: put the engine back in memory — nothing new is
-                // ever saved, so the ungated item cannot come back on restart.
+                // Below the gate or wrong check: put the engine back in memory —
+                // nothing new is ever saved, so the ungated item cannot come back on restart.
                 restore(blob)
-                false
+                val reason = when {
+                    !gatePassed && !checkPassed -> LearningRoomSkip.REASON_BOTH
+                    !gatePassed -> LearningRoomSkip.REASON_GATE
+                    else -> LearningRoomSkip.REASON_CHECK
+                }
+                LearningRoomApply(false, confidencePpm, reason)
             }
         }
-        if (kept) engine.markEngineMutation()
-        return kept
+        if (outcome.applied) engine.markEngineMutation()
+        return outcome
     }
 
     private fun capIds(ids: LinkedHashSet<String>): List<String> =
