@@ -2805,6 +2805,139 @@ request, Iris's approval). 0.7.6 writes each rejected item as
 
 ---
 
+## 5u. v0.7.7 — L1 collapse fix, fallback inversion fix, `learned`/`skipped` score·snn·hdc logging (0.7.7-teacher)
+
+The 2026-12-21 room report had 14/18 `skipped` at `0.43~0.50` and only 4
+`learned`. Diagnosis (`🔬-synapse-snnppm-원인-진단`): `snnPpm` was exactly `0`
+on all 14 (`score = 0.55*hdcPpm`), because L1 had collapsed after ~13
+cumulative teaches, and when `snnPpm == 0` a **higher** `hdcPpm` produced a
+**lower** confidence (0.55*hdc ≥ 0.42 → SNN-path score 0.43~0.50 fails the 0.65
+gate, while 0.55*hdc < 0.42 → `serial = -1` → HDC fallback `hdcMaxPpm`
+0.70~0.90 passes). 0.7.7 fixes the core dynamics, removes the inversion, and
+logs the two components on every report entry.
+
+### ① Core fix — `app/src/main/cpp/snn_core.cpp`, `snn_core.h`
+
+- **STDP trace window** (was 7/8 per step, `≈56` steps nonzero): now **3/4 per
+  step with a floor at 0** (`t - (t >> 2)`, `< 32 → 0`). The long LTD window
+  depressed every post spike's weights for dozens of later L0 spikes, giving
+  LTD 28k–42k vs LTP 0–10k per teach; the shorter window balances causal LTP
+  against anti-causal LTD.
+- **`homeostaticRenormalize()`**: still zero-mean per L1 column (assembly stays
+  input-selective) **plus a fixed column L1 norm** (`kColL1Target = 2560`,
+  `mean|w| = 16`, deterministic integer rescale with rounding). `mean|w|` no
+  longer creeps 16 → 47, no weight reaches the ±512 clamp.
+- **`homeostaticExcitability(counts)`**: L1 population threshold homeostasis in
+  the already-serialized `baseTheta_` — total L1 spikes of a teach above 320 →
+  raise all L1 `baseTheta_` proportionally (`120 + excess*2`, cap 1200 µV per
+  teach); below 120 → lower it; shift capped at ±24,000 µV. The adaptive
+  threshold in `stepInternal` now relaxes toward `baseTheta_` in **both**
+  directions so a raised base is tracked. Activity cannot run away to
+  saturation and cannot fall silent.
+- **Collapse rescue (`rehabilitateL1()`)**: inside `teach()`, if the teach
+  presentation gives `< 40` L1 spikes or `< 12` non-zero `actProfile_` neurons,
+  the L0→L1 matrix is re-seeded deterministically from the engine RNG (same
+  `[-32, 32]` matrix `init()` builds), L1 `v_/theta_/baseTheta_/traces` reset,
+  every stored memory's L1 profile refreshed from its label with the new matrix,
+  and the teach is presented again. A dead L1 state (including a real
+  0.7.6-collapsed save, 616,844 B, verified with a local harness) recovers on
+  the next teach instead of staying permanently dead.
+- **Fallback inversion (`scoreMemories`)**: `score = snnPpm > 0 ? (snnPpm*45 +
+  hdcPpm*55)/100 : hdcPpm`. When the SNN term carries no evidence the score is
+  the HDC cosine, never `0.55*hdcPpm`; `recall()` cannot rank a stronger HDC
+  memory below a weaker one around the 0.42 threshold. `recall()` early-return
+  resets `lastSnnPpm_/lastHdcPpm_`; `teach()` also leaves `lastSnnPpm_/lastHdcPpm_`
+  of its internal probe.
+- **Format compatibility**: snapshot buffer (38,432 B) and `SYN1` v4 blob layout
+  are **unchanged** (reuses already-serialized `w_/theta_/baseTheta_`); v3 and
+  v4 blobs still load; no new persistent field. New read-only accessors
+  `Engine::l1ActivationProfile(j)` and `Engine::l1CumulativeSpikes()` are for
+  the regression gate only.
+- **Golden replay re-recorded** (intentional arithmetic change): new
+  `native-tests/golden/replay_v046.txt` — engine hash `3bc1e27ecf658ad1`, snn
+  weight sum `103003`, recall `10/10`, ltp `96307`, ltd `76618`, last score
+  `686208` (was `199871ecac2745b2` / `46041` / `9/10` / `89582` / `104781` /
+  `592004`).
+
+### ② Logging + fallback confidence — `LearningRoom.kt`, `LearningRoomManager.kt`
+
+- `RoomRecall` gains `snnPpm` / `hdcPpm`. `confidencePpm`: matched + `serial >
+  0`: weighted `scorePpm` when `snnPpm > 0`; when `snnPpm == 0` →
+  `max(scorePpm, hdcPpm, HDC match hdcMaxPpm)`; `serial <= 0` → `hdcMaxPpm`
+  (HDC fallback) as before.
+- `LearningRoomEntry` formats ppm as `0.xx` (Locale.US): kept
+  `<id>@<conf>(<snn>/<hdc>)` (e.g. `id@0.82(0.75/0.88)`), rejected
+  `<id>@<conf>:<reason>(<snn>/<hdc>)` (e.g. `id@0.48:gate(0.00/0.87)`) —
+  `LearningRoomSkip.format(...)` delegates to it. `LearningRoomApply` carries
+  `snnPpm` / `hdcPpm`; `applyTeam` fills them from the probe, `applyOwner` runs
+  a **diagnostic-only** probe after `teach` (still never gated / never rolled
+  back) so owner items also report measured components.
+- `LearningRoomSyncResult`: `learnedIds` stays **plain** ids (ledger form) and
+  new `learnedEntries` holds the formatted report entries; `skippedIds` holds
+  the formatted entries. `LearningRoomIds.plain(entry) = substringBefore('@')`
+  is used for dedup and strips any `@…` suffix if one ever lands in
+  `seenIds`/`learnedIds` (JSON decode strips on load). `LearningRoomJson.VERSION`
+  stays **2**, cursor unchanged, `DROP_ECHO` (marker before speaker whitelist)
+  unchanged.
+- `LearningRoomManager.pendingReportFor` uses `result.learnedEntries` when the
+  phone has reported before; on the first accepted report (`lastReportAtMs ==
+  0`) it lists every ledger id and substitutes the measured entry for ids kept
+  in this pass (older ids without a measurement stay plain; the catch-up report
+  for pre-0.7.7 items stays plain ids).
+- `SynapseLearningRoomEngine.Session.probe` reads `core.lastSnnPpm()` /
+  `core.lastHdcPpm()` and normalises the logged components to agree with the
+  confidence rule: `serial > 0` & `snn == 0` → `hdcPpm = max(score, HDC match)`;
+  `serial <= 0` → `snnPpm = 0`, `hdcPpm = HDC match maxPpm` (or the best-score
+  memory's `hdcPpm` when unmatched).
+
+### Tests
+
+- **C++ (`./tools/run_cpp_tests.sh`, 8 binaries): FULL GATE PASSED**
+  (`snn_gate` 540 ms; 327 `[PASS]` lines across the suite). New `snn_gate`
+  section **[7]** (`native-tests/snn_qa_gate_test.cpp`):
+  - 21 aging facts + 18 room items (`factText = "<question> <answer>"`, 39
+    cumulative teaches): min L1 spikes/teach **122**, min `actProfile_`
+    non-zero **31/96**, **18/18** items `serial>0 · snnPpm>0 · score ≥ 0.65`
+    (min `snnPpm` **751,027**, min score **763,352 ppm**), `mean|w|` **16.1**,
+    `max|w|` **106**, 0 weights at 512, `weightClamps` 0, saturations 0.
+  - dead-L1 v4 blob (all-zero `w_`, checksum rewritten): loads, rescue teach
+    `L1spikes=211 · profileNz=49 · snn=885,524 · score=874,364 · serial=2`.
+  - zero-profile v4 blob: `snnPpm == 0`, `score == hdcPpm` (`439,453`; the old
+    `0.55*hdc` would be `241,699`) and `lastRecallSerial > 0`.
+  - golden replay re-recorded (15/15 fields match); v3 migration, weight
+    equality and all 0.7.6 checks still pass.
+- **JVM (`./gradlew testDebugUnitTest --offline`): 447 tests, 0 failures /
+  0 errors / 0 skipped** (was 444, +3) — `LearningRoomTest` 40 (+3):
+  new `learnedAndSkippedEntriesCarryScoreSnnHdcComponents` (`comp-ok@0.82(0.75/0.88)`,
+  `comp-low@0.50:gate(0.00/0.50)`, plain ledger ids), `snnZeroUsesHdcInsteadOf055HdcAndNeverInverts`
+  (`RoomRecall` confidence `440k < 870k`, `snn=0 + hdc 0.87` kept at `0.87(0.00/0.87)`
+  with 0 restores, `snn=0 + hdc 0.40` gate-skipped at `0.40(0.00/0.40)`),
+  `ledgerStripsAtSuffixAndFormattedReportEchoesAreDropped`; updated every
+  report expectation to v0.7.7 entries and version `0.7.7-teacher`,
+  `ownerItemAppliesImmediatelyAsUserExplicit` now asserts the diagnostic probe
+  (1 call) still applies at score 0.10. `LearningScoreTest`:
+  `versionIsBumpedTo077Teacher` (`versionCode = 30`, `"0.7.7-teacher"`).
+- `./gradlew assembleDebug --offline`: pass, `versionCode 30`,
+  `versionName 0.7.7-teacher`, local debug APK **15,289,133 B**, SHA-256
+  `bc563b41fe30e3975fb0455aa3537fd323fb43ffd84913a8a946c0caf987d153`.
+- Implementation commit: `1d1da87dd9199dad66ff2cf0a7fb7e10830c112b`.
+  CI run `50795312996` (https://github.com/CoreJBH/synapse/actions/runs/50795312996):
+  both jobs `success` — `C++17 SNN/HDC gate tests` and `Android unit tests +
+  debug APK`. CI APK artifact `synapse-debug-apk` (id 17435413283, expires
+  2027-01-20): 15,292,317 B, SHA-256
+  `4e184ad31ae7efb59142447e8ab77fd233bf55e0af1b61f55aaad4d1f90495ff`.
+
+**Owed on the phone — CI and the JVM cannot drive the real Apps Script room:**
+
+- After updating to 0.7.7, the next `[SYNAPSE-REPORT]` should show
+  `learned=[<id>@0.xx(snn/hdc)]` and `skipped=[<id>@0.xx:<reason>(snn/hdc)]`, and
+  the 2026-12-21 items should clear the 0.65 gate with a non-zero `snnPpm`
+  instead of the old `0.4x` gate skips (an already-collapsed 0.7.6 save
+  recovers on its next teach).
+- Kaya QA and Iris approval are still pending; **no GitHub Release** was made.
+
+---
+
 ## 3. JNI (`core/SynapseNative.kt` ↔ `jni_bridge.cpp`)
 
 One global engine for the process; `SynapseCore` wraps it.
@@ -3284,6 +3417,21 @@ and the fixed order makes all 14 pass.
 ## 6. Verified vs still owed
 
 **Verified here**
+- **v0.7.7 L1 collapse fix, fallback inversion fix, score·snn·hdc logging
+  (§5u): 447 JVM tests + 8 C++ gates (full gate, golden re-recorded)** — STDP
+  trace 3/4 with floor, zero-mean + fixed-L1-norm L1 weights (`mean|w|` 16), L1
+  population threshold homeostasis in `baseTheta_`, collapse rescue on teach
+  (`<40` spikes / `<12` profile neurons → deterministic re-seed + profile
+  refresh), `snnPpm == 0 → score = hdcPpm`, `RoomRecall.snnPpm/hdcPpm`,
+  `learned=[id@conf(snn/hdc)]` and `skipped=[id@conf:reason(snn/hdc)]`, plain
+  ledgers (strip `@…` defensively), v2 cursor / `DROP_ECHO` unchanged, v3/v4
+  blobs compatible. `snn_gate` [7]: 39-teach sequence min spikes 122, min
+  profile non-zero 31/96, 18/18 items gate-pass (min snn 751,027, min score
+  763,352 ppm), `mean|w|` 16.1, max|w| 106, 0 clamps; dead-L1 v4 blob rescue
+  `L1spikes=211 profileNz=49 snn=885,524 score=874,364`; zero-profile blob
+  `score == hdcPpm` 439,453. Local `assembleDebug --offline`: `versionCode 30` /
+  `0.7.7-teacher`, APK 15,289,133 B. Impl commit `1d1da87` CI run 50795312996
+  both jobs success. No release yet.
 - **v0.7.6 per-item confidence and rejection reason in `[SYNAPSE-REPORT]`
   `skipped=[…]` (§5t): 444 JVM tests + 8 C++ gates (C++ untouched)** — each
   rejected item is `<id>@<0.xx>:<reason>` (`gate` / `check` / `both` / `teach`;
