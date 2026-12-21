@@ -21,8 +21,8 @@ android {
         applicationId = "com.corejbh.synapse"
         minSdk = 26
         targetSdk = 36
-        versionCode = 29
-        versionName = "0.7.6-teacher"
+        versionCode = 30
+        versionName = "0.7.7-teacher"
 
         // arm64 only, since the on-device teacher engine arrived.
         //

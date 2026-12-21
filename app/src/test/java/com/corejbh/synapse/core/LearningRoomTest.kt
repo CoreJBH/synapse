@@ -48,7 +48,7 @@ import java.nio.file.Files
  *   - a v1 `learning_room.json` is migrated once (`v` 1 → 2): `seenIds` reset to
  *     `learnedIds` and the cursor rewound so rejected items (`day1`/`gen` exact)
  *     are re-evaluated once and learned ids are never taught twice;
- *   - the `[SYNAPSE-REPORT] device=… v=0.7.6-teacher total=… learned=[…] skipped=[…]`
+ *   - the `[SYNAPSE-REPORT] device=… v=0.7.7-teacher total=… learned=[…] skipped=[…]`
  *     POST after new items, dropped by the filter;
  *   - the 15-minute OS JobScheduler job (`LearningRoomSyncJobService`) and the
  *     app-start background sync.
@@ -78,6 +78,18 @@ import java.nio.file.Files
  *     `learning_room.json` always store the plain `item.id` (never `@…`);
  *   - `LearningRoomJson.VERSION` stays 2 (no cursor rewind / migration), and
  *     `pendingReport` keeps the formatted `skipped=[…]` string verbatim.
+ *
+ * v0.7.7 adds (group ⑫ below):
+ *   - `RoomRecall` records the SNN and HDC components (`snnPpm` / `hdcPpm`) and
+ *     BOTH report lists carry them: `learned=[id@0.82(0.75/0.88)]`,
+ *     `skipped=[id@0.48:gate(0.00/0.87)]` (`LearningRoomEntry`);
+ *   - `seenIds` / `learnedIds` stay plain ids (`LearningRoomIds.plain`; a loaded
+ *     ledger with an `@…` suffix is stripped), `pendingReport` / v2 / `DROP_ECHO`
+ *     unchanged, and `LearningRoomSyncResult.learnedIds` stays plain while
+ *     `learnedEntries` carries the formatted report entries;
+ *   - when `snnPpm == 0` the confidence is the HDC value (`max(score, hdcPpm,
+ *     HDC match)`), never `0.55*hdcPpm`, so a stronger HDC match is never scored
+ *     below a weaker one around the 0.42 recall threshold.
  */
 class LearningRoomTest {
 
@@ -110,6 +122,9 @@ class LearningRoomTest {
         var nextSerial = 1
         var nextHdcTier = 0
         var nextHdcMaxPpm = 0
+        // v0.7.7 — score components the fake probe reports (0.75 / 0.88 → 0.82 weighted).
+        var nextSnnPpm = 750_000
+        var nextHdcPpm = 880_000
         val probes = mutableListOf<String>()
 
         override fun snapshot(): ByteArray? {
@@ -144,6 +159,8 @@ class LearningRoomTest {
                 label = label,
                 hdcTier = nextHdcTier,
                 hdcMaxPpm = nextHdcMaxPpm,
+                snnPpm = nextSnnPpm,
+                hdcPpm = nextHdcPpm,
             )
         }
 
@@ -431,7 +448,10 @@ class LearningRoomTest {
         assertEquals(1, result.learned)
         assertEquals(0, result.skipped)
         assertEquals(1, engine.session.teachCalls)
-        assertEquals("USER_EXPLICIT applies without the TEAM probe", 0, engine.session.probeCalls)
+        // v0.7.7 — the probe after teach is DIAGNOSTIC ONLY (score 0.10 is far
+        // below the team gate): the item still applies, is never rolled back.
+        assertEquals(1, engine.session.probeCalls)
+        assertEquals(listOf("강아지 이름은 뭐야?"), engine.session.probes)
         assertEquals(0, engine.session.restoreCalls)
         assertEquals("the kept item is checkpointed", 1, engine.session.saveCalls)
         assertEquals(listOf("강아지 이름은 뭐야? 나비"), engine.session.labels)
@@ -978,7 +998,7 @@ class LearningRoomTest {
             consecutiveFailures = 2,
             totalLearned = 7,
             // v0.7.5 — the pending report and its last outcome survive the round trip.
-            pendingReport = "[SYNAPSE-REPORT] device=A1B2C3 v=0.7.6-teacher total=7 learned=[seed-001] skipped=[]",
+            pendingReport = "[SYNAPSE-REPORT] device=A1B2C3 v=0.7.7-teacher total=7 learned=[seed-001] skipped=[]",
             lastReportAtMs = 1_766_112_002_000L,
             lastReportError = "http 200 (bad who)",
         )
@@ -1515,7 +1535,7 @@ class LearningRoomTest {
                 override fun probe(cue: String): RoomRecall {
                     val answer = current.removePrefix(cue).trim()
                     val label = if (cue in failCues) "전혀 다른 기억" else "Q: $cue A:$answer"
-                    return RoomRecall(serial = 1, scorePpm = 800_000, label = label)
+                    return RoomRecall(serial = 1, scorePpm = 800_000, label = label, snnPpm = 720_000, hdcPpm = 870_000)
                 }
 
                 override fun save() {}
@@ -1541,7 +1561,8 @@ class LearningRoomTest {
         assertTrue(first.ok)
         assertEquals(2, first.learned)
         assertEquals(listOf("day1-004", "gen-009"), first.learnedIds)
-        assertEquals(listOf("gen-fail@0.80:check"), first.skippedIds)
+        assertEquals(listOf("day1-004@0.80(0.72/0.87)", "gen-009@0.80(0.72/0.87)"), first.learnedEntries)
+        assertEquals(listOf("gen-fail@0.80:check(0.72/0.87)"), first.skippedIds)
         assertEquals(3, taught.size) // seed-001 was not re-taught
         assertTrue(taught.none { it.startsWith("비트코인 블록 간격") })
         assertEquals(3, first.skipped) // seed-001 duplicate + gen-fail + untagged
@@ -1600,6 +1621,7 @@ class LearningRoomTest {
             now = 100L,
         )
         assertEquals(listOf("id-1"), r1.learnedIds)
+        assertEquals(listOf("id-1@0.80(0.75/0.88)"), r1.learnedEntries)
         assertTrue(r1.skippedIds.isEmpty())
 
         // Sync 2: id-2 fails the check, and id-1 is reposted under a new time.
@@ -1617,7 +1639,8 @@ class LearningRoomTest {
         )
         assertEquals(0, r2.learned)
         assertTrue(r2.learnedIds.isEmpty())
-        assertEquals(listOf("id-2@0.80:check"), r2.skippedIds)
+        assertTrue(r2.learnedEntries.isEmpty())
+        assertEquals(listOf("id-2@0.80:check(0.75/0.88)"), r2.skippedIds)
         assertEquals(2, r2.skipped) // the id-1 duplicate + the failed id-2
 
         // Sync 3: an untagged post has no id → no report ids at all.
@@ -1642,17 +1665,30 @@ class LearningRoomTest {
         val dir = tempDir()
         val engine = FakeEngine()
 
-        // The format helper: ppm as 0.xx (Locale.US, two decimals) + reason.
+        // The format helper: ppm as 0.xx (Locale.US, two decimals) + reason +
+        // the v0.7.7 SNN/HDC components: `<id>@<conf>:<reason>(<snn>/<hdc>)`.
         assertEquals(
-            "sup20261220-001@0.61:gate",
+            "sup20261220-001@0.61:gate(0.00/0.00)",
             LearningRoomSkip.format("sup20261220-001", 610_000, LearningRoomSkip.REASON_GATE),
         )
         assertEquals(
-            "g20261220-003@0.72:check",
+            "g20261220-003@0.72:check(0.00/0.00)",
             LearningRoomSkip.format("g20261220-003", 720_000, LearningRoomSkip.REASON_CHECK),
         )
-        assertEquals("id@0.00:teach", LearningRoomSkip.format("id", 0, LearningRoomSkip.REASON_TEACH))
-        assertEquals("id@0.40:both", LearningRoomSkip.format("id", 400_000, LearningRoomSkip.REASON_BOTH))
+        assertEquals("id@0.00:teach(0.00/0.00)", LearningRoomSkip.format("id", 0, LearningRoomSkip.REASON_TEACH))
+        assertEquals("id@0.40:both(0.00/0.00)", LearningRoomSkip.format("id", 400_000, LearningRoomSkip.REASON_BOTH))
+        // v0.7.7 — the brief's exact shapes, with components.
+        assertEquals(
+            "sup20261220-001@0.48:gate(0.00/0.87)",
+            LearningRoomSkip.format("sup20261220-001", 480_000, LearningRoomSkip.REASON_GATE, 0, 870_000),
+        )
+        assertEquals(
+            "g20261220-003@0.82(0.75/0.88)",
+            LearningRoomEntry.learned("g20261220-003", 820_000, 750_000, 880_000),
+        )
+        assertEquals("id", LearningRoomIds.plain("id@0.82(0.75/0.88)"))
+        assertEquals("id", LearningRoomIds.plain("id@0.48:gate(0.00/0.87)"))
+        assertEquals("id", LearningRoomIds.plain("id"))
 
         // 1) gate: confidence 0.62 is below the 0.65 gate while the check itself
         // passes (the recalled fact holds "10분") → gate, measured 0.62.
@@ -1665,7 +1701,7 @@ class LearningRoomTest {
         )
         assertEquals(0, gate.learned)
         assertEquals(1, gate.skipped)
-        assertEquals(listOf("s-gate@0.62:gate"), gate.skippedIds)
+        assertEquals(listOf("s-gate@0.62:gate(0.75/0.88)"), gate.skippedIds)
         assertEquals("the rejected item was rolled back", 1, engine.session.restoreCalls)
 
         // 2) check: confidence 0.80 clears the gate but the exact answer is wrong → check.
@@ -1677,7 +1713,7 @@ class LearningRoomTest {
             now = 2_000L,
         )
         assertEquals(0, check.learned)
-        assertEquals(listOf("s-check@0.80:check"), check.skippedIds)
+        assertEquals(listOf("s-check@0.80:check(0.75/0.88)"), check.skippedIds)
 
         // 3) both: confidence 0.40 is below the gate AND the exact check fails → both.
         engine.session.nextScorePpm = 400_000
@@ -1688,7 +1724,7 @@ class LearningRoomTest {
             now = 3_000L,
         )
         assertEquals(0, both.learned)
-        assertEquals(listOf("s-both@0.40:both"), both.skippedIds)
+        assertEquals(listOf("s-both@0.40:both(0.75/0.88)"), both.skippedIds)
 
         // 4) teach: the engine refuses the teach (serial <= 0) → teach, 0.00, no probe.
         val probesBefore = engine.session.probeCalls
@@ -1699,7 +1735,7 @@ class LearningRoomTest {
             now = 4_000L,
         )
         assertEquals(0, teach.learned)
-        assertEquals(listOf("s-teach@0.00:teach"), teach.skippedIds)
+        assertEquals(listOf("s-teach@0.00:teach(0.00/0.00)"), teach.skippedIds)
         assertEquals("no recall probe after a refused teach", probesBefore, engine.session.probeCalls)
 
         // The owner's item refused by the engine gets the same `teach` 0.00 entry.
@@ -1709,7 +1745,7 @@ class LearningRoomTest {
             now = 4_500L,
         )
         assertEquals(0, ownerTeach.learned)
-        assertEquals(listOf("s-owner@0.00:teach"), ownerTeach.skippedIds)
+        assertEquals(listOf("s-owner@0.00:teach(0.00/0.00)"), ownerTeach.skippedIds)
         engine.session.learningOff = false
 
         // The ledger keeps the PLAIN item.id — never the `@0.xx:reason` diagnostic.
@@ -1735,7 +1771,8 @@ class LearningRoomTest {
         )
         assertEquals(1, mixed.learned)
         assertEquals(listOf("s-ok"), mixed.learnedIds)
-        assertEquals(listOf("s-low@0.80:check"), mixed.skippedIds)
+        assertEquals(listOf("s-ok@0.80(0.75/0.88)"), mixed.learnedEntries)
+        assertEquals(listOf("s-low@0.80:check(0.75/0.88)"), mixed.skippedIds)
         val mixedState = store(dir).load()
         assertEquals(listOf("s-ok"), mixedState.learnedIds)
         assertEquals(
@@ -1772,7 +1809,7 @@ class LearningRoomTest {
         )
         runBlocking { manager.syncNow()?.join() }
         val expected =
-            "[SYNAPSE-REPORT] device=A1B2C3 v=0.7.6-teacher total=0 learned=[] skipped=[sup20261220-001@0.61:gate]"
+            "[SYNAPSE-REPORT] device=A1B2C3 v=0.7.7-teacher total=0 learned=[] skipped=[sup20261220-001@0.61:gate(0.75/0.88)]"
         assertEquals(listOf(expected), posted)
         assertEquals(expected, st2.load().pendingReport)
         assertEquals(expected, LearningRoomStore(File(dir2, "learning_room.json")).load().pendingReport)
@@ -1781,22 +1818,145 @@ class LearningRoomTest {
         scope.cancel()
     }
 
+    // ------------------- ⑫ v0.7.7 logging (score·snn·hdc) + no fallback inversion
+
+    @Test
+    fun learnedAndSkippedEntriesCarryScoreSnnHdcComponents() {
+        val dir = tempDir()
+        val engine = FakeEngine()
+        engine.session.nextScorePpm = 820_000
+        engine.session.nextSnnPpm = 750_000
+        engine.session.nextHdcPpm = 880_000
+        engine.session.nextLabel = null
+        val kept = syncWith(
+            engine, dir,
+            listOf(roomMsg("2026-12-21 09:00:00", "Iris", teachBody("comp-ok"))),
+            now = 1_000L,
+        )
+        assertEquals(1, kept.learned)
+        assertEquals(listOf("comp-ok"), kept.learnedIds)                 // plain ledger id
+        assertEquals(listOf("comp-ok@0.82(0.75/0.88)"), kept.learnedEntries)
+        val state = store(dir).load()
+        assertEquals(listOf("comp-ok"), state.learnedIds)                // plain on disk
+        assertTrue(state.seenIds == listOf("comp-ok"))
+
+        // A rejected item carries its reason AND its components: conf:reason(snn/hdc).
+        engine.session.nextScorePpm = 480_000
+        engine.session.nextSnnPpm = 0
+        engine.session.nextHdcPpm = 500_000
+        engine.session.nextSerial = 1
+        engine.session.nextLabel = null
+        val low = syncWith(
+            engine, dir,
+            listOf(roomMsg("2026-12-21 09:00:01", "Kaya", teachBody("comp-low"))),
+            now = 2_000L,
+        )
+        assertEquals(0, low.learned)
+        assertEquals(listOf("comp-low@0.50:gate(0.00/0.50)"), low.skippedIds)
+        assertTrue(store(dir).load().seenIds == listOf("comp-ok", "comp-low"))
+    }
+
+    @Test
+    fun snnZeroUsesHdcInsteadOf055HdcAndNeverInverts() {
+        // Direct confidence rule: with snnPpm == 0 the confidence is the HDC
+        // value (max of the recall score and the probe's hdcPpm), not 0.55*hdc.
+        val weak = RoomRecall(serial = 1, scorePpm = 440_000, label = "x", snnPpm = 0, hdcPpm = 440_000)
+        val strong = RoomRecall(
+            serial = 1, scorePpm = 480_000, label = "x", hdcTier = 2, hdcMaxPpm = 870_000,
+            snnPpm = 0, hdcPpm = 870_000,
+        )
+        val hdcOnly = RoomRecall(
+            serial = -1, scorePpm = 0, label = "x", hdcTier = 2, hdcMaxPpm = 870_000,
+            snnPpm = 0, hdcPpm = 870_000,
+        )
+        assertEquals(440_000, weak.confidencePpm)
+        assertEquals(870_000, strong.confidencePpm)
+        assertEquals(870_000, hdcOnly.confidencePpm)
+        // The old failure: 0.55*0.87 = 0.48 skipped the 0.65 gate while a
+        // 0.39 HDC item fell through to the HDC fallback and passed (~0.87).
+        assertTrue(strong.confidencePpm >= weak.confidencePpm)
+        assertTrue(strong.confidencePpm >= LearningRoomSchema.CONFIDENCE_GATE_PPM)
+        // A real SNN score still uses the weighted recall score unchanged.
+        val snnDriven = RoomRecall(serial = 1, scorePpm = 820_000, label = "x", snnPpm = 750_000, hdcPpm = 880_000)
+        assertEquals(820_000, snnDriven.confidencePpm)
+
+        // End-to-end: the probe reports snn=0, strong HDC 0.87 (score 0.48) —
+        // the item is kept at 0.87 with (0.00/0.87), not gate-skipped at 0.48.
+        val dir = tempDir()
+        val engine = FakeEngine()
+        engine.session.nextScorePpm = 480_000
+        engine.session.nextSnnPpm = 0
+        engine.session.nextHdcPpm = 870_000
+        engine.session.nextHdcTier = 2
+        engine.session.nextHdcMaxPpm = 870_000
+        engine.session.nextLabel = null
+        val kept = syncWith(
+            engine, dir,
+            listOf(roomMsg("2026-12-21 09:10:00", "Iris", teachBody("fb-strong"))),
+            now = 3_000L,
+        )
+        assertEquals(1, kept.learned)
+        assertEquals(0, engine.session.restoreCalls)
+        assertEquals(listOf("fb-strong@0.87(0.00/0.87)"), kept.learnedEntries)
+
+        // And a snn=0 item whose HDC is also weak stays below the gate with its
+        // real numbers: weak (0.40) is never scored above strong (0.87).
+        engine.session.nextScorePpm = 400_000
+        engine.session.nextHdcTier = 0
+        engine.session.nextHdcMaxPpm = 0
+        engine.session.nextHdcPpm = 400_000
+        val low = syncWith(
+            engine, dir,
+            listOf(roomMsg("2026-12-21 09:10:01", "Kaya", teachBody("fb-weak", by = "kaya"))),
+            now = 4_000L,
+        )
+        assertEquals(0, low.learned)
+        assertEquals(1, engine.session.restoreCalls)
+        assertEquals(listOf("fb-weak@0.40:gate(0.00/0.40)"), low.skippedIds)
+    }
+
+    @Test
+    fun ledgerStripsAtSuffixAndFormattedReportEchoesAreDropped() {
+        // Defensive parse: a formatted entry that ever reaches seenIds/learnedIds
+        // is stripped back to the plain id so dedup still works.
+        val dir = tempDir()
+        val raw = "{\"v\":2,\"lastSeenTime\":\"2026-12-21 09:00:00\",\"recentHashes\":[]," +
+            "\"seenIds\":[\"a@0.82(0.75/0.88)\",\"b\"]," +
+            "\"learnedIds\":[\"a@0.82(0.75/0.88)\"],\"totalLearned\":1}"
+        File(dir, "learning_room.json").writeText(raw, Charsets.UTF_8)
+        val st = store(dir).load()
+        assertEquals(listOf("a", "b"), st.seenIds)
+        assertEquals(listOf("a"), st.learnedIds)
+        assertTrue(st.seenIds.none { it.contains("@") })
+
+        // The v0.7.7 report body (with @conf(snn/hdc) entries) is still DROP_ECHO
+        // for every speaker — never re-learned.
+        val body = "[SYNAPSE-REPORT] device=A1B2C3 v=0.7.7-teacher total=2 " +
+            "learned=[a@0.82(0.75/0.88)] skipped=[b@0.48:gate(0.00/0.87)]"
+        assertEquals(RoomDisposition.DROP_ECHO, LearningRoomFilter.classify(roomMsg("t", "Stein", body)))
+        assertEquals(RoomDisposition.DROP_ECHO, LearningRoomFilter.classify(roomMsg("t", "전병헌", body)))
+    }
+
     @Test
     fun synapseReportFormatPayloadAndFilterDropArePinned() {
-        val body = LearningRoomReport.body("A1B2C3", "0.7.6-teacher", 7, listOf("id1", "id2"), listOf("id3", "id4@0.61:gate"))
+        val body = LearningRoomReport.body(
+            "A1B2C3", "0.7.7-teacher", 7,
+            listOf("id1@0.82(0.75/0.88)", "id2@0.75(0.72/0.78)"),
+            listOf("id3@0.48:gate(0.00/0.87)", "id4@0.61:gate(0.55/0.66)"),
+        )
         assertEquals(
-            "[SYNAPSE-REPORT] device=A1B2C3 v=0.7.6-teacher total=7 learned=[id1,id2] skipped=[id3,id4@0.61:gate]",
+            "[SYNAPSE-REPORT] device=A1B2C3 v=0.7.7-teacher total=7 learned=[id1@0.82(0.75/0.88),id2@0.75(0.72/0.78)] skipped=[id3@0.48:gate(0.00/0.87),id4@0.61:gate(0.55/0.66)]",
             body,
         )
         assertEquals(
-            "[SYNAPSE-REPORT] device=A1B2C3 v=0.7.6-teacher total=0 learned=[] skipped=[]",
-            LearningRoomReport.body("A1B2C3", "0.7.6-teacher", 0, emptyList(), emptyList()),
+            "[SYNAPSE-REPORT] device=A1B2C3 v=0.7.7-teacher total=0 learned=[] skipped=[]",
+            LearningRoomReport.body("A1B2C3", "0.7.7-teacher", 0, emptyList(), emptyList()),
         )
         // v0.7.5 — the report is posted as Stein (Apps Script says `bad who` for Synapse).
         assertEquals("Stein", LearningRoomSchema.REPORT_WHO)
         assertEquals("Stein", LearningRoomReport.WHO)
         assertTrue(LearningRoomReport.WHO in LearningRoomSchema.TEAM)
-        assertEquals("0.7.6-teacher", com.corejbh.synapse.BuildConfig.VERSION_NAME)
+        assertEquals("0.7.7-teacher", com.corejbh.synapse.BuildConfig.VERSION_NAME)
 
         // The POST JSON Apps Script expects: key, who=Stein, the room's speech
         // kind, and the report body.
@@ -1890,7 +2050,7 @@ class LearningRoomTest {
         assertEquals("Stein", root1["who"])
         assertEquals("GRP·rmxtxmsjt34·발언", root1["kind"])
         assertEquals(
-            "[SYNAPSE-REPORT] device=A1B2C3 v=0.7.6-teacher total=1 learned=[day1-004] skipped=[]",
+            "[SYNAPSE-REPORT] device=A1B2C3 v=0.7.7-teacher total=1 learned=[day1-004@0.80(0.75/0.88)] skipped=[]",
             root1["body"],
         )
         // v0.7.5 — the accepted report is cleared and stamped; nothing left pending.
@@ -1909,7 +2069,7 @@ class LearningRoomTest {
         runBlocking { manager.syncNow()?.join() }
         assertEquals(2, poster.posts.size)
         val body2 = (RoomJson.parse(poster.posts[1].second) as Map<*, *>)["body"]
-        assertEquals("[SYNAPSE-REPORT] device=A1B2C3 v=0.7.6-teacher total=1 learned=[] skipped=[gen-fail@0.80:check]", body2)
+        assertEquals("[SYNAPSE-REPORT] device=A1B2C3 v=0.7.7-teacher total=1 learned=[] skipped=[gen-fail@0.80:check(0.75/0.88)]", body2)
         assertEquals(1, st.load().totalLearned)
         assertEquals(now, st.load().lastReportAtMs)
 
@@ -1929,7 +2089,7 @@ class LearningRoomTest {
         assertEquals("", LearningRoomBoard.state.value.lastError)
         val pendingAfterFail = st.load().pendingReport
         assertEquals(
-            "[SYNAPSE-REPORT] device=A1B2C3 v=0.7.6-teacher total=2 learned=[gen-ok] skipped=[]",
+            "[SYNAPSE-REPORT] device=A1B2C3 v=0.7.7-teacher total=2 learned=[gen-ok@0.80(0.75/0.88)] skipped=[]",
             pendingAfterFail,
         )
         assertEquals("io: RuntimeException", st.load().lastReportError)
@@ -1963,7 +2123,7 @@ class LearningRoomTest {
         now += 60_000L
         val reportMsg = roomMsg(
             "2026-12-19 18:24:00", "Stein",
-            "[SYNAPSE-REPORT] device=A1B2C3 v=0.7.6-teacher total=2 learned=[gen-ok] skipped=[]",
+            "[SYNAPSE-REPORT] device=A1B2C3 v=0.7.7-teacher total=2 learned=[gen-ok@0.80(0.75/0.88)] skipped=[]",
         )
         fetcher.fn = { roomJson(m1, m2, m3, reportMsg) }
         runBlocking { manager.syncNow()?.join() }
@@ -2176,7 +2336,7 @@ class LearningRoomTest {
         fail = true
         throwStatus = 200
         runBlocking { manager.syncNow()?.join() }
-        val body1 = "[SYNAPSE-REPORT] device=A1B2C3 v=0.7.6-teacher total=1 learned=[p-1] skipped=[]"
+        val body1 = "[SYNAPSE-REPORT] device=A1B2C3 v=0.7.7-teacher total=1 learned=[p-1@0.80(0.75/0.88)] skipped=[]"
         assertEquals(listOf(body1), seen)
         assertEquals(listOf(body1), pendingAtPost) // saved before POST
         assertEquals(body1, st.load().pendingReport)
@@ -2257,7 +2417,7 @@ class LearningRoomTest {
             poster = poster,
             deviceShortId = { "A1B2C3" },
         )
-        val expected = "[SYNAPSE-REPORT] device=A1B2C3 v=0.7.6-teacher total=16 learned=[${ids.joinToString(",")}] skipped=[]"
+        val expected = "[SYNAPSE-REPORT] device=A1B2C3 v=0.7.7-teacher total=16 learned=[${ids.joinToString(",")}] skipped=[]"
 
         // 1) First 0.7.5 sync (no new messages) → one initial catch-up report for
         // the 16 already-learned items. The POST fails → pending + error shown on

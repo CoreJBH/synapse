@@ -12,6 +12,8 @@
 #include <cstdio>
 #include <cstring>
 #include <cstdint>
+#include <cstddef>
+#include <string>
 
 #include "snn_core.h"
 
@@ -48,6 +50,77 @@ static void printScores(const char* title, const char* const* items, int n) {
                 items[i]);
     (void)serial;
   }
+}
+
+// ---- v0.7.7 regression fixture: a learning-room-like sequence --------------
+// 21 earlier facts (an already-aged phone) + the 18 items posted to the study
+// room on 2026-12-21 (`factText == "<question> <answer>"`, exactly what
+// SynTeach.factText teaches). The device showed L1 collapse after ~13 teaches;
+// this sequence pins the fixed dynamics over 39 cumulative teaches.
+struct StoredFact {
+  const char* q;
+  const char* a;
+};
+static const StoredFact kAgingFacts[21] = {
+    {"대한민국의 수도는 어디인가?", "서울"},
+    {"물의 화학식은 무엇인가?", "H2O"},
+    {"지구에서 가장 큰 바다는 무엇인가?", "태평양"},
+    {"1킬로미터는 몇 미터인가?", "1000"},
+    {"광합성에 필요한 기체는 무엇인가?", "이산화탄소"},
+    {"인체에서 가장 큰 장기는 무엇인가?", "간"},
+    {"빛의 속도는 초속 몇 킬로미터인가?", "30만"},
+    {"로마 제국의 수도는 어디였는가?", "로마"},
+    {"컴퓨터에서 1바이트는 몇 비트인가?", "8"},
+    {"지구의 위성은 무엇인가?", "달"},
+    {"가장 작은 소수는 무엇인가?", "2"},
+    {"에펠탑이 있는 도시는 어디인가?", "파리"},
+    {"소금의 주성분은 무엇인가?", "염화나트륨"},
+    {"사람의 심장은 몇 개의 방으로 되어 있는가?", "4"},
+    {"태양에서 가장 가까운 행성은 무엇인가?", "수성"},
+    {"곤충의 다리는 몇 개인가?", "6"},
+    {"한 시간은 몇 분인가?", "60"},
+    {"피아노의 건반은 모두 몇 개인가?", "88"},
+    {"가장 큰 아프리카 사막은 무엇인가?", "사하라"},
+    {"봄 여름 가을 겨울을 영어로 순서대로 부르면?", "spring"},
+    {"식물이 이산화탄소를 흡수해 내놓는 기체는 무엇인가?", "산소"},
+};
+static const StoredFact kRoomFacts[18] = {
+    {"지구 대기에서 가장 많은 비율을 차지하는 기체는 무엇인가?", "질소"},
+    {"프랑스의 수도는 어디인가?", "파리"},
+    {"9 곱하기 7은 얼마인가? 숫자만 답하라.", "63"},
+    {"만리장성은 어느 나라에 있는가?", "중국"},
+    {"혈액에서 산소를 운반하는 세포는 무엇인가?", "적혈구"},
+    {"수열 2, 4, 8, 16 다음에 올 수는 무엇인가? 숫자만 답하라.", "32"},
+    {"영어 알파벳은 모두 몇 개인가? 숫자만 답하라.", "26"},
+    {"뜨거운 냄비를 맨손으로 잡으면 안 되는 이유는 무엇인가?", "화상"},
+    {"에베레스트산은 어느 산맥에 속하는가?", "히말라야"},
+    {"자석에 잘 붙는 대표적인 금속은 무엇인가?", "철"},
+    {"2분의 1 더하기 2분의 1은 얼마인가? 숫자만 답하라.", "1"},
+    {"달은 무엇의 주위를 도는가?", "지구"},
+    {"태양계 중심에 있으며 지구에 빛과 열을 주는 별은 무엇인가?", "태양"},
+    {"아시아와 아메리카 대륙 사이에 있는 가장 큰 대양은 무엇인가?", "태평양"},
+    {"27에 15를 더하면 얼마인가? 숫자만 답하라.", "42"},
+    {"고대 이집트 사람들이 농사를 지으며 살았던 강은 무엇인가?", "나일강"},
+    {"눈이 오면 길이 미끄럽다. 눈이 왔다면 길은 어떻게 되는가?", "길이 미끄럽다"},
+    {"손을 씻을 때 세균을 줄이기 위해 물과 함께 쓰는 것은 무엇인가?", "비누"},
+};
+static std::string factOf(const StoredFact& f) { return std::string(f.q) + " " + f.a; }
+
+static int profileNonZero(const Engine& e) {
+  int nz = 0;
+  for (int j = 0; j < kL1; ++j)
+    if (e.l1ActivationProfile(j) > 0) ++nz;
+  return nz;
+}
+
+static void rewriteBlobChecksum(uint8_t* buf, size_t len) {
+  uint64_t sum = 1469598103934665603ull;
+  for (size_t i = 16; i < len; ++i) {
+    sum ^= buf[i];
+    sum *= 1099511628211ull;
+  }
+  const int32_t checksum = (int32_t)(sum & 0x7FFFFFFFull);
+  std::memcpy(buf + 12, &checksum, 4);
 }
 
 int main(int argc, char** argv) {
@@ -483,6 +556,131 @@ int main(int argc, char** argv) {
     Engine bad;
     bad.init(42);
     check(!bad.deserialize(badV3, n3), "v3 negative memoryCount still rejected");
+  }
+
+  // ---- (7) v0.7.7: L1 endurance over 39 cumulative teaches + collapse rescue
+  std::printf("\n[7] v0.7.7 L1 endurance (21+18 learning-room sequence) + collapse rescue\n");
+  {
+    Engine e;
+    e.init(kSeedDefault);
+    int minSpikes = 1 << 30, minNz = kL1;
+    // 21 already-learned facts age the engine, then the 18 room items.
+    for (const StoredFact& f : kAgingFacts) {
+      const std::string fact = factOf(f);
+      const int32_t before = e.l1CumulativeSpikes();
+      const int serial = e.teach(fact.c_str());
+      const int sp = e.l1CumulativeSpikes() - before;
+      const int nz = profileNonZero(e);
+      if (serial <= 0 || sp < minSpikes) minSpikes = serial <= 0 ? 0 : sp;
+      if (nz < minNz) minNz = nz;
+    }
+    int itemMinSnn = 1 << 30, itemMinScore = 1 << 30, itemMinSpikes = 1 << 30;
+    int itemMinNz = kL1, passed = 0;
+    for (const StoredFact& f : kRoomFacts) {
+      const std::string fact = factOf(f);
+      const int32_t before = e.l1CumulativeSpikes();
+      const int serial = e.teach(fact.c_str());
+      const int sp = e.l1CumulativeSpikes() - before;
+      const int nz = profileNonZero(e);
+      const int score = e.recall(f.q);
+      const int snn = e.lastSnnPpm();
+      const int hdc = e.lastHdcPpm();
+      if (serial <= 0 || sp < itemMinSpikes) itemMinSpikes = serial <= 0 ? 0 : sp;
+      if (nz < itemMinNz) itemMinNz = nz;
+      if (snn < itemMinSnn) itemMinSnn = snn;
+      if (score < itemMinScore) itemMinScore = score;
+      if (e.lastRecallSerial() > 0 && snn > 0 && score >= 650000) ++passed;
+      (void)hdc;
+    }
+    double meanAbs = 0;
+    int maxAbs = 0, atMax = 0;
+    for (int pre = 0; pre < kL0; ++pre) {
+      for (int post = 0; post < kL1; ++post) {
+        const int w = e.weight(pre, post);
+        const int a = w < 0 ? -w : w;
+        meanAbs += a;
+        if (a > maxAbs) maxAbs = a;
+        if (a == 512) ++atMax;
+      }
+    }
+    meanAbs /= (double)(kL0 * kL1);
+    std::printf("    after 39 teaches: min L1 spikes/teach=%d, min profile non-zero=%d/96\n",
+                minSpikes < itemMinSpikes ? minSpikes : itemMinSpikes,
+                minNz < itemMinNz ? minNz : itemMinNz);
+    std::printf("    18 room items: passed=%d/18, min snnPpm=%d, min score=%d ppm\n", passed,
+                itemMinSnn, itemMinScore);
+    std::printf("    weights: mean|w|=%.1f max|w|=%d at512=%d clamps=%d saturations=%d\n",
+                meanAbs, maxAbs, atMax, e.weightClamps(), e.saturations());
+    check(minSpikes > 0 && itemMinSpikes > 0, "L1 keeps firing on every one of the 39 teaches");
+    check(minNz >= 15 && itemMinNz >= 15, "actProfile_ stays healthy (>= 15/96) on every teach");
+    checkEq(passed, 18, "all 18 room items: serial>0, snnPpm>0, score >= 0.65 gate");
+    check(itemMinSnn > 0, "recall(question) keeps a non-zero snnPpm");
+    check(itemMinScore >= 650000, "recall(question) clears the 0.65 gate");
+    check(meanAbs <= 24.0, "mean|w| stays bounded (no runaway)");
+    check(atMax == 0 && e.weightClamps() == 0, "no weight sat at the 512 clamp");
+    checkEq(e.saturations(), 0, "no int32 V_mem/theta saturation");
+  }
+  {
+    // A dead L1 matrix (all-zero weights, like a collapsed 0.7.6 save): the
+    // next teach must detect it and re-seed L1 deterministically, fixing both
+    // the new item and the old memories' profiles.
+    Engine healthy;
+    healthy.init(kSeedDefault);
+    healthy.teach(qaCase().taught);
+    static uint8_t blob[kSerializedCap];
+    const size_t n = healthy.serialize(blob, sizeof(blob));
+    // v4 blob layout: 16-byte prefix | 16 int32 counters | 4 int64 counters |
+    // v_ | theta_ | baseTheta_ | preTrace_ | postTrace_ | w_ (int16 kL0*kL1).
+    const size_t kWOff = 16 + 16 * sizeof(int32_t) + 4 * sizeof(int64_t) +
+                         sizeof(int32_t) * kNeurons * 3 + sizeof(int16_t) * kNeurons * 2;
+    std::memset(blob + kWOff, 0, sizeof(int16_t) * kL0 * kL1);
+    rewriteBlobChecksum(blob, n);
+
+    Engine rescued;
+    rescued.init(kSeedDefault);
+    check(n > 0 && rescued.deserialize(blob, n), "dead-L1 v4 blob loads (format compatible)");
+    const int32_t before = rescued.l1CumulativeSpikes();
+    const int serial = rescued.teach(factOf(kRoomFacts[0]).c_str());
+    const int sp = rescued.l1CumulativeSpikes() - before;
+    const int nz = profileNonZero(rescued);
+    const int score = rescued.recall(kRoomFacts[0].q);
+    std::printf("    rescue teach: serial=%d L1spikes=%d profileNz=%d snn=%d score=%d serial=%d\n",
+                serial, sp, nz, rescued.lastSnnPpm(), score, rescued.lastRecallSerial());
+    check(serial > 0, "collapse rescue: teach still forms the memory");
+    check(sp > 0 && nz >= 15, "collapse rescue: L1 re-seeded and firing (profile >= 15/96)");
+    check(rescued.lastSnnPpm() > 0 && score >= 650000 && rescued.lastRecallSerial() > 0,
+          "collapse rescue: recall passes the 0.65 gate with non-zero snnPpm");
+  }
+  {
+    // Fallback monotonicity: when the SNN term is 0 (the memory profile was
+    // wiped, as in a collapsed save), the score IS the HDC cosine — never
+    // 0.55*hdc, which inverted high-HDC items below low-HDC ones at 0.42.
+    Engine healthy;
+    healthy.init(kSeedDefault);
+    healthy.teach(qaCase().taught);
+    static uint8_t blob[kSerializedCap];
+    const size_t n = healthy.serialize(blob, sizeof(blob));
+    const size_t kMemOff = 16 + 16 * sizeof(int32_t) + 4 * sizeof(int64_t) +
+                           sizeof(int32_t) * kNeurons * 3 + sizeof(int16_t) * kNeurons * 2 +
+                           sizeof(int16_t) * kL0 * kL1 + sizeof(uint8_t) * kNeurons +
+                           sizeof(int32_t) * kNeurons + sizeof(RingEntry) * kRingCap +
+                           sizeof(DwEntry) * kDwCap;
+    const size_t kProfileOff = offsetof(Memory, profile);
+    for (int i = 0; i < kMaxMem; ++i) {
+      std::memset(blob + kMemOff + (size_t)i * sizeof(Memory) + kProfileOff, 0,
+                  sizeof(((Memory*)nullptr)->profile));
+    }
+    rewriteBlobChecksum(blob, n);
+    Engine e;
+    e.init(kSeedDefault);
+    check(e.deserialize(blob, n), "zero-profile v4 blob loads");
+    const int score = e.recall(qaCase().cues[0]);
+    std::printf("    snn=0 fallback: score=%d hdc=%d snn=%d (0.55*hdc would be %d)\n", score,
+                e.lastHdcPpm(), e.lastSnnPpm(), (e.lastHdcPpm() * 55) / 100);
+    checkEq(e.lastSnnPpm(), 0, "wiped profile: snnPpm == 0");
+    check(e.lastHdcPpm() > 0, "wiped profile: HDC still matches");
+    checkEq(score, e.lastHdcPpm(), "snnPpm == 0: score == hdcPpm (no 0.55 penalty, no inversion)");
+    check(score >= 420000, "snnPpm == 0 + strong HDC: recall still returns the serial");
   }
 
   std::printf("\n=========================================================\n");

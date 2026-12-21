@@ -269,13 +269,35 @@ class SynapseLearningRoomEngine(
             val snnLabel = if (serial > 0) core.memoryLabel(serial - 1) else ""
             val tier = core.hdcLastTier()
             val maxPpm = core.hdcLastMaxPpm()
-            val hdcLabel = if (tier > 0 && maxPpm >= LearningRoomSchema.HDC_MATCH_PPM) core.hdcMatchLabel() else ""
+            val hdcMatch = tier > 0 && maxPpm >= LearningRoomSchema.HDC_MATCH_PPM
+            val hdcLabel = if (hdcMatch) core.hdcMatchLabel() else ""
+            val snn = core.lastSnnPpm()
+            val hdc = core.lastHdcPpm()
+            // v0.7.7 — the logged SNN/HDC components must agree with the
+            // confidence rule: when the SNN term is 0 (no assembly evidence)
+            // the effective HDC value is the stronger of the recall score and
+            // the 2-tier HDC match, never 0.55*hdc, so a higher-HDC item can
+            // never be scored below a lower-HDC one.
+            val snnPpm: Int
+            val hdcPpm: Int
+            when {
+                serial > 0 -> {
+                    snnPpm = snn
+                    hdcPpm = if (snn == 0) maxOf(score, if (hdcMatch) maxPpm else 0) else hdc
+                }
+                else -> {
+                    snnPpm = 0
+                    hdcPpm = if (hdcMatch) maxPpm else hdc
+                }
+            }
             return RoomRecall(
                 serial = serial,
                 scorePpm = score,
                 label = snnLabel.ifBlank { hdcLabel },
                 hdcTier = tier,
                 hdcMaxPpm = maxPpm,
+                snnPpm = snnPpm,
+                hdcPpm = hdcPpm,
             )
         }
     }
@@ -457,22 +479,35 @@ class LearningRoomManager(
      */
     private fun pendingReportFor(result: LearningRoomSyncResult): String? {
         val st = result.state
-        val hasNew = result.learnedIds.isNotEmpty() || result.skippedIds.isNotEmpty()
+        // v0.7.7 — learned entries are formatted `id@conf(snn/hdc)` in result.learnedEntries
+        // while the ledger (`st.learnedIds`) stays plain.
+        val hasNew = result.learnedEntries.isNotEmpty() || result.skippedIds.isNotEmpty()
         val neverReported = st.lastReportAtMs == 0L
         return when {
-            hasNew -> LearningRoomReport.body(
-                deviceShortId = deviceShortId(),
-                versionName = BuildConfig.VERSION_NAME,
-                total = st.totalLearned,
-                learnedIds = if (neverReported) st.learnedIds else result.learnedIds,
-                skippedIds = result.skippedIds,
-            )
+            hasNew -> {
+                val learned = if (neverReported) {
+                    // First accepted report on this phone: list every learned id; the
+                    // ones kept in this pass carry their measured components, older
+                    // ledger ids (no measurement) stay plain.
+                    val byPlain = result.learnedEntries.associateBy { LearningRoomIds.plain(it) }
+                    st.learnedIds.map { id -> byPlain[LearningRoomIds.plain(id)] ?: LearningRoomIds.plain(id) }
+                } else {
+                    result.learnedEntries
+                }
+                LearningRoomReport.body(
+                    deviceShortId = deviceShortId(),
+                    versionName = BuildConfig.VERSION_NAME,
+                    total = st.totalLearned,
+                    learnedIds = learned,
+                    skippedIds = result.skippedIds,
+                )
+            }
             st.pendingReport.isEmpty() && neverReported && st.totalLearned > 0 ->
                 LearningRoomReport.body(
                     deviceShortId = deviceShortId(),
                     versionName = BuildConfig.VERSION_NAME,
                     total = st.totalLearned,
-                    learnedIds = st.learnedIds,
+                    learnedIds = st.learnedIds.map(LearningRoomIds::plain),
                     skippedIds = emptyList(),
                 )
             else -> null

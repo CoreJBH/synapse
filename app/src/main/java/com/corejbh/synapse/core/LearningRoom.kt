@@ -21,8 +21,12 @@ import java.util.Locale
  * posted as `who="Stein"` (Apps Script rejects an unknown `who` with
  * `{"ok":false,"error":"bad who"}`) and is kept in `pendingReport` until the
  * POST is confirmed. Since v0.7.6 each `skipped=[…]` entry carries the
- * measured confidence and the rejection reason (`<id>@<0.xx>:<gate|check|both|teach>`)
- * so the room can tell a low-confidence miss from a failed check without asking. Everything here
+ * measured confidence and the rejection reason (`<id>@<0.xx>:<gate|check|both|teach>`).
+ * Since v0.7.7 BOTH lists carry the measured recall components: a kept item is
+ * `<id>@<confidence>(<snn>/<hdc>)` (e.g. `id@0.82(0.75/0.88)`) and a rejected
+ * one `<id>@<confidence>:<reason>(<snn>/<hdc>)` (e.g. `id@0.48:gate(0.00/0.87)`),
+ * so the room can see whether the SNN assembly or the HDC cosine drove the
+ * score without asking. Everything here
  * is pure Kotlin (no Android, no native call) so `LearningRoomTest` drives
  * exactly the object the phone runs; the phone adapters (HTTP GET/POST,
  * `CoreWorker` engine section, Lab/background/JobService wiring) live in
@@ -547,8 +551,10 @@ object LearningRoomJson {
         val state = LearningRoomState(
             lastSeenTime = (root["lastSeenTime"] as? String) ?: "",
             recentHashes = strings(root["recentHashes"]),
-            seenIds = strings(root["seenIds"]),
-            learnedIds = strings(root["learnedIds"]),
+            // v0.7.7 — ledgers are plain ids; strip any `@…` diagnostic suffix if
+            // a formatted report entry ever reached these fields.
+            seenIds = strings(root["seenIds"]).map(LearningRoomIds::plain),
+            learnedIds = strings(root["learnedIds"]).map(LearningRoomIds::plain),
             lastAttemptAtMs = longOf(root["lastAttemptAtMs"]),
             lastSuccessAtMs = longOf(root["lastSuccessAtMs"]),
             lastLearned = intOf(root["lastLearned"]),
@@ -650,6 +656,16 @@ object LearningRoomScheduler {
 
 // ----------------------------------------------------------- the engine
 
+/**
+ * v0.7.7 — `[SYNAPSE-REPORT]` entries carry a diagnostic suffix
+ * (`<id>@0.82(0.75/0.88)`, `<id>@0.48:gate(0.00/0.87)`); every ledger and dedup
+ * check compares only the plain id. Anything parsed back into an id is
+ * stripped with [plain], so a formatted entry can never become a second id.
+ */
+object LearningRoomIds {
+    fun plain(entry: String): String = entry.substringBefore('@')
+}
+
 /** One read-only recall probe of the engine. */
 data class RoomRecall(
     val serial: Int = -1,
@@ -657,16 +673,31 @@ data class RoomRecall(
     val label: String = "",
     val hdcTier: Int = 0,
     val hdcMaxPpm: Int = 0,
+    /** v0.7.7 — the two score components: SNN assembly cosine and HDC cosine (ppm). */
+    val snnPpm: Int = 0,
+    val hdcPpm: Int = 0,
 ) {
     val matched: Boolean
         get() = label.isNotBlank() &&
             (serial > 0 || (hdcTier > 0 && hdcMaxPpm >= LearningRoomSchema.HDC_MATCH_PPM))
 
-    /** The measured confidence of this item: the recall score of the match, 0 when unmatched. */
+    /**
+     * The measured confidence of this item: the recall score of the match, 0 when unmatched.
+     *
+     * v0.7.7 — when the SNN term is zero (no assembly evidence: degenerate cue or
+     * stored profile, or a miss) the confidence is the HDC value, not 0.55*hdc.
+     * That removes the inversion around 0.55*hdc == 0.42 where a stronger HDC
+     * match produced a *lower* confidence than a weaker one.
+     */
     val confidencePpm: Int
         get() = when {
             !matched -> 0
-            serial > 0 -> scorePpm
+            serial > 0 -> if (snnPpm == 0) {
+                val hdcMatch = if (hdcTier > 0 && hdcMaxPpm >= LearningRoomSchema.HDC_MATCH_PPM) hdcMaxPpm else 0
+                maxOf(scorePpm, hdcPpm, hdcMatch)
+            } else {
+                scorePpm
+            }
             else -> hdcMaxPpm
         }
 }
@@ -755,20 +786,51 @@ data class LearningRoomSyncResult(
     val skipped: Int = 0,
     val error: String = "",
     val state: LearningRoomState = LearningRoomState(),
-    /** v0.7.4 — ids kept in THIS pass, plain `item.id` (for the `[SYNAPSE-REPORT]` learned=[…]). */
+    /** v0.7.4 — ids kept in THIS pass, plain `item.id` (the ledger form; never carries a suffix). */
     val learnedIds: List<String> = emptyList(),
+    /**
+     * v0.7.7 — kept items formatted for the `[SYNAPSE-REPORT]` `learned=[…]` list:
+     * `<id>@<confidence 0.xx>(<snn 0.xx>/<hdc 0.xx>)`, e.g. `id@0.82(0.75/0.88)`.
+     * `seenIds` / `learnedIds` keep the plain ids only.
+     */
+    val learnedEntries: List<String> = emptyList(),
     /**
      * v0.7.4 — ids evaluated and rejected in THIS pass (for the `[SYNAPSE-REPORT]` skipped=[…]).
      * v0.7.6 — each entry is `<id>@<confidence 0.xx>:<reason>` (see [LearningRoomSkip]), e.g.
-     * `sup20261220-001@0.61:gate`, `g20261220-003@0.72:check`. `seenIds` / `learnedIds`
-     * always keep the plain `item.id` — the diagnostic suffix never enters the ledger.
+     * `sup20261220-001@0.61:gate`, `g20261220-003@0.72:check`.
+     * v0.7.7 — it also carries the SNN/HDC components: `<id>@<conf>:<reason>(<snn>/<hdc>)`,
+     * e.g. `id@0.48:gate(0.00/0.87)`. `seenIds` / `learnedIds` always keep the plain
+     * `item.id` — the diagnostic suffix never enters the ledger.
      */
     val skippedIds: List<String> = emptyList(),
 )
 
 /**
+ * v0.7.7 — the `[SYNAPSE-REPORT]` entry shapes, with every ppm value written as
+ * two decimals (Locale.US, so no comma locale slips in):
+ *
+ *  - kept:    `<id>@<confidence>(<snn>/<hdc>)`          e.g. `id@0.82(0.75/0.88)`
+ *  - skipped: `<id>@<confidence>:<reason>(<snn>/<hdc>)` e.g. `id@0.48:gate(0.00/0.87)`
+ */
+object LearningRoomEntry {
+    private fun two(ppm: Int): String = String.format(Locale.US, "%.2f", ppm / 1_000_000.0)
+
+    fun learned(itemId: String, confidencePpm: Int, snnPpm: Int, hdcPpm: Int): String =
+        "$itemId@${two(confidencePpm)}(${two(snnPpm)}/${two(hdcPpm)})"
+
+    fun skipped(
+        itemId: String,
+        confidencePpm: Int,
+        reason: String,
+        snnPpm: Int = 0,
+        hdcPpm: Int = 0,
+    ): String = "$itemId@${two(confidencePpm)}:$reason(${two(snnPpm)}/${two(hdcPpm)})"
+}
+
+/**
  * v0.7.6 — why an evaluated item was not kept, and the `[SYNAPSE-REPORT]`
- * `skipped=[…]` entry format: `<id>@<confidence 0.xx>:<reason>`.
+ * `skipped=[…]` entry format: `<id>@<confidence 0.xx>:<reason>(<snn>/<hdc>)`
+ * (v0.7.7 adds the SNN/HDC components; see [LearningRoomEntry]).
  *
  *  - [REASON_TEACH] — the engine did not accept the teach (`serial <= 0`, or no
  *    snapshot to roll back to): `confidence = 0.00`.
@@ -782,9 +844,17 @@ object LearningRoomSkip {
     const val REASON_CHECK = "check"
     const val REASON_BOTH = "both"
 
-    /** `sup20261220-001@0.61:gate` — the confidence is the measured ppm as `0.00` (Locale.US). */
-    fun format(itemId: String, confidencePpm: Int, reason: String): String =
-        "$itemId@${String.format(Locale.US, "%.2f", confidencePpm / 1_000_000.0)}:$reason"
+    /**
+     * `sup20261220-001@0.61:gate(0.00/0.87)` — confidence, reason and the
+     * measured SNN/HDC components as `0.00` (Locale.US).
+     */
+    fun format(
+        itemId: String,
+        confidencePpm: Int,
+        reason: String,
+        snnPpm: Int = 0,
+        hdcPpm: Int = 0,
+    ): String = LearningRoomEntry.skipped(itemId, confidencePpm, reason, snnPpm, hdcPpm)
 }
 
 /** v0.7.6 — one apply attempt's outcome: kept, or the measured confidence and [LearningRoomSkip] reason. */
@@ -792,6 +862,9 @@ data class LearningRoomApply(
     val applied: Boolean,
     val confidencePpm: Int = 0,
     val reason: String = "",
+    /** v0.7.7 — the recall score components of this attempt (0 for a refused teach). */
+    val snnPpm: Int = 0,
+    val hdcPpm: Int = 0,
 )
 
 /**
@@ -800,11 +873,13 @@ data class LearningRoomApply(
  * not (`skipped=[…]`) and the cumulative `total` without asking the owner.
  *
  * Format (one line, the marker first):
- * `[SYNAPSE-REPORT] device=<DeviceIds.shortId> v=<versionName> total=<total> learned=[id1,id2] skipped=[id3@0.61:gate]`
+ * `[SYNAPSE-REPORT] device=<DeviceIds.shortId> v=<versionName> total=<total> learned=[id1@0.82(0.75/0.88)] skipped=[id3@0.48:gate(0.00/0.87)]`
  *
  * v0.7.6: each `skipped=[…]` entry is `<id>@<confidence 0.xx>:<reason>`
- * ([LearningRoomSkip]; `gate` / `check` / `both` / `teach`) while `learned=[…]`
- * stays plain ids, so a skip says how close it was without a separate message.
+ * ([LearningRoomSkip]; `gate` / `check` / `both` / `teach`).
+ * v0.7.7: both lists carry the measured recall components `(<snn>/<hdc>)`
+ * ([LearningRoomEntry]); a pre-0.7.7 ledger id without a measurement stays a
+ * plain id in the first catch-up report.
  *
  * v0.7.5: posted as `who="Stein"` ([LearningRoomSchema.REPORT_WHO] — Apps Script
  * answers `{"ok":false,"error":"bad who"}` for `Synapse`) to
@@ -915,6 +990,7 @@ class LearningRoomSyncer(
         val seen = LinkedHashSet(before.seenIds)
         val learnedIds = LinkedHashSet(before.learnedIds)
         val newlyLearned = ArrayList<String>()
+        val newlyLearnedEntries = ArrayList<String>()
         val newlySkipped = ArrayList<String>()
 
         for (msg in fresh) {
@@ -929,8 +1005,10 @@ class LearningRoomSyncer(
                 TeachParse.Untagged -> { skipped++; continue }
                 is TeachParse.Malformed -> { skipped++; continue }
             }
-            // Rule 2: one id, once — ever.
-            if (item.id in seen || item.id in learnedIds) {
+            // Rule 2: one id, once — ever. v0.7.7: dedup on the PLAIN id
+            // (`@…` diagnostic suffixes are never part of the ledger).
+            val plainId = LearningRoomIds.plain(item.id)
+            if (plainId in seen || plainId in learnedIds) {
                 skipped++
                 continue
             }
@@ -938,19 +1016,26 @@ class LearningRoomSyncer(
                 RoomDisposition.OWNER -> applyOwner(item)
                 else -> applyTeam(item)
             }
-            // v0.7.6: the ledger gets the plain item.id only — the `@0.xx:reason`
-            // diagnostic suffix never enters seenIds / learnedIds.
-            seen += item.id
+            // v0.7.6/0.7.7: the ledger gets the plain item.id only — the
+            // `@0.xx(...)` diagnostic suffix never enters seenIds / learnedIds.
+            seen += plainId
             if (applied.applied) {
-                learnedIds += item.id
-                newlyLearned += item.id
+                learnedIds += plainId
+                newlyLearned += plainId
+                // v0.7.7 — the report entry carries confidence and the SNN/HDC components.
+                newlyLearnedEntries += LearningRoomEntry.learned(
+                    plainId, applied.confidencePpm, applied.snnPpm, applied.hdcPpm,
+                )
                 learned++
             } else {
                 // v0.7.4: an item id that was evaluated and rejected in THIS pass.
                 // Duplicates (already seen/learned) are not "skipped" ids: they
                 // were not re-evaluated, so the report does not list them.
-                // v0.7.6: each rejected id carries its measured confidence and reason.
-                newlySkipped += LearningRoomSkip.format(item.id, applied.confidencePpm, applied.reason)
+                // v0.7.6/0.7.7: each rejected id carries its measured confidence,
+                // reason and SNN/HDC components.
+                newlySkipped += LearningRoomSkip.format(
+                    plainId, applied.confidencePpm, applied.reason, applied.snnPpm, applied.hdcPpm,
+                )
                 skipped++
             }
         }
@@ -981,21 +1066,27 @@ class LearningRoomSyncer(
             error = "",
             state = next,
             learnedIds = capList(newlyLearned),
+            learnedEntries = capList(newlyLearnedEntries),
             skippedIds = capList(newlySkipped),
         )
     }
 
     /** 전병헌: `USER_EXPLICIT` — apply immediately, no confidence gate. */
     private fun applyOwner(item: SynTeach): LearningRoomApply {
-        val serial = engine.withEngine {
+        val outcome = engine.withEngine {
             val s = teach(item.factText)
-            if (s > 0) save()
-            s
+            if (s <= 0) return@withEngine LearningRoomApply(false, 0, LearningRoomSkip.REASON_TEACH)
+            // v0.7.7 — the recall probe is diagnostic only: the owner's item is
+            // kept whatever it measures (never gated, never rolled back), and the
+            // numbers go into `[SYNAPSE-REPORT] learned=[id@conf(snn/hdc)]`.
+            val recall = probe(item.question)
+            save()
+            LearningRoomApply(true, recall.confidencePpm, "", recall.snnPpm, recall.hdcPpm)
         }
-        if (serial <= 0) return LearningRoomApply(false, 0, LearningRoomSkip.REASON_TEACH)
+        if (!outcome.applied) return outcome
         engine.markEngineMutation()
         engine.recordUserExplicit(item.question, item.factText)
-        return LearningRoomApply(true)
+        return outcome
     }
 
     /**
@@ -1017,11 +1108,13 @@ class LearningRoomSyncer(
             // v0.7.6 — keep both halves of the gate decision separately so a
             // rejected item reports which one refused it and the measured confidence.
             val confidencePpm = recall.confidencePpm
+            val snnPpm = recall.snnPpm
+            val hdcPpm = recall.hdcPpm
             val gatePassed = confidencePpm >= gatePpm
             val checkPassed = LearningRoomCheck.passed(item.check, item.answer, recall)
             if (gatePassed && checkPassed) {
                 save()
-                LearningRoomApply(true, confidencePpm, "")
+                LearningRoomApply(true, confidencePpm, "", snnPpm, hdcPpm)
             } else {
                 // Below the gate or wrong check: put the engine back in memory —
                 // nothing new is ever saved, so the ungated item cannot come back on restart.
@@ -1031,7 +1124,7 @@ class LearningRoomSyncer(
                     !gatePassed -> LearningRoomSkip.REASON_GATE
                     else -> LearningRoomSkip.REASON_CHECK
                 }
-                LearningRoomApply(false, confidencePpm, reason)
+                LearningRoomApply(false, confidencePpm, reason, snnPpm, hdcPpm)
             }
         }
         if (outcome.applied) engine.markEngineMutation()

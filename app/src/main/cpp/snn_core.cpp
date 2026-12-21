@@ -288,18 +288,61 @@ void Engine::applyStdp(int pre, int postIndex, bool ltp_event) {
   }
 }
 
-// Homeostatic re-centring: keep every L1 neuron's weight vector zero-mean so
-// the assembly stays input-selective instead of drifting to "fire always".
+// v0.7.7 — L1 population excitability homeostasis: when a teach drives the
+// L1 population above (or below) the target spike budget, the L1 base
+// threshold is raised (lowered) proportionally so activity cannot run away to
+// saturation and cannot fall silent. Stored in the already-serialized
+// baseTheta_, so a loaded state keeps its balance.
+void Engine::homeostaticExcitability(const int32_t* counts) {
+  constexpr int32_t kTargetLow = 120;   // spikes in one teach (2 reps)
+  constexpr int32_t kTargetHigh = 320;
+  constexpr int32_t kSpanUv = 24000;    // allowed shift from kThreshUv
+  int32_t total = 0;
+  for (int j = 0; j < kL1; ++j) total += counts ? counts[kL1Index + j] : 0;
+  int32_t delta = 0;
+  if (total > kTargetHigh) {
+    delta = 120 + (total - kTargetHigh) * 2;
+    if (delta > 1200) delta = 1200;
+  } else if (total < kTargetLow) {
+    delta = -(120 + (kTargetLow - total) * 2);
+    if (delta < -1200) delta = -1200;
+  }
+  if (delta == 0) return;
+  for (int j = 0; j < kL1; ++j) {
+    int32_t b = baseTheta_[kL1Index + j] + delta;
+    if (b > kThreshUv + kSpanUv) b = kThreshUv + kSpanUv;
+    if (b < kThreshUv - kSpanUv) b = kThreshUv - kSpanUv;
+    baseTheta_[kL1Index + j] = b;
+    if (delta > 0 && theta_[kL1Index + j] < b) theta_[kL1Index + j] = b;
+  }
+}
+
+// Homeostatic re-centring + norm control (v0.7.7): each L1 neuron's weight
+// vector is kept zero-mean so the assembly stays input-selective instead of
+// drifting to "fire always", AND rescaled to a fixed L1 norm so learning can
+// never run away into +-512 saturation (the 0.7.6 re-centring alone let
+// mean|w| creep from 16 to ~47 while the LTD-heavy STDP silenced L1).
 void Engine::homeostaticRenormalize() {
+  constexpr int32_t kColL1Target = 2560;  // mean |w| == 16 per column
+  int32_t tmp[kL0];
   for (int post = 0; post < kL1; ++post) {
     int32_t sum = 0;
     for (int pre = 0; pre < kL0; ++pre) sum += w_[pre * kL1 + post];
     int32_t mean = sum / kL0;
-    if (mean == 0) continue;
+    int64_t absSum = 0;
     for (int pre = 0; pre < kL0; ++pre) {
       int32_t v = (int32_t)w_[pre * kL1 + post] - mean;
-      if (v > kWeightMax) v = kWeightMax;
-      if (v < -kWeightMax) v = -kWeightMax;
+      tmp[pre] = v;
+      absSum += v < 0 ? -v : v;
+    }
+    for (int pre = 0; pre < kL0; ++pre) {
+      int32_t v = 0;
+      if (absSum > 0) {
+        int64_t x = ((int64_t)tmp[pre] * kColL1Target + (tmp[pre] >= 0 ? absSum / 2 : -absSum / 2)) / absSum;
+        if (x > kWeightMax) x = kWeightMax;
+        if (x < -kWeightMax) x = -kWeightMax;
+        v = (int32_t)x;
+      }
       w_[pre * kL1 + post] = (int16_t)v;
     }
   }
@@ -368,19 +411,27 @@ void Engine::stepInternal(bool allowLearning) {
     }
   }
 
-  // Traces decay before the new spikes land.
+  // Traces decay before the new spikes land. v0.7.7: 3/4 per step with a
+  // floor at 0 (was 7/8): the ~56-step LTD window let every post spike depress
+  // the weights for dozens of later pre spikes, so LTD outnumbered LTP ~4:1
+  // and L1 went silent after ~13 teaches. The shorter window balances causal
+  // LTP against anti-causal LTD.
   for (int n = 0; n < kNeurons; ++n) {
     int16_t t = preTrace_[n];
-    if (t > 0) preTrace_[n] = (int16_t)(t - (t >> 3));
+    if (t > 0) { t = (int16_t)(t - (t >> 2)); preTrace_[n] = t < 32 ? 0 : t; }
     t = postTrace_[n];
-    if (t > 0) postTrace_[n] = (int16_t)(t - (t >> 3));
+    if (t > 0) { t = (int16_t)(t - (t >> 2)); postTrace_[n] = t < 32 ? 0 : t; }
   }
 
-  // Adaptive threshold relaxes back to its base.
+  // Adaptive threshold relaxes back to its base (both directions, so an L1
+  // excitability homeostasis written into baseTheta_ is tracked).
   for (int n = 0; n < kNeurons; ++n) {
     if (theta_[n] > baseTheta_[n]) {
       theta_[n] -= (theta_[n] - baseTheta_[n]) / 8 + 1;
       if (theta_[n] < baseTheta_[n]) theta_[n] = baseTheta_[n];
+    } else if (theta_[n] < baseTheta_[n]) {
+      theta_[n] += (baseTheta_[n] - theta_[n]) / 8 + 1;
+      if (theta_[n] > baseTheta_[n]) theta_[n] = baseTheta_[n];
     }
   }
 
@@ -522,6 +573,39 @@ void Engine::encodeText(const char* utf8, int seed, int8_t out[kHdcDim]) {
   hdcEncodeText(utf8, seed, out);
 }
 
+// v0.7.7 — L1 collapse rescue. A state saved by 0.7.6 (or any degenerate
+// weight matrix) can load with L1 effectively silent: with no L1 spikes there
+// is no LTP and the collapse is permanent. When a teach presentation produces
+// almost no L1 activity, the L0->L1 matrix is re-seeded deterministically from
+// the engine RNG (the same small random matrix init() builds) and the L1
+// neurons are reset; the stored memory profiles are then refreshed from their
+// labels with the new matrix. Deterministic: the RNG state is serialized.
+void Engine::rehabilitateL1() {
+  for (int pre = 0; pre < kL0; ++pre) {
+    for (int post = 0; post < kL1; ++post) {
+      int32_t v = (int32_t)(rng_.next() % 65u) - 32;  // [-32, 32], zero mean
+      w_[pre * kL1 + post] = (int16_t)v;
+    }
+  }
+  for (int j = 0; j < kL1; ++j) {
+    const int n = kL1Index + j;
+    v_[n] = kRestUv;
+    theta_[n] = kThreshUv;
+    baseTheta_[n] = kThreshUv;
+    preTrace_[n] = 0;
+    postTrace_[n] = 0;
+    refractory_[n] = 0;
+  }
+  // Refresh every stored memory's L1 profile against the new matrix so old
+  // memories are not left with an all-zero (dead) profile.
+  int8_t vec[kHdcDim];
+  for (int i = 0; i < memCount_ && i < kMaxMem; ++i) {
+    encodeText(memories_[i].label, seed_, vec);
+    present(vec, false, 2, nullptr);
+    for (int j = 0; j < kL1; ++j) memories_[i].profile[j] = (int16_t)actProfile_[j];
+  }
+}
+
 int Engine::teach(const char* utf8) {
   if (!learningEnabled_) return -1;
   if (!utf8 || !*utf8) return -1;
@@ -535,10 +619,23 @@ int Engine::teach(const char* utf8) {
   int64_t ltd0 = ltd_;
 
   present(vec, true, 2, nullptr);
-  homeostaticRenormalize();
-
   int32_t counts[kNeurons];
   for (int n = 0; n < kNeurons; ++n) counts[n] = act_[n] - before[n];
+  // v0.7.7 — collapse guard: too little L1 activity means the matrix is dead
+  // (e.g. a collapsed 0.7.6 state was loaded). Re-seed L1 and present again.
+  int32_t l1Spikes = 0;
+  int32_t l1Nz = 0;
+  for (int j = 0; j < kL1; ++j) {
+    l1Spikes += counts[kL1Index + j];
+    if (actProfile_[j] > 0) ++l1Nz;
+  }
+  if (l1Spikes < 40 || l1Nz < 12) {
+    rehabilitateL1();
+    present(vec, true, 2, nullptr);
+    for (int n = 0; n < kNeurons; ++n) counts[n] = act_[n] - before[n];
+  }
+  homeostaticExcitability(counts);
+  homeostaticRenormalize();
 
   int slot = memNext_;
   memNext_ = (memNext_ + 1) % kMaxMem;
@@ -606,6 +703,8 @@ int Engine::teach(const char* utf8) {
 
   lastRecallSerial_ = m.serial;
   lastRecallScore_ = ppm[slot];
+  lastSnnPpm_ = snnPpm_[slot];
+  lastHdcPpm_ = hdcPpm_[slot];
   return m.serial;
 }
 
@@ -635,7 +734,10 @@ void Engine::scoreMemories(const int8_t* vec, const int32_t* counts, int32_t* ou
     }
     int32_t hdcPpm = cosinePpm(vec, m.hdc);
     if (hdcPpm < 0) hdcPpm = 0;
-    int32_t score = (snnPpm * 45 + hdcPpm * 55) / 100;
+    // v0.7.7 — no paradox: when the SNN term carries no evidence (0), the
+    // score IS the HDC cosine instead of 0.55*hdc, so a stronger HDC match can
+    // never score below a weaker one around the 0.42 recall threshold.
+    int32_t score = snnPpm > 0 ? (snnPpm * 45 + hdcPpm * 55) / 100 : hdcPpm;
     outPpm[i] = score;
     memoryScore_[i] = score;
     snnPpm_[i] = snnPpm;
@@ -647,6 +749,8 @@ int Engine::recall(const char* utf8) {
   if (memCount_ == 0 || !utf8 || !*utf8) {
     lastRecallSerial_ = -1;
     lastRecallScore_ = 0;
+    lastSnnPpm_ = 0;
+    lastHdcPpm_ = 0;
     hdc_.resetMatch();
     ++recallOps_;
     return 0;

@@ -301,6 +301,14 @@ class Engine {
   int memoryScorePpm(int index) const { return memoryScore_[index]; }
   int lastSnnPpm() const { return lastSnnPpm_; }
   int lastHdcPpm() const { return lastHdcPpm_; }
+  // v0.7.7 — read-only L1 health probes (used by the 30+ teach regression gate
+  // and diagnostics; they never change state).
+  int32_t l1ActivationProfile(int j) const { return actProfile_[j]; }
+  int32_t l1CumulativeSpikes() const {
+    int32_t s = 0;
+    for (int j = 0; j < kL1; ++j) s += act_[kL1Index + j];
+    return s;
+  }
   static int tokenCount(const char* utf8);
 
   // ------------------------------------------- Stage 1: LifeHD 2-tier HDC
@@ -358,6 +366,8 @@ class Engine {
   void present(const int8_t* vec, bool learn, int reps, int32_t* counts);
   void applyStdp(int pre, int post, bool ltp);
   void homeostaticRenormalize();
+  void homeostaticExcitability(const int32_t* counts);
+  void rehabilitateL1();
   void recordDw(int pre, int post, int delta, bool ltp);
   void recordSpike(int neuron, int layer);
   void computeStimulusCurrent(const int8_t* vec);
