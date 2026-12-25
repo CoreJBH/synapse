@@ -112,7 +112,13 @@ fun BrainSection(
         warn = !core.resVectorPathNeon(),
     )
     KeyValueRow(stringResource(R.string.lab_logical_step), groupDigits(core.logicalStep()))
-    KeyValueRow(stringResource(R.string.lab_memories), "${core.memoryCount()} / 8")
+    val net = core.netStats()
+    KeyValueRow(stringResource(R.string.lab_memories), "${net.memories} / ${net.memoryCap}")
+    KeyValueRow(
+        stringResource(R.string.brain_net_synapses),
+        "${groupDigits(net.synapses)} / ${groupDigits(net.synapseCap)}",
+    )
+    KeyValueRow(stringResource(R.string.brain_net_events), groupDigits(net.lastEvents))
     KeyValueRow(
         stringResource(R.string.brain_hdc_wm),
         "${core.hdcWmUsed()} / ${core.hdcWmCap()}",

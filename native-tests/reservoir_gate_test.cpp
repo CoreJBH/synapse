@@ -2,7 +2,7 @@
 //
 //   g++ -std=c++17 -O2 -I app/src/main/cpp -o res_gate \
 //       native-tests/reservoir_gate_test.cpp \
-//       app/src/main/cpp/reservoir.cpp app/src/main/cpp/snn_core.cpp \
+//       app/src/main/cpp/reservoir.cpp app/src/main/cpp/snn_core.cpp app/src/main/cpp/assoc_net.cpp \
 //       app/src/main/cpp/hdc_memory.cpp app/src/main/cpp/accel.cpp
 //   ./res_gate          # Kaya's five Stage 2 gates (10,000 steps, 3 runs)
 //   ./res_gate --fast   # fast-check depth (1,000 steps, 2 runs) — not used in CI

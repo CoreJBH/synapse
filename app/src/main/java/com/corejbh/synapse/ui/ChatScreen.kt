@@ -155,9 +155,7 @@ fun ChatScreen(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
-                    "${core.version()} · t=${core.timestep()} · mem ${core.memoryCount()}/8 · " +
-                        "WM ${core.hdcWmUsed()}/${core.hdcWmCap()} · " +
-                        "LTM ${core.hdcLtmUsed()}/${core.hdcLtmCap()} · " +
+                    "${core.version()} · t=${core.timestep()} · mem ${core.memoryCount()}/${BufferLayout.NET_MEMORIES} · " +
                         "LTP ${groupDigits(core.pdLtp())} / LTD ${groupDigits(core.pdLtd())}",
                     color = SynapseMuted,
                     fontSize = 9.sp,

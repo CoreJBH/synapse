@@ -20,8 +20,6 @@ interface ChatEngineProbe {
     fun memoryLabelForSerial(serial: Int): String
     fun teach(text: String): Int
     fun save()
-    fun setStimulus(text: String)
-    fun step(steps: Int)
     fun pdLtp(): Long
     fun pdLtd(): Long
     fun timestep(): Long
@@ -32,8 +30,9 @@ interface ChatEngineProbe {
  *
  *  1. [prepare] runs **inside** `worker.withCore` (and inside
  *     [TeacherTurnFlow.chatTurn] so the teacher's `before` snapshot is pinned
- *     before the turn teaches): use the recalled snapshot for the reply,
- *     teach the turn in the background, and build the recall-based sentence.
+ *     before the turn teaches): use the recalled snapshot for the reply, teach
+ *     what the turn says unless it is a question, and build the recall-based
+ *     sentence.
  *  2. [finish] runs **outside** the worker: if a Qwen model is loaded and idle
  *     it may rephrase the sentence with a short timeout; any failure, timeout
  *     or contention with a teacher drain returns the recall sentence at once.
@@ -51,9 +50,6 @@ object ChatTurnFlow {
 
     /** `kHdcMatchPpm` (hdc_memory.h): the cosine a LifeHD WM/LTM slot must clear. */
     const val HDC_MATCH_PPM = 300_000
-
-    /** A chat turn steps the core this many times before teaching (as before). */
-    const val CUE_STEPS = 24
 
     /** Auxiliary Qwen generation bounds: short, so Chat never waits on the model. */
     const val MODEL_MAX_TOKENS = 48
@@ -100,12 +96,6 @@ object ChatTurnFlow {
         val prompt = text.trim()
         val plan = ChatTurnPolicy.plan(prompt)
 
-        // Keep the cue's drive on the core for the turn (same as the old replyFor).
-        if (prompt.isNotEmpty()) {
-            core.setStimulus(prompt)
-            core.step(CUE_STEPS)
-        }
-
         val recall: ChatRecall = if (before != null) {
             recallFrom(before)
         } else {
@@ -123,7 +113,9 @@ object ChatTurnFlow {
 
         val learningEnabled = core.learningEnabled()
         var learnedSerial = -1
-        if (learningEnabled && prompt.isNotEmpty()) {
+        // A question says nothing to remember, and a remembered question would be the
+        // best match for itself: asked twice, Synapse would answer with the question.
+        if (learningEnabled && prompt.isNotEmpty() && plan.intent != ChatIntent.QUESTION) {
             learnedSerial = core.teach(prompt)
             if (learnedSerial > 0) core.save()
         }

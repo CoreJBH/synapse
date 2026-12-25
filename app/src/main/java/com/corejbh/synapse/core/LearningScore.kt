@@ -1132,7 +1132,7 @@ object LearningScoreBoard {
 /** Small pure formatters shared by the service, the Lab card and the tests. */
 object LearningScoreFormat {
 
-    /** `"학습 점수 142 · run 100 ms · rest 1000 ms · #7"` — the card detail line. */
+    /** `"학습 점수 142 · every 30 s · #7"` — the card detail line. */
     fun notificationDetail(scoreText: String, detail: String): String =
         if (detail.isBlank()) scoreText else "$scoreText · $detail"
 

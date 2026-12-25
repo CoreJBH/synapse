@@ -18,19 +18,17 @@ class ThermalGuardTest {
     fun coolPhoneRunsTheNormalDutyCycle() {
         val d = ThermalGuard.decide(sample(0, 31.4f, 88))
         assertEquals(GuardMode.NORMAL, d.mode)
-        assertEquals(100L, d.runMs)
-        // Battery-friendly cadence: 100 ms run / 1000 ms rest (was 100 / 200,
-        // which woke the CPU 3.3 times a second continuously).
-        assertEquals(1000L, d.restMs)
+        // Nothing is computed between looks, so the look itself is the only cost.
+        assertEquals(30_000L, d.restMs)
         assertEquals("NONE", sample(0, 31.4f, 88).thermalName)
     }
 
     @Test
-    fun normalDutyCycleStaysUnderTenPercent() {
-        val d = ThermalGuard.decide(sample(0, 31.4f, 88))
-        val duty = d.runMs.toDouble() / (d.runMs + d.restMs).toDouble()
-        assertTrue("NORMAL duty $duty must stay battery friendly (< 0.10)", duty < 0.10)
-        assertTrue("NORMAL must sleep at least a second between bursts", d.restMs >= 1000L)
+    fun aWarmPhoneIsLookedAtLessOftenThanACoolOne() {
+        val cool = ThermalGuard.decide(sample(0, 31.4f, 88))
+        val warm = ThermalGuard.decide(sample(2, 38.4f, 88))
+        assertTrue(warm.restMs > cool.restMs)
+        assertTrue("a phone in a pocket is not woken every second", cool.restMs >= 30_000L)
     }
 
     @Test
@@ -43,8 +41,7 @@ class ThermalGuardTest {
     fun moderateThermalStatusThrottles() {
         val d = ThermalGuard.decide(sample(2, 38.4f, 64))
         assertEquals(GuardMode.THROTTLE, d.mode)
-        assertEquals(20L, d.runMs)
-        assertEquals(800L, d.restMs)
+        assertEquals(60_000L, d.restMs)
     }
 
     @Test
@@ -59,7 +56,6 @@ class ThermalGuardTest {
         val d = ThermalGuard.decide(sample(3, 39.0f, 60))
         assertEquals(GuardMode.PAUSE, d.mode)
         assertTrue(d.reason.contains("SEVERE"))
-        assertEquals(0L, d.runMs)
         assertEquals(0L, d.restMs)
     }
 
@@ -109,7 +105,7 @@ class ThermalGuardTest {
         assertEquals(3, m.transitions)
         assertEquals(12_000L, m.resumedAtMs)
         assertEquals("", m.pauseReason)
-        assertEquals(100L, m.last.runMs)
+        assertEquals(30_000L, m.last.restMs)
     }
 
     @Test

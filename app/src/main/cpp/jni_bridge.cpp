@@ -167,13 +167,28 @@ Java_com_corejbh_synapse_core_SynapseNative_nativeStateHash(JNIEnv*, jobject) {
 
 JNIEXPORT jstring JNICALL
 Java_com_corejbh_synapse_core_SynapseNative_nativeVersion(JNIEnv* env, jobject) {
-  return env->NewStringUTF("SNN/HDC/LSM Core v0.4 (LifeHD 2-tier + reservoir + int64 counters) · No LLM");
+  return env->NewStringUTF("Synapse core v0.8 (event-driven memory + HDC + reservoir)");
 }
 
 // Label of the slot the last HDC query/remember matched (WM or LTM).
 JNIEXPORT jstring JNICALL
 Java_com_corejbh_synapse_core_SynapseNative_nativeHdcMatchLabel(JNIEnv* env, jobject) {
   return env->NewStringUTF(engine()->hdcMatchLabel());
+}
+
+JNIEXPORT jintArray JNICALL
+Java_com_corejbh_synapse_core_SynapseNative_nativeNetStats(JNIEnv* env, jobject) {
+  const synapse::AssocNet& n = engine()->net();
+  const jint v[9] = {n.count(),
+                     synapse::kNetMemCap,
+                     n.synapses(),
+                     synapse::kNetSynCap,
+                     n.inputs(),
+                     synapse::kNetInputCap,
+                     engine()->lastRecallEvents(),
+                     n.thresholdPpm(),
+                     n.forgotten()};
+  return makeIntArray(env, v, 9);
 }
 
 // 1 = the reservoir step runs the real arm_neon.h body on this build/CPU.

@@ -568,7 +568,6 @@ class WakeLockPolicyTest {
             sample = s,
             decision = ThermalGuard.decide(s),
             cycleIndex = 3,
-            cycle = null,
             wakeHeld = true,
         )
         assertTrue(line.contains("wake=1"))
@@ -581,7 +580,6 @@ class WakeLockPolicyTest {
             sample = sample(tempC = 42f),
             decision = ThermalGuard.decide(sample(tempC = 42f)),
             cycleIndex = 4,
-            cycle = null,
             event = "pause",
             wakeHeld = false,
         )
@@ -596,7 +594,6 @@ class WakeLockPolicyTest {
             sample = s,
             decision = ThermalGuard.decide(s),
             cycleIndex = 0,
-            cycle = null,
         )
         assertTrue(dflt.contains("wake=0"))
     }
@@ -614,7 +611,6 @@ class WakeLockPolicyTest {
             sample = s,
             decision = ThermalGuard.decide(s),
             cycleIndex = 5,
-            cycle = null,
             event = "wake-error: SecurityException: no WAKE_LOCK",
             wakeHeld = false,
         )

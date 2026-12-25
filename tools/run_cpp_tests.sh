@@ -11,10 +11,13 @@
 # full gate and then the fast-check as an extra step, so a fast-check that has
 # drifted shows up next to the gate it cannot cover.
 #
-# Five binaries:
+# The binaries:
 #   snn_gate      — Stage 0 SNN/HDC + Kaya 5 gates, the Engine-level Stage 1
 #                   integration/ablation/persistence gates and the Stage 2
 #                   buffer-isolation gate.
+#   assoc_gate    — the event-driven memory network: against HDC on reworded
+#                   questions, keeping and forgetting, the bound on work per
+#                   recall, newer answers, saving and damaged files, zero heap.
 #   hdc_gate      — Stage 1 LifeHD 2-tier HDC memory: novelty, consolidation,
 #                   LRU eviction (WM and LTM), persistence, determinism, zero heap.
 #   res_gate      — Stage 2 LSM reservoir: determinism, scalar/vector parity,
@@ -70,7 +73,7 @@ echo "compiler: $CXX"
 echo "mode:     $MODE"
 
 CORE="$ROOT/app/src/main/cpp"
-SRC="$CORE/snn_core.cpp $CORE/hdc_memory.cpp $CORE/reservoir.cpp $CORE/accel.cpp"
+SRC="$CORE/snn_core.cpp $CORE/assoc_net.cpp $CORE/hdc_memory.cpp $CORE/reservoir.cpp $CORE/accel.cpp"
 
 # build <binary> <test source>... — one compile, quiet unless it fails.
 build() {
@@ -90,6 +93,7 @@ now_ms() {
 }
 
 build snn_gate "$ROOT/native-tests/snn_qa_gate_test.cpp" $SRC
+build assoc_gate "$ROOT/native-tests/assoc_gate_test.cpp" $SRC
 build hdc_gate "$ROOT/native-tests/hdc_memory_gate_test.cpp" $CORE/hdc_memory.cpp $CORE/accel.cpp
 build res_gate "$ROOT/native-tests/reservoir_gate_test.cpp" $SRC
 build autorun_gate "$ROOT/native-tests/autorun_gate_test.cpp" $SRC
@@ -115,6 +119,7 @@ run() {
 }
 
 run snn_gate
+run assoc_gate
 run hdc_gate
 run res_gate
 run autorun_gate

@@ -77,8 +77,11 @@ class EngineCountersTest {
     }
 
     @Test
-    fun aV4BlobReadsTheExact64BitValuesAfterTheCounterBlock() {
-        val b = blob(EngineCounters.BLOB_VERSION)
+    fun aV4OrV5BlobReadsTheExact64BitValuesAfterTheCounterBlock() {
+        for (version in listOf(4, 5)) readsWideCounters(blob(version))
+    }
+
+    private fun readsWideCounters(b: ByteArray) {
         val ts = 5_000_000_000L
         val ltp = 6_500_000_000L
         val ltd = 9_000_000_000L
@@ -113,16 +116,26 @@ class EngineCountersTest {
         wrongMagic[0] = 'X'.code.toByte()
         assertNull(EngineCounters.readBlobCounters(wrongMagic))
         assertNull(EngineCounters.readBlobCounters(blob(2)))
-        assertNull(EngineCounters.readBlobCounters(blob(5)))
+        assertNull(EngineCounters.readBlobCounters(blob(6)))
         // A v4 version tag on a blob without the 32-byte wide block is refused.
         assertNull(EngineCounters.readBlobCounters(blob(EngineCounters.BLOB_VERSION, size = 100)))
+    }
+
+    @Test
+    fun onlyAnOlderFormatIsWorthABackup() {
+        assertEquals(3, EngineCounters.olderFormat(blob(3)))
+        assertEquals(4, EngineCounters.olderFormat(blob(4)))
+        assertEquals("this app's own format", 0, EngineCounters.olderFormat(blob(5)))
+        assertEquals("a newer one is not ours to judge", 0, EngineCounters.olderFormat(blob(6)))
+        assertEquals(0, EngineCounters.olderFormat(null))
+        assertEquals(0, EngineCounters.olderFormat(ByteArray(64)))
     }
 
     @Test
     fun blobLayoutMatchesTheNativeContract() {
         assertEquals("SYN1", EngineCounters.BLOB_MAGIC)
         assertEquals(3, EngineCounters.BLOB_VERSION_LEGACY)
-        assertEquals(4, EngineCounters.BLOB_VERSION)
+        assertEquals(5, EngineCounters.BLOB_VERSION)
         assertEquals(16, EngineCounters.COUNTERS_OFFSET)
         assertEquals(80, EngineCounters.WIDE_OFFSET)
         assertEquals(32, EngineCounters.WIDE_BYTES)

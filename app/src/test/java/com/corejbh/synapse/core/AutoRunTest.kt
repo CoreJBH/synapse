@@ -361,7 +361,6 @@ class AutoRunTest {
             sample = sample,
             decision = decision,
             cycleIndex = 7,
-            cycle = BgCycle(teachSerial = 3, recallHits = 2, recallTotal = 3),
         )
         assertTrue(line.startsWith("2025-12-17T19:33:20Z"))
         assertTrue(line.contains("app=0.3.0-stage2(3)"))
@@ -370,11 +369,8 @@ class AutoRunTest {
         assertTrue(line.contains("thermal=MODERATE"))
         assertTrue(line.contains("battTempC=38.4"))
         assertTrue(line.contains("level=64"))
-        assertTrue(line.contains("run=20"))
-        assertTrue(line.contains("rest=800"))
+        assertTrue(line.contains("rest=60000"))
         assertTrue(line.contains("cycle=7"))
-        assertTrue(line.contains("teach=#3"))
-        assertTrue(line.contains("recall=2/3"))
     }
 
     @Test
@@ -388,7 +384,6 @@ class AutoRunTest {
             sample = sample,
             decision = decision,
             cycleIndex = 8,
-            cycle = null,
             event = "pause",
         )
         assertTrue(pause.contains("mode=PAUSE"))
@@ -403,7 +398,6 @@ class AutoRunTest {
             sample = ThermalSample(0, 33.0f, 60),
             decision = ThermalGuard.decide(ThermalSample(0, 33.0f, 60)),
             cycleIndex = 9,
-            cycle = null,
             event = "resume",
             resumedAtMs = 1_766_000_060_000L,
         )
@@ -426,7 +420,6 @@ class AutoRunTest {
             sample = sample,
             decision = decision,
             cycleIndex = 3,
-            cycle = null,
             event = "teacher-drain-paused",
             wakeHeld = true,
         )
@@ -443,7 +436,6 @@ class AutoRunTest {
             sample = ThermalSample(0, 33.0f, 60),
             decision = ThermalGuard.decide(ThermalSample(0, 33.0f, 60)),
             cycleIndex = 9,
-            cycle = null,
             event = "teacher-drain-resumed",
             wakeHeld = true,
         )

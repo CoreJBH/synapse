@@ -325,8 +325,8 @@ private fun BackgroundLearningRow(
                     stringResource(
                         R.string.bg_status,
                         if (on) stringResource(R.string.bg_toggle_on) else stringResource(R.string.bg_toggle_off),
-                        "NORMAL 100/1000 ms · BURST 400/100 ms (charging / screen off) · " +
-                            "THROTTLE 20/800 ms · PAUSE ≤ 41 °C",
+                        "NORMAL 30 s · BURST 5 s (charging / screen off) · " +
+                            "THROTTLE 60 s · PAUSE ≥ 41 °C",
                     ),
                     color = SynapseMuted,
                     fontSize = 9.sp,

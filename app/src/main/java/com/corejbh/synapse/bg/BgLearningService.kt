@@ -21,9 +21,7 @@ import com.corejbh.synapse.AppExit
 import com.corejbh.synapse.SynapseApplication
 import com.corejbh.synapse.core.BgCard
 import com.corejbh.synapse.core.BgCommand
-import com.corejbh.synapse.core.BgCycle
 import com.corejbh.synapse.core.BgCycleGuard
-import com.corejbh.synapse.core.BgDuty
 import com.corejbh.synapse.core.BgLearningController
 import com.corejbh.synapse.core.BgProgress
 import com.corejbh.synapse.core.BgProgressBoard
@@ -44,7 +42,7 @@ import com.corejbh.synapse.core.LearningScoreBoard
 import com.corejbh.synapse.core.LearningScoreFormat
 import com.corejbh.synapse.core.LearningScoreManager
 import com.corejbh.synapse.core.NotificationPalette
-import com.corejbh.synapse.core.TeacherTurnFlow
+import com.corejbh.synapse.core.SynapseCore
 import com.corejbh.synapse.core.ThermalSample
 import com.corejbh.synapse.core.WakeLockPolicy
 import com.corejbh.synapse.core.WakeSleep
@@ -67,12 +65,19 @@ import java.io.File
  * through the process-wide [CoreWorker], so it can never overlap Chat, Lab or a
  * one-touch Auto Run. The guard decides between:
  *
- *   NORMAL    100 ms run / 1000 ms rest
- *   BURST     400 ms run / 100 ms rest  (charging or screen off, cool, battery
- *             >= 30 % or charging — see ThermalGuard.burstAllowed)
- *   THROTTLE   20 ms run / 800 ms rest
- *   PAUSE     checkpoint (atomic save), notification "Cooldown", poll every 5 s
+ *   NORMAL    a look every 30 s
+ *   BURST     a look every 5 s   (charging or screen off, cool, battery >= 30 % or
+ *             charging — see ThermalGuard.burstAllowed)
+ *   THROTTLE  a look every 60 s
+ *   PAUSE     checkpoint (atomic save), notification "Cooldown", a look every 30 s
  *             and resume by itself as soon as the phone cools down or charges
+ *
+ * A look costs one thermal sample and one hash of the engine state. The state is
+ * written only when that hash moved, and the CPU is let go to sleep between looks
+ * unless the teacher is judging. Until 0.8.0 a cycle spent 100-400 ms stepping the
+ * network with nothing to learn, taught the same five example sentences for ever
+ * and wrote ~600 KB every fifth cycle; HANDOFF 5v has what that did to the user's
+ * own memories.
  *
  * The one-line notification shows Idle / Learning / Cooldown. Who is allowed to
  * say what in that card is [BgLearningController]'s decision, and the two
@@ -105,13 +110,13 @@ import java.io.File
  * [LearningCommandPlan] — an OFF mid-run must not kill the run's own card).
  *
  * Each cycle and each transition is appended to `filesDir/bg_learn.log` with app
- * version, seed, thermal status, battery temperature, pause reason and the
- * teach/recall result.
+ * version, seed, thermal status, battery temperature and pause reason.
  *
  * **v0.6.3 — the wake lock.** A phone in a pocket deep-sleeps within seconds and
- * freezes this loop with it, so while the loop is actually learning
- * (NORMAL / BURST / THROTTLE) the service holds a `PARTIAL_WAKE_LOCK` named
- * `Synapse:BgLearning` through [BgWakeLockLease]. It is released in the same
+ * freezes this loop with it, so while there is work under way (a cycle, or a
+ * teacher drain that outlives it) the service holds a `PARTIAL_WAKE_LOCK` named
+ * `Synapse:BgLearning` through [BgWakeLockLease]. Between cycles with nothing to do
+ * it is released (0.8.0): a sleeping phone is the point. It is also released in the same
  * cycle the guard returns Cooldown (thermal / battery), on a user pause or stop,
  * on `onTimeout`, on `onDestroy`, after a cycle that threw, and in the loop's
  * `finally` — and re-acquired when the loop resumes. Every acquire carries a
@@ -178,7 +183,9 @@ class BgLearningService : Service() {
     /** Written by the loop thread; read from the drain thread for the log line. */
     @Volatile
     private var cycleIndex = 0
-    private var lastCycle: BgCycle? = null
+
+    /** `stateHash` of the engine state last written by this loop; null before the first write. */
+    private var savedHash: Long? = null
 
     /**
      * v0.6.7 — the Wake-Sleep teacher drain runs here, on its own job and off
@@ -274,7 +281,7 @@ class BgLearningService : Service() {
         }
     }
 
-    /** `학습 점수 142 · run 100 ms · rest 1000 ms · #7` — or `학습 점수 측정 중 · …`. */
+    /** `학습 점수 142 · every 30 s · #7` — or `학습 점수 측정 중 · …`. */
     private fun withScore(detail: String): String {
         val record = LearningScoreBoard.state.value.latest
         val score = if (record != null) getString(R.string.bg_score, record.composite)
@@ -347,7 +354,7 @@ class BgLearningService : Service() {
         BgLearningSwitch.setEnabled(this, plan.switchOn)
         val app = SynapseApplication.of(this)
         val sample = SynapseApplication.sampleThermal(this)
-        val paused = GuardDecision(GuardMode.PAUSE, 0, 0, REASON_USER)
+        val paused = GuardDecision(GuardMode.PAUSE, 0, REASON_USER)
         // The checkpoint an OFF mid-run deferred, written here exactly once, with
         // the run's last `withCore` call already behind it. Serialized with the
         // engine by `CoreWorker`'s mutex, like every other native call.
@@ -451,7 +458,7 @@ class BgLearningService : Service() {
         foreground = false
         val app = SynapseApplication.of(this)
         val sample = SynapseApplication.sampleThermal(this)
-        val paused = GuardDecision(GuardMode.PAUSE, 0, 0, REASON_TIMEOUT)
+        val paused = GuardDecision(GuardMode.PAUSE, 0, REASON_TIMEOUT)
         exitScope.launch {
             runCatching { app.worker.withCore { core -> core.save() } }
             runCatching { appendLog(app.worker, sample, paused, "pause", REASON_TIMEOUT) }
@@ -512,10 +519,10 @@ class BgLearningService : Service() {
         }
         // v0.6.6: the progress board reflects the guard's decision *now*, before
         // the cycle's work (which may wait on a teacher drain) — so the card and
-        // the Lab row never sit on `run 0 ms · rest 0 ms` while the guard has
-        // already chosen 20/800 at 39.3 °C. The cycle count still moves only on a
+        // the Lab row never show an old pace while the guard has already
+        // chosen a slower one at 39.3 °C. The cycle count still moves only on a
         // finished cycle ([BgProgressBoard.onCycle]).
-        BgProgressBoard.onDecision(decision.mode, decision.runMs, decision.restMs)
+        BgProgressBoard.onDecision(decision.mode, decision.restMs)
         // v0.6.6 — a hot phone holds the teacher queue (Wake-Sleep skips the drain
         // on THROTTLE/PAUSE). The learning cycle keeps going; the hold is said out
         // loud on the Lab row, the teacher block and `bg_learn.log`.
@@ -531,7 +538,7 @@ class BgLearningService : Service() {
         // v0.6.3: hold PARTIAL_WAKE_LOCK only while learning (NORMAL/BURST/THROTTLE).
         // LEARNING acquires (first cycle) or re-arms the 10-min timeout (each cycle);
         // COOLDOWN (thermal / battery guard pause) and NONE release it right here,
-        // before the checkpoint write and the 5 s poll.
+        // before the checkpoint write and the slow poll.
         // A wake-lock failure (a revoked permission, a weird OEM) is recorded by the
         // cycle guard; it must not stop the learning cycle itself.
         // v0.6.4: recorded *visibly* — the cycle guard used to swallow it, so a
@@ -555,7 +562,7 @@ class BgLearningService : Service() {
             BgCard.COOLDOWN -> {
                 publish(NotificationPalette.STATE_COOLDOWN, decision.reason)
                 // Atomic checkpoint before the loop goes quiet.
-                app.worker.withCore { core -> core.save() }
+                app.worker.withCore { core -> saveIfChanged(core) }
                 if (step.logEvent.isNotEmpty() || cycleIndex % 30 == 0) {
                     appendLog(app.worker, sample, decision, "pause", decision.reason)
                 }
@@ -563,14 +570,13 @@ class BgLearningService : Service() {
             }
             BgCard.LEARNING -> {
                 // Burst says so on the card, and the cycle counter says whether
-                // anything is actually running: `run 100 ms · rest 1000 ms · #7`
+                // anything is actually running: `every 30 s · #7`
                 // is a fact about completed cycles, not a restatement of the
                 // guard's decision.
                 publish(
                     NotificationPalette.STATE_LEARNING,
                     BgProgress.duty(
                         decision.mode,
-                        decision.runMs,
                         decision.restMs,
                         BgProgressBoard.state.value.cycles,
                     ),
@@ -581,6 +587,9 @@ class BgLearningService : Service() {
                     appendLog(app.worker, sample, decision, step.logEvent, "", at)
                 }
                 runCycle(app.worker, decision)
+                // Nothing left to compute: let the CPU sleep through the rest. A
+                // drain that is still judging keeps the lock until the next cycle.
+                if (!teacherDrain.active) releaseWakeLock()
                 delay(decision.restMs)
             }
         }
@@ -667,7 +676,7 @@ class BgLearningService : Service() {
             val worker = SynapseApplication.of(this).worker
             appendLog(
                 worker, sample,
-                GuardDecision(GuardMode.THROTTLE, 0, 0, "error"),
+                GuardDecision(GuardMode.THROTTLE, 0, "error"),
                 "error", message,
             )
         }
@@ -733,7 +742,7 @@ class BgLearningService : Service() {
         val sample = SynapseApplication.sampleThermal(this)
         // Logged as a pause of the loop with the reason "user", so
         // `bg_learn.log` reads the same way whichever surface paused it.
-        val paused = GuardDecision(GuardMode.PAUSE, 0, 0, REASON_USER)
+        val paused = GuardDecision(GuardMode.PAUSE, 0, REASON_USER)
         val event = step.logEvent.ifEmpty { "pause" }
         exitScope.launch {
             // Wait for the loop's last iteration to end.
@@ -766,52 +775,28 @@ class BgLearningService : Service() {
     }
 
     /**
-     * One learning cycle. Only [GuardDecision.runMs] varies between NORMAL,
-     * BURST and THROTTLE: the step chunk ([BG_STEP_CHUNK]) and the teach/save
-     * cadence ([BgDuty.TEACH_EVERY]) are shared, which is what makes "the same
-     * number of steps leaves the same state" true in every mode.
+     * Write the engine state if it moved since this loop last wrote it, and return
+     * its hash. The state file is over 600 KB, and an unchanged one is not worth the
+     * flash or the energy.
      */
+    private fun saveIfChanged(core: SynapseCore): Long {
+        val now = core.stateHash()
+        if (now != savedHash) {
+            core.save()
+            savedHash = now
+        }
+        return now
+    }
+
+    /** One look: checkpoint what changed, then offer the slower jobs their turn. */
     private suspend fun runCycle(worker: CoreWorker, decision: GuardDecision) {
         val app = SynapseApplication.of(this)
         val started = System.currentTimeMillis()
-        var serial = -1
-        var hits = 0
-        var total = 0
-        val teachNow = BgDuty.teachesOn(cycleIndex)
-        val teacher = SynapseApplication.of(this).teacher
-        var stateHashNow = 0L
-        worker.withCore { core ->
-            val budgetNs = decision.runMs * 1_000_000L
-            var t0 = System.nanoTime()
-            core.setStimulus(FACTS[cycleIndex % FACTS.size])
-            while (System.nanoTime() - t0 < budgetNs) {
-                core.step(BG_STEP_CHUNK)
-            }
-            if (teachNow) {
-                val fact = FACTS[cycleIndex % FACTS.size]
-                // Stage B (fix pass ①): `TeacherTurnFlow` pins the `before`
-                // snapshot *before* this cycle teaches (Kaya's finding: the
-                // snapshot used to be taken after the teach, so it already
-                // contained the fact the cycle had just formed), then queues the
-                // rehearsed fact as an IDLE_CHARGING case.
-                TeacherTurnFlow.rehearsal(teacher, fact) {
-                    serial = core.teach(fact)
-                }
-                for (cue in CUES) {
-                    total++
-                    core.recall(cue)
-                    if (core.lastSerial() == serial) hits++
-                }
-                core.save()
-            }
-            // v0.7.0 — the engine state hash for the Learning Score auto-eval
-            // dedupe: only a changed state earns a background evaluation.
-            stateHashNow = core.stateHash()
-        }
-        val cycle = if (teachNow) BgCycle(serial, hits, total) else null
-        lastCycle = cycle ?: lastCycle
+        // v0.7.0 — the hash is also the Learning Score auto-eval's dedupe: only a
+        // changed state earns a background evaluation.
+        val stateHashNow = worker.withCore { core -> saveIfChanged(core) }
         val sample = SynapseApplication.sampleThermal(app)
-        appendLog(worker, sample, decision, "", "", 0, cycle, started)
+        appendLog(worker, sample, decision, "", "", 0, started)
         val finishedCycle = cycleIndex
         cycleIndex++
         // v0.6.2: the number the card and Lab both show. Written after the cycle's
@@ -819,7 +804,6 @@ class BgLearningService : Service() {
         // record are behind it.
         BgProgressBoard.onCycle(
             mode = decision.mode,
-            runMs = decision.runMs,
             restMs = decision.restMs,
         )
         // Stage B (fix pass ③): Wake-Sleep. The queue used to be filled and
@@ -831,8 +815,8 @@ class BgLearningService : Service() {
         // (`#12`). `WakeSleep.shouldDrain` still decides when (NORMAL every 6th
         // cycle, BURST after cycle 0, never THROTTLE/PAUSE, never with the
         // teacher off or the queue empty); `BgTeacherDrain` guarantees one at a
-        // time and flips `draining` on start and end. The SNN/HDC cycle goes on
-        // at `run 100 ms / rest 1000 ms` while the judge runs.
+        // time and flips `draining` on start and end. The cycle goes on while the
+        // judge runs.
         if (!runHost && !stopping && ::teacherDrain.isInitialized) {
             teacherDrain.afterCycle(decision, finishedCycle) { stopping || runHost }
         }
@@ -972,7 +956,6 @@ class BgLearningService : Service() {
         event: String,
         reason: String,
         resumedAtMs: Long = 0,
-        cycle: BgCycle? = null,
         atMs: Long = System.currentTimeMillis(),
     ) {
         val seed = runCatching { worker.core.seed() }.getOrDefault(0)
@@ -989,7 +972,6 @@ class BgLearningService : Service() {
             sample = sample,
             decision = d,
             cycleIndex = cycleIndex,
-            cycle = cycle,
             event = event,
             resumedAtMs = resumedAtMs,
             wakeHeld = wakeLockHeld(),
@@ -1019,16 +1001,10 @@ class BgLearningService : Service() {
 
         /** v0.6.7: serializes `bg_learn.log` appends from the loop and the drain job. */
         private val LOG_LOCK = Any()
-        const val PAUSE_POLL_MS = 5_000L
+        const val PAUSE_POLL_MS = 30_000L
 
         /** How long the loop waits after a cycle threw, so a failing cycle cannot spin. */
         const val ERROR_REST_MS = 2_000L
-
-        /** Teach + checkpoint cadence, counted in cycles (see [BgDuty]). */
-        const val TEACH_EVERY = BgDuty.TEACH_EVERY
-
-        /** Steps per native `core.step()` call — the same in every guard mode. */
-        const val BG_STEP_CHUNK = BgDuty.STEP_CHUNK
 
         /** The one reason word a user pause writes into `bg_learn.log`. */
         const val REASON_USER = "user"
@@ -1045,16 +1021,6 @@ class BgLearningService : Service() {
 
         /** The Auto Run is over: hand the card back, or remove it (see [endRun]). */
         const val ACTION_RUN_END = "com.corejbh.synapse.bg.RUN_END"
-
-        /** The small corpus the background loop rehearses, one fact per cycle. */
-        val FACTS = listOf(
-            "내 강아지 이름은 콩이야",
-            "우리 집 고양이는 나비야",
-            "오늘 회의는 세 시에 시작해",
-            "비트코인은 21백만 개까지만 발행돼",
-            "서울 지하철 2호선은 순환선이야",
-        )
-        val CUES = listOf("강아지 이름이 뭐야?", "고양이 이름", "회의 몇 시야")
 
         fun intent(context: Context, action: String): Intent =
             Intent(context, BgLearningService::class.java).setAction(action)

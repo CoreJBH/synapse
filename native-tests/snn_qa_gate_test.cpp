@@ -1,7 +1,8 @@
 // Synapse SNN/HDC core — Kaya QA gate test (standalone, no Android).
 //
 //   g++ -std=c++17 -O2 -o snn_gate native-tests/snn_qa_gate_test.cpp \
-//       app/src/main/cpp/snn_core.cpp app/src/main/cpp/hdc_memory.cpp \
+//       app/src/main/cpp/snn_core.cpp app/src/main/cpp/assoc_net.cpp \
+//       app/src/main/cpp/hdc_memory.cpp \
 //       app/src/main/cpp/reservoir.cpp app/src/main/cpp/accel.cpp
 //   ./snn_gate            # full gate: 10,000 steps, 3 identical runs
 //   ./snn_gate --fast     # fast-check: 1,000 steps, 2 runs (never used in CI)
@@ -42,7 +43,7 @@ static void checkRange(long got, long lo, long hi, const char* what) {
 static void printScores(const char* title, const char* const* items, int n) {
   std::printf("\n  %s\n", title);
   for (int i = 0; i < n; ++i) {
-    Engine e;
+    static Engine e;
     e.init(kSeedDefault);
     int serial = e.teach(qaCase().taught);
     int ppm = e.recall(items[i]);
@@ -106,13 +107,6 @@ static const StoredFact kRoomFacts[18] = {
 };
 static std::string factOf(const StoredFact& f) { return std::string(f.q) + " " + f.a; }
 
-static int profileNonZero(const Engine& e) {
-  int nz = 0;
-  for (int j = 0; j < kL1; ++j)
-    if (e.l1ActivationProfile(j) > 0) ++nz;
-  return nz;
-}
-
 static void rewriteBlobChecksum(uint8_t* buf, size_t len) {
   uint64_t sum = 1469598103934665603ull;
   for (size_t i = 16; i < len; ++i) {
@@ -121,6 +115,44 @@ static void rewriteBlobChecksum(uint8_t* buf, size_t len) {
   }
   const int32_t checksum = (int32_t)(sum & 0x7FFFFFFFull);
   std::memcpy(buf + 12, &checksum, 4);
+}
+
+// The blob an older version would have written: the engine's own fixed part, the
+// eight dense memories with these labels, no memory network, and for v3 no int64
+// counters. Returns its length.
+static size_t legacyBlob(const Engine& e, int version, const char* const* labels, int count,
+                         int next, uint8_t* out) {
+  static uint8_t v5[kSerializedCap];
+  const size_t n5 = e.serialize(v5, sizeof(v5)) - e.net().serializedSize();
+  const size_t wideOff = 16 + 16 * sizeof(int32_t);
+  const size_t memOff = wideOff + 4 * sizeof(int64_t) + sizeof(int32_t) * kNeurons * 3 +
+                        sizeof(int16_t) * kNeurons * 2 + sizeof(int16_t) * kL0 * kL1 +
+                        sizeof(uint8_t) * kNeurons + sizeof(int32_t) * kNeurons +
+                        sizeof(RingEntry) * kRingCap + sizeof(DwEntry) * kDwCap;
+  size_t off = 0;
+  auto put = [&](const void* p, size_t n) {
+    std::memcpy(out + off, p, n);
+    off += n;
+  };
+  put(v5, wideOff);
+  const size_t rest = version >= 4 ? wideOff : wideOff + 4 * sizeof(int64_t);
+  put(v5 + rest, memOff - rest);
+  static LegacyMemory mem[kMaxMem];
+  std::memset(mem, 0, sizeof(mem));
+  for (int i = 0; i < count; ++i) {
+    std::snprintf(mem[i].label, sizeof(mem[i].label), "%s", labels[i]);
+    mem[i].serial = i + 1;
+  }
+  put(mem, sizeof(mem));
+  const int32_t scores[kMaxMem] = {0};
+  put(scores, sizeof(scores));
+  put(v5 + memOff, n5 - memOff);
+  const int32_t head[2] = {version, (int32_t)off};
+  std::memcpy(out + 4, head, sizeof(head));
+  const int32_t slots[2] = {count, next};
+  std::memcpy(out + 16 + 9 * 4, slots, sizeof(slots));  // counters[9], counters[10]
+  rewriteBlobChecksum(out, off);
+  return off;
 }
 
 int main(int argc, char** argv) {
@@ -162,7 +194,7 @@ int main(int argc, char** argv) {
   uint64_t h[3];
   int sat = 0;
   for (int r = 0; r < kRepro; ++r) {
-    Engine e;
+    static Engine e;
     e.init(42);
     e.teach(qaCase().taught);
     e.setStimulus("재현성 검증 입력");
@@ -177,7 +209,7 @@ int main(int argc, char** argv) {
         "runs identical: V_mem, spikes, dW, weights");
   checkEq(sat, 0, "int32 V_mem/theta saturations (0 error)");
   {
-    Engine e;
+    static Engine e;
     e.init(42);
     e.teach(qaCase().taught);
     e.step(500);
@@ -192,7 +224,7 @@ int main(int argc, char** argv) {
   {
     // Same seed but a different instruction must differ: proves the hash is
     // sensitive to state, not a constant.
-    Engine a, b;
+    static Engine a, b;
     a.init(42);
     b.init(43);
     a.step(50);
@@ -203,7 +235,7 @@ int main(int argc, char** argv) {
   // ---- (2) zero-gap / zero-drop ---------------------------------------
   std::printf("\n[2] zero-gap / zero-drop over %d timesteps\n", kSteps);
   {
-    Engine e;
+    static Engine e;
     e.init(42);
     e.teach(qaCase().taught);
     e.setStimulus("synapse core self test");
@@ -218,7 +250,7 @@ int main(int argc, char** argv) {
     check(e.ringWraps() > 0, "spike ring actually wrapped (stream was live)");
   }
   {
-    Engine e;
+    static Engine e;
     e.init(42);
     int dropped = e.debugOverflow(1024 + 777);
     checkEq(dropped, 777, "overflow test: exactly the excess is counted");
@@ -238,7 +270,7 @@ int main(int argc, char** argv) {
   int serial = -1;
   int before = 0, after = 0, reload = 0, unrelated = 0, ablation = 0;
   {
-    Engine fresh;
+    static Engine fresh;
     fresh.init(42);
     for (int i = 0; i < 10; ++i) {
       fresh.recall(qaCase().cues[i]);
@@ -248,7 +280,7 @@ int main(int argc, char** argv) {
   checkRange(before, 0, 1, "before learning: recalls <= 1/10");
 
   {
-    Engine e;
+    static Engine e;
     e.init(42);
     serial = e.teach(qaCase().taught);
     check(serial == 1, "teach() formed memory #1");
@@ -268,14 +300,14 @@ int main(int argc, char** argv) {
   checkRange(unrelated, 0, 1, "unrelated cue false recall <= 1/10");
 
   {
-    Engine e;
+    static Engine e;
     e.init(42);
     e.teach(qaCase().taught);
     static uint8_t state[kSerializedCap];
     size_t n = e.serialize(state, sizeof(state));
     check(n > 0, "serialize() produced a state blob");
     std::printf("    state blob = %zu B (SNN + HDC 2-tier)\n", n);
-    Engine r;
+    static Engine r;
     r.init(42);
     check(r.deserialize(state, n), "deserialize() accepted the blob");
     for (int i = 0; i < 10; ++i) {
@@ -288,7 +320,7 @@ int main(int argc, char** argv) {
   }
 
   {
-    Engine e;
+    static Engine e;
     e.init(42);
     e.setLearningEnabled(false);
     int s = e.teach(qaCase().taught);
@@ -329,9 +361,9 @@ int main(int argc, char** argv) {
   check(g.pass == 1, "runQaGate() reports pass");
 
   // ---- (5) Stage 1 through the Engine + snapshot telemetry ------------
-  std::printf("\n[5] LifeHD 2-tier HDC through Engine::teach/recall\n");
+  std::printf("\n[5] LifeHD 2-tier HDC through Engine::teach\n");
   {
-    Engine e;
+    static Engine e;
     e.init(42);
     int s1 = e.teach(qaCase().taught);
     checkEq(e.hdcWmUsed(), 1, "first teach -> 1 WM slot");
@@ -341,13 +373,15 @@ int main(int argc, char** argv) {
     checkEq(e.hdcPromotions(), 1, "third teach promotes WM -> LTM");
     checkEq(e.hdcLtmUsed(), 1, "LTM holds the consolidated item");
     checkEq(e.hdcWmUsed(), 0, "WM slot released after consolidation");
-    check(s1 > 0 && s2 > 0 && s3 > 0, "SNN memories still formed on every teach");
+    check(s1 > 0 && s1 == s2 && s2 == s3, "the network keeps one memory for one sentence");
+    checkEq(e.net().hits(s1 - 1), 3, "and counts the three times it was taught");
 
-    int ppm = e.recall(qaCase().cues[0]);
-    checkEq(e.hdcMatchTier(), 2, "recall queries the 2-tier store and matches LTM");
-    check(e.hdcMatchTag() > 0, "recall reports a stable HDC tag");
-    check(e.hdcMatchPpm() >= kHdcMatchPpm, "recall HDC similarity clears the threshold");
-    (void)ppm;
+    e.recall(qaCase().cues[0]);
+    checkEq(e.hdcMatchTier(), 0, "recall does not ask the HDC store");
+    e.hdcProbe(qaCase().cues[0]);
+    checkEq(e.hdcMatchTier(), 2, "hdcProbe queries the 2-tier store and matches LTM");
+    check(e.hdcMatchTag() > 0, "hdcProbe reports a stable HDC tag");
+    check(e.hdcMatchPpm() >= kHdcMatchPpm, "HDC similarity clears its threshold");
 
     // The raw telemetry block must carry the same numbers to Kotlin: Brain prints
     // these exact fields, so the profiler and the runtime are 1:1.
@@ -376,7 +410,7 @@ int main(int argc, char** argv) {
   }
 
   // ---- (6) v0.6.8: int64 counters, saturation and v3 blob migration ----
-  std::printf("\n[6] int64 counters — v4 round-trip, INT64_MAX saturation, v3 migration\n");
+  std::printf("\n[6] int64 counters — v5 round-trip, INT64_MAX saturation, v3 migration\n");
   auto rewriteChecksum = [](uint8_t* buf, size_t len) {
     uint64_t sum = 1469598103934665603ull;
     for (size_t i = 16; i < len; ++i) {
@@ -387,12 +421,12 @@ int main(int argc, char** argv) {
     std::memcpy(buf + 12, &checksum, 4);
   };
   {
-    // v4: the wide block in the snapshot and the serialized blob agree with the
-    // engine, and a v4 blob round-trips with the memory intact.
-    Engine e;
+    // v5: the wide block in the snapshot and the serialized blob agree with the
+    // engine, and a v5 blob round-trips with the memory intact.
+    static Engine e;
     e.init(42);
     e.teach(qaCase().taught);
-    e.teach(qaCase().taught);
+    e.teach("내 고양이 이름은 나비야");  // shares inputs, so some synapses weaken
     e.step(50);
     const int64_t ts = e.timestep();
     const int64_t sq = e.sequenceId();
@@ -418,29 +452,29 @@ int main(int argc, char** argv) {
 
     static uint8_t blob[kSerializedCap];
     const size_t n = e.serialize(blob, sizeof(blob));
-    check(n > 0, "v4 serialize() produced a blob");
+    check(n > 0, "v5 serialize() produced a blob");
     int32_t ver = 0;
     std::memcpy(&ver, blob + 4, 4);
-    checkEq(ver, kVersion, "blob version is v4");
-    Engine r;
+    checkEq(ver, kVersion, "blob version is v5");
+    static Engine r;
     r.init(42);
-    check(r.deserialize(blob, n), "v4 blob accepted");
-    checkEq((long)r.timestep(), (long)ts, "v4 reload keeps timestep64");
-    checkEq((long)r.sequenceId(), (long)sq, "v4 reload keeps sequenceId64");
-    checkEq((long)r.ltpCount(), (long)ltp, "v4 reload keeps ltp64");
-    checkEq((long)r.ltdCount(), (long)ltd, "v4 reload keeps ltd64");
+    check(r.deserialize(blob, n), "v5 blob accepted");
+    checkEq((long)r.timestep(), (long)ts, "v5 reload keeps timestep64");
+    checkEq((long)r.sequenceId(), (long)sq, "v5 reload keeps sequenceId64");
+    checkEq((long)r.ltpCount(), (long)ltp, "v5 reload keeps ltp64");
+    checkEq((long)r.ltdCount(), (long)ltd, "v5 reload keeps ltd64");
     int hits = 0;
     for (int i = 0; i < 10; ++i) {
       r.recall(qaCase().cues[i]);
       if (r.lastRecallSerial() > 0) ++hits;
     }
-    check(hits >= 9, "v4 reload keeps the taught memory recallable");
-    checkEq(r.hdcWmUsed(), e.hdcWmUsed(), "v4 reload keeps WM");
-    checkEq(r.hdcLtmUsed(), e.hdcLtmUsed(), "v4 reload keeps LTM");
+    check(hits >= 9, "v5 reload keeps the taught memory recallable");
+    checkEq(r.hdcWmUsed(), e.hdcWmUsed(), "v5 reload keeps WM");
+    checkEq(r.hdcLtmUsed(), e.hdcLtmUsed(), "v5 reload keeps LTM");
   }
   {
     // Near INT64_MAX: every increment saturates instead of wrapping negative.
-    Engine e;
+    static Engine e;
     e.init(42);
     e.teach(qaCase().taught);
     static uint8_t blob[kSerializedCap];
@@ -448,10 +482,10 @@ int main(int argc, char** argv) {
     const int64_t nearMax[4] = {INT64_MAX - 2, INT64_MAX - 2, INT64_MAX - 1, INT64_MAX - 1};
     std::memcpy(blob + 80, nearMax, sizeof(nearMax));
     rewriteChecksum(blob, n);
-    Engine s;
+    static Engine s;
     s.init(42);
-    check(s.deserialize(blob, n), "near-INT64_MAX v4 blob accepted");
-    s.teach(qaCase().taught);
+    check(s.deserialize(blob, n), "near-INT64_MAX blob accepted");
+    s.teach("내 고양이 이름은 나비야");
     s.step(5);
     checkEq((long)s.timestep(), (long)INT64_MAX, "timestep saturates at INT64_MAX");
     checkEq((long)s.sequenceId(), (long)INT64_MAX, "sequenceId saturates at INT64_MAX");
@@ -469,34 +503,24 @@ int main(int argc, char** argv) {
     std::memcpy(&wideLtp, snap + layout::kLtpCount64, 8);
     checkEq((long)wideLtp, (long)INT64_MAX, "snapshot ltp64 holds INT64_MAX");
 
-    // A negative int64 counter is a corrupt v4 blob, not a valid state.
+    // A negative int64 counter is a corrupt blob, not a valid state.
     const int64_t negative[4] = {-1, -1, -1, -1};
     std::memcpy(blob + 80, negative, sizeof(negative));
     rewriteChecksum(blob, n);
-    Engine bad;
+    static Engine bad;
     bad.init(42);
     check(!bad.deserialize(blob, n), "negative int64 counters are rejected");
   }
   {
-    // A v3 blob exactly as the phone wrote it: 16 int32 counters, no wide block.
-    // Build one from a v4 blob by dropping the 32-byte wide block and writing
-    // wrapped negative int32 values (the device report's numbers).
-    Engine e;
+    // A v3 blob as the phone wrote it: 16 int32 counters, no wide block, wrapped
+    // negative values (the device report's numbers).
+    static Engine e;
     e.init(42);
     for (int i = 0; i < 3; ++i) e.teach(qaCase().taught);
     e.step(100);
-    e.recall(qaCase().cues[0]);
-    static uint8_t v4[kSerializedCap];
-    const size_t n4 = e.serialize(v4, sizeof(v4));
-    const size_t wideOff = 16 + 16 * sizeof(int32_t);  // 80
-    const size_t n3 = n4 - 4 * sizeof(int64_t);
     static uint8_t v3[kSerializedCap];
-    std::memcpy(v3, v4, 16);
-    const int32_t ver3 = 3;
-    const int32_t total3 = (int32_t)n3;
-    std::memcpy(v3 + 4, &ver3, 4);
-    std::memcpy(v3 + 8, &total3, 4);
-    std::memcpy(v3 + 16, v4 + 16, 16 * sizeof(int32_t));
+    const char* const labels[] = {qaCase().taught, qaCase().taught, qaCase().taught};
+    const size_t n3 = legacyBlob(e, 3, labels, 3, 3, v3);
     const int32_t rawTs = -1638779978;   // uint32 2656187318, from the report
     const int32_t rawLtp = -1638779978;
     const int32_t rawLtd = -538303958;
@@ -504,10 +528,9 @@ int main(int argc, char** argv) {
     std::memcpy(v3 + 16 + 8, &rawTs, 4);      // counters[2] seqId
     std::memcpy(v3 + 16 + 7 * 4, &rawLtp, 4); // counters[7] ltp
     std::memcpy(v3 + 16 + 8 * 4, &rawLtd, 4); // counters[8] ltd
-    std::memcpy(v3 + wideOff, v4 + wideOff + 4 * sizeof(int64_t), n4 - wideOff - 4 * sizeof(int64_t));
     rewriteChecksum(v3, n3);
 
-    Engine r;
+    static Engine r;
     r.init(42);
     check(r.deserialize(v3, n3), "legacy v3 blob accepted and migrated");
     checkEq((long)r.timestep(), (long)(uint32_t)rawTs, "v3 wrapped timestep recovered via uint32");
@@ -516,15 +539,11 @@ int main(int argc, char** argv) {
     checkEq((long)r.ltdCount(), (long)(uint32_t)rawLtd, "v3 wrapped LTD recovered via uint32");
     check(r.ltpCount() > 0 && r.ltdCount() > 0 && r.timestep() > 0,
           "recovered v3 counters are positive int64");
-    // Existing memory, WM/LTM and weights survive the migration untouched.
-    checkEq(r.memoryCount(), e.memoryCount(), "v3 migration keeps memoryCount");
+    // WM/LTM and weights survive the migration untouched, and what was remembered
+    // is in the network (three copies of one sentence are one memory).
+    checkEq(r.memoryCount(), 1, "v3 migration teaches the network what was known");
     checkEq(r.hdcWmUsed(), e.hdcWmUsed(), "v3 migration keeps WM");
     checkEq(r.hdcLtmUsed(), e.hdcLtmUsed(), "v3 migration keeps LTM");
-    int labelDiff = 0;
-    for (int i = 0; i < e.memoryCount(); ++i) {
-      if (std::strcmp(r.memoryLabel(i), e.memoryLabel(i)) != 0) ++labelDiff;
-    }
-    checkEq(labelDiff, 0, "v3 migration keeps every memory label");
     int weightDiff = 0;
     for (int pre = 0; pre < kL0; ++pre)
       for (int post = 0; post < kL1; ++post)
@@ -537,15 +556,15 @@ int main(int argc, char** argv) {
     }
     check(hits >= 9, "v3 migrated engine still recalls the taught memory");
 
-    // Re-saving migrates the recovered counts into a v4 blob.
+    // Re-saving writes the recovered counts into a v5 blob.
     const int64_t migratedTs = r.timestep();
     static uint8_t up[kSerializedCap];
     const size_t nu = r.serialize(up, sizeof(up));
-    Engine u;
+    static Engine u;
     u.init(42);
-    check(nu > 0 && u.deserialize(up, nu), "migrated state re-saves as v4 and reloads");
-    checkEq((long)u.ltpCount(), (long)(uint32_t)rawLtp, "recovered LTP persists in v4");
-    checkEq((long)u.timestep(), (long)migratedTs, "recovered timestep persists in v4");
+    check(nu > 0 && u.deserialize(up, nu), "migrated state re-saves as v5 and reloads");
+    checkEq((long)u.ltpCount(), (long)(uint32_t)rawLtp, "recovered LTP persists in v5");
+    checkEq((long)u.timestep(), (long)migratedTs, "recovered timestep persists in v5");
 
     // A v3 blob with a negative structural counter is still refused.
     static uint8_t badV3[kSerializedCap];
@@ -553,134 +572,91 @@ int main(int argc, char** argv) {
     const int32_t badMem = -1;
     std::memcpy(badV3 + 16 + 9 * 4, &badMem, 4);  // counters[9] memCount
     rewriteChecksum(badV3, n3);
-    Engine bad;
+    static Engine bad;
     bad.init(42);
     check(!bad.deserialize(badV3, n3), "v3 negative memoryCount still rejected");
   }
 
-  // ---- (7) v0.7.7: L1 endurance over 39 cumulative teaches + collapse rescue
-  std::printf("\n[7] v0.7.7 L1 endurance (21+18 learning-room sequence) + collapse rescue\n");
+  // ---- (7) v0.8.0: the learning-room sequence, then updates from v3/v4 ----
+  std::printf("\n[7] 39 learning-room facts, all still there + v4 blobs migrate\n");
   {
-    Engine e;
+    static Engine e;
     e.init(kSeedDefault);
-    int minSpikes = 1 << 30, minNz = kL1;
-    // 21 already-learned facts age the engine, then the 18 room items.
+    std::string all[39];
+    const char* questions[39];
+    int n = 0;
+    for (const StoredFact& f : kAgingFacts) { questions[n] = f.q; all[n++] = factOf(f); }
+    for (const StoredFact& f : kRoomFacts) { questions[n] = f.q; all[n++] = factOf(f); }
+    for (const std::string& f : all) e.teach(f.c_str());
+    checkEq(e.memoryCount(), 39, "39 teaches made 39 memories, none overwritten or merged");
+    int right = 0, gated = 0, minPpm = 1000000;
+    for (int i = 0; i < 39; ++i) {
+      const int ppm = e.recall(questions[i]);
+      const int serial = e.lastRecallSerial();
+      if (serial > 0 && all[i] == e.memoryLabel(serial - 1)) ++right;
+      if (ppm >= 650000) ++gated;
+      if (ppm < minPpm) minPpm = ppm;
+    }
+    std::printf("    right=%d/39 over the 0.65 gate=%d/39 weakest=%d ppm\n", right, gated, minPpm);
+    checkEq(right, 39, "every question finds its own fact, the first taught included");
+    checkEq(gated, 39, "every one clears the 0.65 confidence gate");
+    check(e.net().selfCheck(), "every cached fan-out and norm is exact");
+  }
+  {
+    // What a phone running 0.7.7 has on disk: HDC slots filled over time, eight
+    // dense memories written round-robin, and chat questions stored as if they
+    // were facts.
+    static Engine old;
+    old.init(kSeedDefault);
+    int8_t hv[kHdcDim];
+    HdcMemory& store = const_cast<HdcMemory&>(old.hdcMemory());
     for (const StoredFact& f : kAgingFacts) {
-      const std::string fact = factOf(f);
-      const int32_t before = e.l1CumulativeSpikes();
-      const int serial = e.teach(fact.c_str());
-      const int sp = e.l1CumulativeSpikes() - before;
-      const int nz = profileNonZero(e);
-      if (serial <= 0 || sp < minSpikes) minSpikes = serial <= 0 ? 0 : sp;
-      if (nz < minNz) minNz = nz;
+      Engine::encodeText(factOf(f).c_str(), kSeedDefault, hv);
+      store.remember(hv, factOf(f).c_str());
     }
-    int itemMinSnn = 1 << 30, itemMinScore = 1 << 30, itemMinSpikes = 1 << 30;
-    int itemMinNz = kL1, passed = 0;
-    for (const StoredFact& f : kRoomFacts) {
-      const std::string fact = factOf(f);
-      const int32_t before = e.l1CumulativeSpikes();
-      const int serial = e.teach(fact.c_str());
-      const int sp = e.l1CumulativeSpikes() - before;
-      const int nz = profileNonZero(e);
-      const int score = e.recall(f.q);
-      const int snn = e.lastSnnPpm();
-      const int hdc = e.lastHdcPpm();
-      if (serial <= 0 || sp < itemMinSpikes) itemMinSpikes = serial <= 0 ? 0 : sp;
-      if (nz < itemMinNz) itemMinNz = nz;
-      if (snn < itemMinSnn) itemMinSnn = snn;
-      if (score < itemMinScore) itemMinScore = score;
-      if (e.lastRecallSerial() > 0 && snn > 0 && score >= 650000) ++passed;
-      (void)hdc;
-    }
-    double meanAbs = 0;
-    int maxAbs = 0, atMax = 0;
-    for (int pre = 0; pre < kL0; ++pre) {
-      for (int post = 0; post < kL1; ++post) {
-        const int w = e.weight(pre, post);
-        const int a = w < 0 ? -w : w;
-        meanAbs += a;
-        if (a > maxAbs) maxAbs = a;
-        if (a == 512) ++atMax;
-      }
-    }
-    meanAbs /= (double)(kL0 * kL1);
-    std::printf("    after 39 teaches: min L1 spikes/teach=%d, min profile non-zero=%d/96\n",
-                minSpikes < itemMinSpikes ? minSpikes : itemMinSpikes,
-                minNz < itemMinNz ? minNz : itemMinNz);
-    std::printf("    18 room items: passed=%d/18, min snnPpm=%d, min score=%d ppm\n", passed,
-                itemMinSnn, itemMinScore);
-    std::printf("    weights: mean|w|=%.1f max|w|=%d at512=%d clamps=%d saturations=%d\n",
-                meanAbs, maxAbs, atMax, e.weightClamps(), e.saturations());
-    check(minSpikes > 0 && itemMinSpikes > 0, "L1 keeps firing on every one of the 39 teaches");
-    check(minNz >= 15 && itemMinNz >= 15, "actProfile_ stays healthy (>= 15/96) on every teach");
-    checkEq(passed, 18, "all 18 room items: serial>0, snnPpm>0, score >= 0.65 gate");
-    check(itemMinSnn > 0, "recall(question) keeps a non-zero snnPpm");
-    check(itemMinScore >= 650000, "recall(question) clears the 0.65 gate");
-    check(meanAbs <= 24.0, "mean|w| stays bounded (no runaway)");
-    check(atMax == 0 && e.weightClamps() == 0, "no weight sat at the 512 clamp");
-    checkEq(e.saturations(), 0, "no int32 V_mem/theta saturation");
+    const int slots = store.wmUsed() + store.ltmUsed();
+    const char* const dense[8] = {"회의실은 5층이야", "강아지 이름이 뭐야?", "내 생일은 3월 2일이야",
+                                  "엄마 생신은 5월 9일이야", "내 강아지 이름은 콩이야",
+                                  "우리 집 고양이는 나비야", "차는 지하 2층에 있어",
+                                  "회의실은 3층이야"};
+    static uint8_t v4[kSerializedCap];
+    const size_t n4 = legacyBlob(old, 4, dense, 8, 1, v4);  // slot 1 is the oldest
+    static Engine now;
+    now.init(kSeedDefault);
+    check(now.deserialize(v4, n4), "v4 blob of 0.7.7 loads");
+    checkEq(now.memoryCount(), slots + 7, "HDC slots + dense memories, the bare question left out");
+    now.recall("내 생일 언제야");
+    check(now.lastRecallSerial() > 0 &&
+              std::strcmp(now.memoryLabel(now.lastRecallSerial() - 1), dense[2]) == 0,
+          "a dense memory is recalled after the update");
+    now.recall("회의실 몇 층이야");
+    check(now.lastRecallSerial() > 0 &&
+              std::strcmp(now.memoryLabel(now.lastRecallSerial() - 1), dense[0]) == 0,
+          "taught order survives: the newer of two answers wins");
+    now.recall(kAgingFacts[0].q);
+    check(now.lastRecallSerial() > 0, "a fact only the HDC store had is recalled");
+    static uint8_t v5[kSerializedCap];
+    const size_t n5 = now.serialize(v5, sizeof(v5));
+    static Engine again;
+    again.init(kSeedDefault);
+    check(again.deserialize(v5, n5) && again.stateHash() == now.stateHash(),
+          "and the migrated state saves and reloads bit for bit");
+    v4[n4 / 2] ^= 1;
+    static Engine bad;
+    bad.init(kSeedDefault);
+    check(!bad.deserialize(v4, n4), "a damaged v4 blob is refused");
   }
   {
-    // A dead L1 matrix (all-zero weights, like a collapsed 0.7.6 save): the
-    // next teach must detect it and re-seed L1 deterministically, fixing both
-    // the new item and the old memories' profiles.
-    Engine healthy;
-    healthy.init(kSeedDefault);
-    healthy.teach(qaCase().taught);
-    static uint8_t blob[kSerializedCap];
-    const size_t n = healthy.serialize(blob, sizeof(blob));
-    // v4 blob layout: 16-byte prefix | 16 int32 counters | 4 int64 counters |
-    // v_ | theta_ | baseTheta_ | preTrace_ | postTrace_ | w_ (int16 kL0*kL1).
-    const size_t kWOff = 16 + 16 * sizeof(int32_t) + 4 * sizeof(int64_t) +
-                         sizeof(int32_t) * kNeurons * 3 + sizeof(int16_t) * kNeurons * 2;
-    std::memset(blob + kWOff, 0, sizeof(int16_t) * kL0 * kL1);
-    rewriteBlobChecksum(blob, n);
-
-    Engine rescued;
-    rescued.init(kSeedDefault);
-    check(n > 0 && rescued.deserialize(blob, n), "dead-L1 v4 blob loads (format compatible)");
-    const int32_t before = rescued.l1CumulativeSpikes();
-    const int serial = rescued.teach(factOf(kRoomFacts[0]).c_str());
-    const int sp = rescued.l1CumulativeSpikes() - before;
-    const int nz = profileNonZero(rescued);
-    const int score = rescued.recall(kRoomFacts[0].q);
-    std::printf("    rescue teach: serial=%d L1spikes=%d profileNz=%d snn=%d score=%d serial=%d\n",
-                serial, sp, nz, rescued.lastSnnPpm(), score, rescued.lastRecallSerial());
-    check(serial > 0, "collapse rescue: teach still forms the memory");
-    check(sp > 0 && nz >= 15, "collapse rescue: L1 re-seeded and firing (profile >= 15/96)");
-    check(rescued.lastSnnPpm() > 0 && score >= 650000 && rescued.lastRecallSerial() > 0,
-          "collapse rescue: recall passes the 0.65 gate with non-zero snnPpm");
-  }
-  {
-    // Fallback monotonicity: when the SNN term is 0 (the memory profile was
-    // wiped, as in a collapsed save), the score IS the HDC cosine — never
-    // 0.55*hdc, which inverted high-HDC items below low-HDC ones at 0.42.
-    Engine healthy;
-    healthy.init(kSeedDefault);
-    healthy.teach(qaCase().taught);
-    static uint8_t blob[kSerializedCap];
-    const size_t n = healthy.serialize(blob, sizeof(blob));
-    const size_t kMemOff = 16 + 16 * sizeof(int32_t) + 4 * sizeof(int64_t) +
-                           sizeof(int32_t) * kNeurons * 3 + sizeof(int16_t) * kNeurons * 2 +
-                           sizeof(int16_t) * kL0 * kL1 + sizeof(uint8_t) * kNeurons +
-                           sizeof(int32_t) * kNeurons + sizeof(RingEntry) * kRingCap +
-                           sizeof(DwEntry) * kDwCap;
-    const size_t kProfileOff = offsetof(Memory, profile);
-    for (int i = 0; i < kMaxMem; ++i) {
-      std::memset(blob + kMemOff + (size_t)i * sizeof(Memory) + kProfileOff, 0,
-                  sizeof(((Memory*)nullptr)->profile));
-    }
-    rewriteBlobChecksum(blob, n);
-    Engine e;
+    // recall() is read-only: asking changes nothing a save would keep, except which
+    // memory was asked for last.
+    static Engine e;
     e.init(kSeedDefault);
-    check(e.deserialize(blob, n), "zero-profile v4 blob loads");
-    const int score = e.recall(qaCase().cues[0]);
-    std::printf("    snn=0 fallback: score=%d hdc=%d snn=%d (0.55*hdc would be %d)\n", score,
-                e.lastHdcPpm(), e.lastSnnPpm(), (e.lastHdcPpm() * 55) / 100);
-    checkEq(e.lastSnnPpm(), 0, "wiped profile: snnPpm == 0");
-    check(e.lastHdcPpm() > 0, "wiped profile: HDC still matches");
-    checkEq(score, e.lastHdcPpm(), "snnPpm == 0: score == hdcPpm (no 0.55 penalty, no inversion)");
-    check(score >= 420000, "snnPpm == 0 + strong HDC: recall still returns the serial");
+    e.teach(qaCase().taught);
+    e.recall(qaCase().cues[0]);  // also clears the HDC "last match" of the teach
+    const uint64_t before = e.stateHash();
+    for (int i = 0; i < 10; ++i) e.recall(qaCase().cues[i]);
+    for (int i = 0; i < 10; ++i) e.recall(qaCase().unrelated[i]);
+    check(e.stateHash() == before, "20 recalls leave the state hash unchanged");
   }
 
   std::printf("\n=========================================================\n");

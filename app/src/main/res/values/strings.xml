@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">Synapse</string>
-    <string name="badge_no_llm">SNN/HDC/LSM v0.7.1 · LifeHD + reservoir · on-device teacher (no cloud)</string>
+    <string name="badge_no_llm">v0.8.0 · on-device teacher (no cloud)</string>
     <string name="status_empty">A spiking memory core, running offline.</string>
     <string name="hint_input">Teach the core something, or ask it back…</string>
     <string name="coming_soon">Coming soon — not wired to the core yet.</string>
@@ -30,6 +30,8 @@
     <string name="brain_ring_wraps">ringWraps</string>
     <string name="brain_saturation">saturations</string>
     <string name="brain_hdc_title">HDC · LifeHD 2-tier (Working / Long-Term)</string>
+    <string name="brain_net_synapses">Synapses in the memory</string>
+    <string name="brain_net_events">Synapses used by the last question</string>
     <string name="brain_hdc_wm">WM</string>
     <string name="brain_hdc_ltm">LTM</string>
     <string name="brain_hdc_novelty">novelty</string>

@@ -15,17 +15,21 @@ package com.corejbh.synapse.core
  * Blob layout (`SYN1`, little-endian):
  *
  * ```
- *   0   magic "SYN1"                 16  int32 counters[16]  (v3 and v4)
- *   4   int32 version (3 or 4)            counter[1] timestep   counter[2] seqId
+ *   0   magic "SYN1"                 16  int32 counters[16]
+ *   4   int32 version (3, 4 or 5)         counter[1] timestep   counter[2] seqId
  *   8   int32 total length                counter[7] ltp        counter[8] ltd
- *   12  int32 checksum (FNV-1a, 16..len) 80 int64 wide[4] {timestep, seqId, ltp, ltd}  (v4 only)
+ *   12  int32 checksum (FNV-1a, 16..len) 80 int64 wide[4] {timestep, seqId, ltp, ltd}  (v4 on)
  * ```
+ *
+ * v5 (0.8.0) keeps everything read here; it replaces the eight dense memories with
+ * the memory network at the end of the blob.
  */
 object EngineCounters {
 
     const val BLOB_MAGIC = "SYN1"
     const val BLOB_VERSION_LEGACY = 3
-    const val BLOB_VERSION = 4
+    const val BLOB_VERSION_WIDE = 4  // first version with the int64 block
+    const val BLOB_VERSION = 5
     const val COUNTERS_OFFSET = 16
     const val COUNTER_COUNT = 16
     const val WIDE_OFFSET = COUNTERS_OFFSET + COUNTER_COUNT * 4  // 80
@@ -53,9 +57,9 @@ object EngineCounters {
         if (value >= Long.MAX_VALUE) Long.MAX_VALUE else value + 1
 
     /**
-     * Read the four 64-bit counters from a `SYN1` v3 or v4 blob, applying the
+     * Read the four 64-bit counters from a `SYN1` v3, v4 or v5 blob, applying the
      * same migration as the C++ deserializer. Returns null for a blob that is
-     * too short, has the wrong magic, an unknown version, or a negative v4
+     * too short, has the wrong magic, an unknown version, or a negative int64
      * counter.
      */
     fun readBlobCounters(blob: ByteArray?): BlobCounters? {
@@ -70,7 +74,7 @@ object EngineCounters {
                 ltd = recoverLegacyInt32(int32Le(blob, COUNTERS_OFFSET + 8 * 4)),
                 legacy = true,
             )
-            BLOB_VERSION -> {
+            in BLOB_VERSION_WIDE..BLOB_VERSION -> {
                 if (blob.size < WIDE_OFFSET + WIDE_BYTES) return null
                 val wide = LongArray(WIDE_COUNT) { int64Le(blob, WIDE_OFFSET + it * 8) }
                 if (wide.any { it < 0L }) return null
@@ -78,6 +82,18 @@ object EngineCounters {
             }
             else -> null
         }
+    }
+
+    /**
+     * The version of a blob an older app wrote, or 0 when it is this app's own
+     * format or not an engine blob. The first save after an update writes the new
+     * format, which the older app cannot read back.
+     */
+    fun olderFormat(blob: ByteArray?): Int {
+        if (blob == null || blob.size < COUNTERS_OFFSET) return 0
+        if (String(blob, 0, 4, Charsets.US_ASCII) != BLOB_MAGIC) return 0
+        val version = int32Le(blob, 4)
+        return if (version in 1 until BLOB_VERSION) version else 0
     }
 
     /** Little-endian int32 at [offset] (blobs are written little-endian). */

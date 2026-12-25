@@ -7,27 +7,22 @@ package com.corejbh.synapse.core
  * RESUME state machine are unit-tested on the JVM without an Android runtime or
  * the native library. The service only feeds samples in and obeys the answer.
  *
- *   NONE / LIGHT (<= 37 °C)                 normal    100 ms run / 1000 ms rest
- *   MODERATE (38..40 °C)                    throttle   20 ms run / 800 ms rest
+ *   NONE / LIGHT (<= 37 °C)                 normal     looks every 30 s
+ *   MODERATE (38..40 °C)                    throttle   looks every 60 s
+ *   calm, cool, charging or screen off      burst      looks every 5 s
  *   SEVERE+ or >= 41 °C or battery < 20 %   pause      checkpoint, then resume
  *
- * NORMAL used to be 100 / 200 ms, which woke the CPU 3.3 times a second all day
- * on a phone sitting in a pocket. 100 / 1000 ms keeps ~9 % duty (same 100 ms
- * learning burst, then one second of sleep) so a workday no longer costs the
- * battery while the thermal / battery thresholds above stay untouched.
+ * Until 0.8.0 each mode also carried a `runMs`: 100 ms of `core.step()` per
+ * second, 400 of every 500 ms in burst. Those steps moved a network nobody had
+ * asked anything, and 50 such cycles after eight facts took the right answers from
+ * 81 % to 27 % (HANDOFF 5v). The memory network computes only when a sentence
+ * arrives, so a cycle now has no compute budget at all, only a time until the next
+ * look at the phone: `restMs`.
  *
- * Stage A adds BURST, and only where the phone is already paying for the power:
- *
- *   calm + charging or screen off, battTempC < 37 °C,
- *   battery >= 30 % (or charging), thermal NONE / LIGHT
- *                                           burst     400 ms run / 100 ms rest
- *
- * "Calm" is the point: a phone on a charger or with its screen off is not in a
- * hand and not in a pocket, so the extra heat has somewhere to go. Burst never
- * overrides the guard — THROTTLE and PAUSE are decided first and cancel it in
- * the same sample, which is what `BurstGuardTest` pins. The step size, the
- * teach/save cadence and the model itself are untouched: burst changes how long
- * one cycle runs, nothing else.
+ * "Calm" still decides burst: a phone on a charger or with its screen off is not in
+ * a hand and not in a pocket, so whatever work is waiting (the teacher's queue) has
+ * somewhere to put its heat. Burst never overrides the guard — THROTTLE and PAUSE
+ * are decided first and cancel it in the same sample, which `BurstGuardTest` pins.
  */
 enum class GuardMode { NORMAL, BURST, THROTTLE, PAUSE }
 
@@ -57,7 +52,6 @@ data class ThermalSample(
 
 data class GuardDecision(
     val mode: GuardMode,
-    val runMs: Long,
     val restMs: Long,
     val reason: String,
 ) {
@@ -65,10 +59,8 @@ data class GuardDecision(
 }
 
 object ThermalGuard {
-    const val NORMAL_RUN_MS = 100L
-    const val NORMAL_REST_MS = 1000L
-    const val THROTTLE_RUN_MS = 20L
-    const val THROTTLE_REST_MS = 800L
+    const val NORMAL_REST_MS = 30_000L
+    const val THROTTLE_REST_MS = 60_000L
     const val THROTTLE_TEMP_C = 38f
     const val PAUSE_TEMP_C = 41f
     const val PAUSE_BATTERY_PCT = 20
@@ -77,12 +69,9 @@ object ThermalGuard {
     const val THERMAL_SEVERE = 3
 
     // Burst: only while calm (charging or screen off) and comfortably cool.
-    // 400 / 100 ms is 80 % duty against NORMAL's 9 %, so a charge-time hour does
-    // about nine times the learning of an hour in a pocket. The guard is
-    // re-sampled every 500 ms, so a warm phone falls to THROTTLE or PAUSE within
-    // one burst cycle.
-    const val BURST_RUN_MS = 400L
-    const val BURST_REST_MS = 100L
+    // Five seconds between looks: soon enough to notice a warm phone or new work,
+    // and nothing is computed in between.
+    const val BURST_REST_MS = 5_000L
     const val BURST_TEMP_C = 37f
     const val BURST_BATTERY_PCT = 30
 
@@ -92,20 +81,20 @@ object ThermalGuard {
         //
         // Battery first: it is unambiguous and cheap.
         if (s.batteryLevelPct in 0..PAUSE_BATTERY_PCT - 1) {
-            return GuardDecision(GuardMode.PAUSE, 0, 0, "battery ${s.batteryLevelPct}%")
+            return GuardDecision(GuardMode.PAUSE, 0, "battery ${s.batteryLevelPct}%")
         }
         if (s.thermalStatus >= THERMAL_SEVERE || s.batteryTempC >= PAUSE_TEMP_C) {
             val why = if (s.thermalStatus >= THERMAL_SEVERE) "thermal ${s.thermalName}" else "batteryTempC ${s.batteryTempC}"
-            return GuardDecision(GuardMode.PAUSE, 0, 0, why)
+            return GuardDecision(GuardMode.PAUSE, 0, why)
         }
         if (s.thermalStatus == THERMAL_MODERATE || s.batteryTempC >= THROTTLE_TEMP_C) {
             val why = if (s.thermalStatus == THERMAL_MODERATE) "thermal MODERATE" else "batteryTempC ${s.batteryTempC}"
-            return GuardDecision(GuardMode.THROTTLE, THROTTLE_RUN_MS, THROTTLE_REST_MS, why)
+            return GuardDecision(GuardMode.THROTTLE, THROTTLE_REST_MS, why)
         }
         if (burstAllowed(s)) {
-            return GuardDecision(GuardMode.BURST, BURST_RUN_MS, BURST_REST_MS, burstReason(s))
+            return GuardDecision(GuardMode.BURST, BURST_REST_MS, burstReason(s))
         }
-        return GuardDecision(GuardMode.NORMAL, NORMAL_RUN_MS, NORMAL_REST_MS, "normal")
+        return GuardDecision(GuardMode.NORMAL, NORMAL_REST_MS, "normal")
     }
 
     /**
@@ -153,7 +142,7 @@ class GuardStateMachine(private val clock: () -> Long = { System.currentTimeMill
         private set
     var transitions: Int = 0
         private set
-    var last: GuardDecision = GuardDecision(GuardMode.NORMAL, ThermalGuard.NORMAL_RUN_MS, ThermalGuard.NORMAL_REST_MS, "start")
+    var last: GuardDecision = GuardDecision(GuardMode.NORMAL, ThermalGuard.NORMAL_REST_MS, "start")
         private set
 
     fun update(sample: ThermalSample): GuardDecision {
@@ -179,45 +168,15 @@ class GuardStateMachine(private val clock: () -> Long = { System.currentTimeMill
         pausedAtMs = 0
         resumedAtMs = 0
         transitions = 0
-        last = GuardDecision(GuardMode.NORMAL, ThermalGuard.NORMAL_RUN_MS, ThermalGuard.NORMAL_REST_MS, "reset")
+        last = GuardDecision(GuardMode.NORMAL, ThermalGuard.NORMAL_REST_MS, "reset")
     }
-}
-
-/**
- * The per-cycle work every guard mode shares, in one place so no mode can
- * quietly change it (Stage A / Kaya criterion ②).
- *
- * Burst only raises how much wall-clock time one cycle gets; the native call
- * stays `core.step(STEP_CHUNK)` and the teach + save checkpoint stays every
- * [TEACH_EVERY]th cycle. `BurstGuardTest.sameStepsSameState` walks both modes
- * and requires exactly that.
- */
-object BgDuty {
-    /** Steps handed to one `SynapseCore.step()` call. Never mode-dependent. */
-    const val STEP_CHUNK = 20
-
-    /** Teach + checkpoint cadence, counted in cycles. Never mode-dependent. */
-    const val TEACH_EVERY = 5
-
-    /** True when this cycle also teaches (and therefore saves a checkpoint). */
-    fun teachesOn(cycleIndex: Int): Boolean = cycleIndex % TEACH_EVERY == 0
-}
-
-/** One learning cycle the service ran, for the log line. */
-data class BgCycle(
-    val teachSerial: Int,
-    val recallHits: Int,
-    val recallTotal: Int,
-) {
-    val recallText: String get() = "$recallHits/$recallTotal"
-    val teachText: String get() = if (teachSerial > 0) "#$teachSerial" else "none"
 }
 
 /**
  * One line of `bg_learn.log`. Structured, one record per line, greppable:
  *
  *   2026-12-14T18:30:01Z app=0.2.0-mvp(3) seed=42 mode=NORMAL thermal=NONE
- *   battTempC=31.4 level=88 charge=0 screen=1 run=100 rest=1000 cycle=1 teach=#7 recall=10/10
+ *   battTempC=31.4 level=88 charge=0 screen=1 rest=30000 cycle=1
  *
  * A transition also records `event=pause reason=…`, `event=resume`,
  * `event=burst` (entered burst) or `event=burst-off` (left it for another mode).
@@ -229,7 +188,6 @@ fun formatBgLearnLine(
     sample: ThermalSample,
     decision: GuardDecision,
     cycleIndex: Int,
-    cycle: BgCycle?,
     event: String = "",
     resumedAtMs: Long = 0,
     wakeHeld: Boolean = false,
@@ -248,7 +206,6 @@ fun formatBgLearnLine(
     // v0.6.3: whether PARTIAL_WAKE_LOCK (Synapse:BgLearning) was held for this line —
     // Kaya's battery-guard QA reads `wake=0` on Cooldown and `wake=1` while learning.
     sb.append(" wake=").append(if (wakeHeld) 1 else 0)
-    sb.append(" run=").append(decision.runMs)
     sb.append(" rest=").append(decision.restMs)
     sb.append(" cycle=").append(cycleIndex)
     if (event.isNotEmpty()) sb.append(" event=").append(event)
@@ -261,10 +218,6 @@ fun formatBgLearnLine(
         sb.append(" reason=").append(decision.reason)
     }
     if (resumedAtMs > 0) sb.append(" resumedAt=").append(isoUtc(resumedAtMs))
-    if (cycle != null) {
-        sb.append(" teach=").append(cycle.teachText)
-        sb.append(" recall=").append(cycle.recallText)
-    }
     return sb.toString()
 }
 

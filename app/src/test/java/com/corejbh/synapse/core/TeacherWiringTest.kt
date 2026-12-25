@@ -150,6 +150,15 @@ class TeacherWiringTest {
     // ------------------------------------------------- ② the turn classifier
 
     @Test
+    fun aReasonEndingIsNotAQuestion() {
+        assertFalse(ChatTurnPolicy.isQuestion("나는 채식하니까"))
+        assertFalse(ChatTurnPolicy.isQuestion("내일은 쉬는 날이니까"))
+        assertTrue(ChatTurnPolicy.isQuestion("오늘 회의합니까"))
+        assertTrue(ChatTurnPolicy.isQuestion("이게 고양이입니까"))
+        assertTrue(ChatTurnPolicy.isQuestion("내가 갈까"))
+    }
+
+    @Test
     fun aQuestionIsNeverATopicALockedFactOrAReference() {
         for (question in listOf(
             "강아지 이름이 뭐야?",

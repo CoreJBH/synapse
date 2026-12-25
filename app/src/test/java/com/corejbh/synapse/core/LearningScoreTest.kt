@@ -866,8 +866,8 @@ class LearningScoreTest {
     @Test
     fun notificationDetailCarriesTheCompositeOrMeasuring() {
         assertEquals(
-            "학습 점수 142 · run 100 ms · rest 1000 ms · #7",
-            LearningScoreFormat.notificationDetail("학습 점수 142", "run 100 ms · rest 1000 ms · #7"),
+            "학습 점수 142 · every 30 s · #7",
+            LearningScoreFormat.notificationDetail("학습 점수 142", "every 30 s · #7"),
         )
         assertEquals("학습 점수 측정 중", LearningScoreFormat.notificationDetail("학습 점수 측정 중", ""))
         assertEquals("+10", LearningScoreFormat.deltaText(10))
@@ -893,7 +893,7 @@ class LearningScoreTest {
         assertTrue(src.contains("charging = sample.charging"))
         assertTrue(src.contains("idle = !sample.screenOn"))
         assertTrue(src.contains("stateHash = stateHashNow"))
-        assertTrue(src.contains("stateHashNow = core.stateHash()"))
+        assertTrue(src.contains("stateHashNow = worker.withCore { core -> saveIfChanged(core) }"))
     }
 
     @Test
@@ -925,10 +925,10 @@ class LearningScoreTest {
     }
 
     @Test
-    fun versionIsBumpedTo077Teacher() {
+    fun versionIsBumpedTo080() {
         val gradle = File("build.gradle.kts").readText()
-        assertTrue(gradle.contains("versionCode = 30"))
-        assertTrue(gradle.contains("versionName = \"0.7.7-teacher\""))
+        assertTrue(gradle.contains("versionCode = 31"))
+        assertTrue(gradle.contains("versionName = \"0.8.0\""))
     }
 
     @Test

@@ -160,9 +160,23 @@ object ChatTurnPolicy {
         val t = text.trim()
         if (t.isEmpty()) return false
         if (t.contains("?")) return true
-        if (QUESTION_ENDINGS.any { t.endsWith(it) }) return true
+        if (QUESTION_ENDINGS.any { t.endsWith(it) } && !isReason(t)) return true
         return QUESTION_WORDS.any { t.contains(it) }
     }
+
+    /**
+     * `나는 채식하니까` gives a reason and `채식합니까` asks. Only the asking form has a
+     * ㅂ under the syllable before `니까`. It matters since 0.8.0: a question is not
+     * stored, so a statement taken for one would be lost.
+     */
+    private fun isReason(t: String): Boolean {
+        if (!t.endsWith("니까")) return false
+        val before = t.getOrNull(t.length - 3) ?: return false
+        return before !in '가'..'힣' || (before - '가') % 28 != FINAL_BIEUP
+    }
+
+    /** ㅂ among the 28 final-consonant positions of a Hangul syllable. */
+    private const val FINAL_BIEUP = 17
 
     fun isDeclaration(text: String): Boolean {
         val t = text.trim()
@@ -287,13 +301,12 @@ object TeacherTurnFlow {
  *
  * v0.6.6, from `[device-20261219-0220]`:
  *
- *  - **cycle 0 never drains.** `BgDuty.teachesOn(0)` is true, so the first cycle
- *    both taught + saved and — because `0 % IDLE_EVERY == 0` and BURST was
+ *  - **cycle 0 never drains.** The first cycle taught and saved, and — because `0 % IDLE_EVERY == 0` and BURST was
  *    unconditional — also handed the queue to Qwen. On the phone the first
  *    completed cycle was therefore held behind a 96 s inference and the cycle
  *    counter stayed at `#0` all day. Every drain now needs `cycleIndex > 0`.
- *  - **THROTTLE never drains.** At 38–41 °C (the report's 39.3 °C) the guard
- *    asks for 20 ms of learning per 800 ms; an inference there is the hottest and
+ *  - **THROTTLE never drains.** At 38–41 °C (the report's 39.3 °C) an
+ *    inference there is the hottest and
  *    slowest thing the app can do and the phone is already struggling to shed
  *    heat. Only NORMAL and BURST drain.
  *  - **[BATCH] is 1.** One case per pass, so one slow judge delays the loop by
@@ -322,7 +335,7 @@ object WakeSleep {
     ): Boolean {
         if (!teacherEnabled) return false
         if (pending <= 0) return false
-        // Cycle 0 is the teach + save cycle; it must finish before any judge.
+        // The first cycle must finish before any judge.
         if (cycleIndex <= 0) return false
         return when (mode) {
             GuardMode.PAUSE, GuardMode.THROTTLE -> false
