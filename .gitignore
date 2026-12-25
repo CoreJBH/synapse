@@ -5,3 +5,6 @@ local.properties
 .idea/
 .kotlin/
 .cxx/
+
+# Android tool settings written by a build host without a home folder
+\?/
