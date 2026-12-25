@@ -7,7 +7,7 @@ import java.security.SecureRandom
 /**
  * Two-phone state sync — the `SYNSYNC1` envelope.
  *
- * The engine's own checkpoint (magic `SYN1`, version 3) is portable already;
+ * The engine's own checkpoint (magic `SYN1`) is portable already;
  * what was missing was a way to move it between two phones and to say, before
  * anything is overwritten, *what* the file is and whether it may be applied.
  *
@@ -22,7 +22,7 @@ import java.security.SecureRandom
  *   16      N     header, UTF-8 text, one `key=value` per LF-terminated line:
  *                   schemaVersion, deviceId, exportedAt, logicalStep,
  *                   wmUsed, ltmUsed, resTotalSteps, payloadLen, payloadSha256
- *   16+N    P     payload: the raw SYN1 v3 state blob the engine wrote
+ *   16+N    P     payload: the raw SYN1 state blob the engine wrote
  *   16+N+P  8     trailer magic "SYNEND01"
  *   24+N+P  32    sha256 over every byte before it (integrity of the envelope)
  * ```

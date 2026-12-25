@@ -17,7 +17,7 @@ import kotlinx.coroutines.flow.update
  *
  * Two surfaces read the same values ([BgProgressBoard.state]):
  *
- *  - the notification's detail line, `run 100 ms · rest 1000 ms · #7`
+ *  - the notification's detail line, `every 30 s · #7`
  *    ([duty]);
  *  - the Lab panel under the switch (`cycles #7 · last 2 s ago`).
  *
@@ -33,7 +33,6 @@ data class BgProgress(
     val lastCycleAtMs: Long = 0L,
     /** The guard mode the last cycle ran under (NORMAL / BURST / THROTTLE). */
     val mode: GuardMode = GuardMode.NORMAL,
-    val runMs: Long = 0L,
     val restMs: Long = 0L,
     /** Cycles that threw and were contained — the loop kept going. */
     val errors: Int = 0,
@@ -66,23 +65,23 @@ data class BgProgress(
     val draining: Boolean = false,
 ) {
 
-    /** `run 100 ms · rest 1000 ms · #7` — the card's detail line. */
-    fun duty(): String = duty(mode, runMs, restMs, cycles)
+    /** `every 30 s · #7` — the card's detail line. */
+    fun duty(): String = duty(mode, restMs, cycles)
 
     /** True while a cycle has never finished, so a card cannot claim progress. */
     val neverRan: Boolean get() = cycles == 0
 
     companion object {
         /** The one duty-cycle format: card detail and Lab line never drift apart. */
-        fun duty(mode: GuardMode, runMs: Long, restMs: Long, cycles: Int): String = buildString {
+        fun duty(mode: GuardMode, restMs: Long, cycles: Int): String = buildString {
             when (mode) {
-                // Burst is the one mode the shade should call by name: it learns
-                // four times harder than NORMAL, and that is worth seeing.
-                GuardMode.BURST -> append("burst · run $runMs ms · rest $restMs ms")
+                // Burst is the one mode the shade should call by name: it is when
+                // waiting work gets done.
+                GuardMode.BURST -> append("burst · every ${restMs / 1000} s")
                 // v0.6.6: a guard pause has no duty cycle to show. `run 0 ms ·
                 // rest 0 ms` read as a stuck loop; say what it really is.
                 GuardMode.PAUSE -> append("cooldown · paused")
-                GuardMode.NORMAL, GuardMode.THROTTLE -> append("run $runMs ms · rest $restMs ms")
+                GuardMode.NORMAL, GuardMode.THROTTLE -> append("every ${restMs / 1000} s")
             }
             append(" · #$cycles")
         }
@@ -103,12 +102,11 @@ object BgProgressBoard {
     val state: StateFlow<BgProgress> = _state.asStateFlow()
 
     /** The loop is up: a card may now say it is learning, with no cycle behind it yet. */
-    fun onStart(mode: GuardMode = GuardMode.NORMAL, runMs: Long = 0L, restMs: Long = 0L) {
+    fun onStart(mode: GuardMode = GuardMode.NORMAL, restMs: Long = 0L) {
         _state.update {
             it.copy(
                 learning = true,
                 mode = mode,
-                runMs = runMs,
                 restMs = restMs,
                 drainPaused = "",
                 draining = false,
@@ -126,10 +124,10 @@ object BgProgressBoard {
      * `run 0 ms · rest 0 ms` while the guard had already chosen 20/800 at 39.3 °C.
      * The cycle count still moves only on a finished cycle.
      */
-    fun onDecision(mode: GuardMode, runMs: Long, restMs: Long) {
+    fun onDecision(mode: GuardMode, restMs: Long) {
         _state.update {
-            if (it.mode == mode && it.runMs == runMs && it.restMs == restMs) it
-            else it.copy(mode = mode, runMs = runMs, restMs = restMs)
+            if (it.mode == mode && it.restMs == restMs) it
+            else it.copy(mode = mode, restMs = restMs)
         }
     }
 
@@ -164,7 +162,6 @@ object BgProgressBoard {
      */
     fun onCycle(
         mode: GuardMode,
-        runMs: Long,
         restMs: Long,
         atMs: Long = System.currentTimeMillis(),
     ) {
@@ -174,7 +171,6 @@ object BgProgressBoard {
                 cycles = it.cycles + 1,
                 lastCycleAtMs = atMs,
                 mode = mode,
-                runMs = runMs,
                 restMs = restMs,
             )
         }

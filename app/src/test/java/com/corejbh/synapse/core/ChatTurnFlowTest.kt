@@ -30,8 +30,6 @@ class ChatTurnFlowTest {
         var saveCalls = 0
         var recallCalls = 0
         var teachCalls = 0
-        var stepCalls = 0
-        var lastStimulus = ""
 
         var memoryCountValue = 3
         var wmValue = 0
@@ -71,8 +69,6 @@ class ChatTurnFlowTest {
             saveCalls++
             events += "save"
         }
-        override fun setStimulus(text: String) { lastStimulus = text; events += "stimulus" }
-        override fun step(steps: Int) { stepCalls += steps; events += "step" }
         override fun pdLtp() = ltpValue
         override fun pdLtd() = ltdValue
         override fun timestep() = timestepValue
@@ -103,7 +99,7 @@ class ChatTurnFlowTest {
     )
 
     @Test
-    fun prepareUsesThePinnedBeforeSnapshotAndStillTeachesInTheBackground() {
+    fun prepareUsesThePinnedBeforeSnapshotAndDoesNotStoreTheQuestion() {
         val probe = FakeProbe()
         val prepared = ChatTurnFlow.prepare(
             probe, "강아지 이름이 뭐야?", before(), strings,
@@ -112,11 +108,22 @@ class ChatTurnFlowTest {
         assertEquals("기억하고 있어요: 내 강아지 이름은 콩이야", prepared.draftText)
         // The teacher's pinned snapshot is the pre-teach recall: no second recall.
         assertEquals(0, probe.recallCalls)
-        // Learning still happens in the turn and is saved.
-        assertEquals(1, probe.teachCalls)
-        assertEquals(1, probe.saveCalls)
-        assertEquals(listOf("stimulus", "step", "teach", "save"), probe.events)
+        // A stored question would answer itself the next time it is asked.
+        assertEquals(emptyList<String>(), probe.events)
+        assertEquals(-1, prepared.learnedSerial)
         assertTrue(prepared.modelPrompt.contains("내 강아지 이름은 콩이야"))
+    }
+
+    @Test
+    fun aStatementIsTaughtAndSaved() {
+        val probe = FakeProbe()
+        val prepared = ChatTurnFlow.prepare(
+            probe, "내 고양이 이름은 나비야",
+            before(prompt = "내 고양이 이름은 나비야", prediction = "", serial = -1, scorePpm = 0, tier = 0),
+            strings,
+        )
+        assertEquals(listOf("teach", "save"), probe.events)
+        assertEquals(probe.teachSerial, prepared.learnedSerial)
     }
 
     @Test
@@ -131,11 +138,12 @@ class ChatTurnFlowTest {
         val prepared = ChatTurnFlow.prepare(probe, "고양이 이름이 뭐야?", before = null, strings = strings)
         assertEquals(ChatReplyKind.MEMORY, prepared.kind)
         assertEquals("기억하고 있어요: 고양이 이름은 나비야", prepared.draftText)
-        assertEquals(1, probe.recallCalls)
-        assertEquals(1, probe.teachCalls)
-        // recall happens before teach; save after a successful teach.
-        assertTrue(probe.events.indexOf("recall") < probe.events.indexOf("teach"))
-        assertTrue(probe.events.indexOf("teach") < probe.events.indexOf("save"))
+        assertEquals(listOf("recall"), probe.events)
+
+        // A statement is recalled first as well, then taught.
+        probe.events.clear()
+        ChatTurnFlow.prepare(probe, "우리 집은 구 층이야", before = null, strings = strings)
+        assertEquals(listOf("recall", "teach", "save"), probe.events)
     }
 
     @Test
@@ -153,7 +161,7 @@ class ChatTurnFlowTest {
     }
 
     @Test
-    fun anUnmatchedQuestionIsAnsweredHonestlyAndTheTurnIsStillLearned() {
+    fun anUnmatchedQuestionIsAnsweredHonestlyAndNotStored() {
         val probe = FakeProbe().apply {
             memoryCountValue = 1
             wmValue = 0
@@ -167,9 +175,8 @@ class ChatTurnFlowTest {
         assertEquals(ChatReplyKind.UNKNOWN, prepared.kind)
         assertEquals("그건 잘 모르겠어요. 아직 그런 기억은 없어요.", prepared.draftText)
         assertEquals("", prepared.modelPrompt)
-        // Learning continued in the background even though nothing was recalled.
-        assertEquals(1, probe.teachCalls)
-        assertEquals(1, probe.saveCalls)
+        assertEquals(0, probe.teachCalls)
+        assertEquals(0, probe.saveCalls)
     }
 
     @Test
@@ -210,7 +217,7 @@ class ChatTurnFlowTest {
             assertFalse("reply body leaked telemetry: $marker", prepared.draftText.contains(marker))
         }
         // The detail keeps the numbers for the collapsed message metadata.
-        assertTrue(prepared.detail.contains("learned=#1"))
+        assertTrue(prepared.detail.contains("learned=-"))
         assertTrue(prepared.detail.contains("match=#3"))
         assertTrue(prepared.detail.contains("score=0.832"))
         assertTrue(prepared.detail.contains("hdcTier=2"))

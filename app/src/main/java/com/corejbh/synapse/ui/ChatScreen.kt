@@ -37,6 +37,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.corejbh.synapse.R
+import com.corejbh.synapse.core.BufferLayout
 import com.corejbh.synapse.core.ChatMessage
 import com.corejbh.synapse.core.ChatSendCoordinator
 import com.corejbh.synapse.core.ChatStore
@@ -155,9 +156,7 @@ fun ChatScreen(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
-                    "${core.version()} · t=${core.timestep()} · mem ${core.memoryCount()}/8 · " +
-                        "WM ${core.hdcWmUsed()}/${core.hdcWmCap()} · " +
-                        "LTM ${core.hdcLtmUsed()}/${core.hdcLtmCap()} · " +
+                    "${core.version()} · t=${core.timestep()} · mem ${core.memoryCount()}/${BufferLayout.NET_MEMORIES} · " +
                         "LTP ${groupDigits(core.pdLtp())} / LTD ${groupDigits(core.pdLtd())}",
                     color = SynapseMuted,
                     fontSize = 9.sp,

@@ -26,9 +26,26 @@ class FileStateStore(context: Context) : StateStore {
     private val tmp = File(context.filesDir, "snn_state.bin.tmp")
 
     override fun read(): ByteArray? = try {
-        if (file.exists()) file.readBytes() else null
+        if (file.exists()) file.readBytes().also(::keepOlderFormat) else null
     } catch (e: IOException) {
         null
+    }
+
+    /**
+     * The state an older version saved stays next to the new one, once: the next
+     * save writes a format that version cannot read, and going back to it would
+     * otherwise mean starting from nothing.
+     */
+    private fun keepOlderFormat(bytes: ByteArray) {
+        val version = EngineCounters.olderFormat(bytes)
+        if (version == 0) return
+        val copy = File(file.parentFile, "snn_state.v$version.bak")
+        if (copy.exists()) return
+        val part = File(file.parentFile, "${copy.name}.tmp")
+        runCatching {
+            part.writeBytes(bytes)
+            part.renameTo(copy)
+        }.onFailure { part.delete() }
     }
 
     override fun write(bytes: ByteArray) {

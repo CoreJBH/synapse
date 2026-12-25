@@ -10,6 +10,7 @@ No release was published and `CoreJBH.github.io` was not touched.
 | Layer | Files | State |
 | --- | --- | --- |
 | SNN/HDC core (portable C++17, no JNI, no heap after init) | `app/src/main/cpp/snn_core.h`, `snn_core.cpp` | done, gate-tested |
+| **Event-driven memory network** (1,024 memories, one-shot; what Chat remembers with since 0.8.0) | `app/src/main/cpp/assoc_net.h`, `assoc_net.cpp` | done, gate-tested, §5v |
 | **Stage 1 LifeHD 2-tier HDC memory** (WM 64 + LTM 256, int8, fixed arena) | `app/src/main/cpp/hdc_memory.h`, `hdc_memory.cpp` | done, gate-tested |
 | **Stage 2 LSM reservoir** (1024 LIF, 819 E / 205 I, CSR k = 16, order readout) | `app/src/main/cpp/reservoir.h`, `reservoir.cpp` | done, gate-tested |
 | **Stage A int8 dot** (one exact int32 dot; `vdotq_s32` / `vmull` / scalar) | `app/src/main/cpp/accel.h`, `accel.cpp` | done, parity-gated on host **and** aarch64 |
@@ -108,7 +109,7 @@ Write discipline: `versionCounter` is **odd while writing, even when consistent*
 | 36 | `ringHead` | next ring write slot |
 | 40 | `ltpCount` | **int32 saturated mirror** of `ltp64` (see the int64 block below) |
 | 44 | `ltdCount` | **int32 saturated mirror** of `ltd64` |
-| 48 | `memoryCount` | stored memories (≤ 8) |
+| 48 | `memoryCount` | stored memories (≤ 1,024 since 0.8.0) |
 | 52 | `lastRecallSerial` | matched memory serial, −1 = none |
 | 56 | `lastRecallScorePpm` | 0..1,000,000 |
 | 60 | `flags` | bit0 running, bit1 learningEnabled, bit2 stimulus on |
@@ -123,9 +124,9 @@ Write discipline: `versionCounter` is **odd while writing, even when consistent*
 | 2144 | 8192 | 512 × 16 B | spike ring, newest at `ringHead-1`; stride 16 = `{int32 neuronId, int32 layer, int32 timestep, int32 seq}` |
 | 10336 | 2048 | 256 × 8 B | dW table, stride 8 = `{int16 pre, int16 post, int16 dW, int16 flags}` (flags 1 = LTP, 2 = LTD) |
 | 12384 | 8192 | int16 × 64 × 64 | weight grid, sampled from the 160×96 matrix (row-major) |
-| 20576 | 256 | 8 × uint32[8] | memory assembly bitmask (256 bits each) |
-| 20832 | 32 | int32 × 8 | last score per memory slot, ppm |
-| 20864 | 16384 | int16 × 8 × 1024 | memory HDC prototype per slot |
+| 20576 | 256 | 8 × uint32[8] | reserved, zero since 0.8.0 (was: memory assembly bitmask) |
+| 20832 | 32 | int32 × 8 | reserved, zero since 0.8.0 (was: last score per slot) |
+| 20864 | 16384 | int16 × 8 × 1024 | reserved, zero since 0.8.0 (was: HDC prototype per slot) |
 | 37248 | 1024 | int32 × 256 | spike count per neuron since reset |
 | 38272 | 32 | int32 × 8 | telemetry: `[gapSteps, ringWraps, saturations, weightClamps, stepsRequested, learnOps, recallOps, driveClamps]` |
 | 38304 | 48 | int32 × 12 | **Stage 1 HDC telemetry** (see the table below) |
@@ -151,7 +152,7 @@ as mirrors; `SynapseCore.timestep()/sequenceId()/pdLtp()/pdLtd()` read the int64
 (`ByteBuffer.getLong`). `SyncEnvelope.logicalStep` is `Long` too; `groupDigits(Long)`
 formats them.
 
-**Saved-state migration**: `SYN1` is now **v4**. v4 writes the same 16 int32 counters
+**Saved-state migration** (0.8.0 is **v5**, §5v; this is the v3 → v4 step it still applies): `SYN1` is now **v4**. v4 writes the same 16 int32 counters
 (mirrors) followed by the 4 int64 values, then the unchanged SNN/HDC/reservoir
 payload. A v3 blob (the phone's existing `snn_state.bin`) is still accepted: its
 wrapped counters are recovered with `static_cast<uint32_t>(raw_i32)` → `int64_t`
@@ -633,6 +634,9 @@ qemu-aarch64 ./build/cpp/accel_gate_arm64        # prints "kernel neon-dotprod"
 ```
 
 ### Burst — learn harder only where the phone is already paying
+
+> Since 0.8.0 there is no run time, only a time between looks (30 s / 5 s / 60 s), and
+> `BgDuty` is gone: §5v ③. The conditions in this table still hold.
 
 | Band | Condition | Duty cycle |
 | --- | --- | --- |
@@ -2938,6 +2942,121 @@ logs the two components on every report entry.
 
 ---
 
+## 5v. v0.8.0 — an event-driven memory network, and a background loop that rests (0.8.0)
+
+**What was wrong, measured.** The bench is ParaKQC: 1,000 Korean intents, ten
+wordings each. One wording is taught, four others are asked, and wordings of facts
+that were *not* taught are asked too. Half of the intents (dev) were used while
+changing the code; the numbers here are the other half (test), 10 seeds.
+
+| facts taught | 0.7.7 answers right | invents | 0.8.0 answers right | invents |
+| --- | --- | --- | --- | --- |
+| 8 | 77.5 % | 0.9 % | 93.3 % | 0.7 % |
+| 32 | 64.5 % | 12.3 % | 93.6 % | 4.1 % |
+| 64 | 48.7 % | 35.2 % | 86.2 % | 5.4 % |
+| 128 | 17.5 % | 62.2 % | 75.8 % | 4.7 % |
+| 250 | 11.8 % | 47.7 % | 66.0 % | 5.3 % |
+
+*Invents* = a question about something never taught that was still answered from
+memory. Causes, in order of size:
+
+1. Eight dense memories. A ninth fact pushed out the least-used one, and what was
+   left was the HDC store, which merges facts more than 0.30 alike and keeps only
+   the first one's label.
+2. The dense L0→L1 matrix was moved by every step. Fifty background cycles after
+   eight facts took the right answers from 81 % to 27 % (dev half).
+3. Chat stored questions, and a stored question is the best match for itself.
+4. The background loop taught five example sentences for ever ("내 강아지 이름은
+   콩이야"). An app updated from 0.7.7 may still hold them; a newer sentence about
+   the same subject wins over them.
+
+### ① `assoc_net.h/.cpp` — the network that now remembers
+
+- **Inputs**: a sentence is 20-60 spikes: syllables, syllables without their final
+  consonant, pairs of those, and word beginnings. Each distinct one is an input neuron.
+- **Memories**: 1,024 slots. Teaching is one pass: the new memory grows one synapse
+  per spike (65,535 in total, 1.2 MB, no heap).
+- **Synaptic depression**: every synapse an input grows weakens that input's others,
+  so a syllable that is in everything says little. Past 128 it stops driving.
+- **Synaptic scaling**: a memory's total input weight is normalised, so long
+  sentences do not win by length.
+- **Event-driven**: a cue touches only the synapses of the inputs that spiked: 54
+  to 1,383 of them at 8 to 250 facts, against 15,360 dense weights for 24+ steps.
+- **Knowing that it does not know**: the match needed rises with the number of
+  memories, `300,000` or `120,000 + 42,000·log2(N)` ppm, whichever is higher. It was
+  fitted on the dev half for about 5 % invention.
+- **A newer answer wins** when two memories have the same subject (`…은/는/이/가`) and
+  match nearly as well. Full means the least-used, then oldest, memory goes.
+
+It is honest to say what this is: with these rules the score is close to an
+IDF-weighted cosine over character n-grams, computed sparsely. The brain-like parts are
+that nothing runs until a spike arrives, that learning is local and one-shot, and
+that forgetting is by use. It makes no claim about brain-level efficiency.
+
+**Against the alternative.** At the same 5 % invention rate, HDC with one exact slot
+per fact gets 59.5 % at 128 facts and 47.3 % at 250; this network gets 76.0 % and 65.4 %.
+`assoc_gate [1]` keeps that comparison.
+
+| PC cost, one call | 0.7.7 | 0.8.0 |
+| --- | --- | --- |
+| recall | 420-600 µs | 2.3-17 µs |
+| teach | 1,300-1,750 µs | 66-121 µs (the network 4-6 µs, the HDC yardstick the rest) |
+
+**Weak spot.** KorSTS (short captions, many nearly alike), test half: at 8 facts it
+answers 91.7 % right but also answers 43.8 % of the things it was never told (0.7.7: 77.1
+and 41.7). At 64 facts it is 74.2 / 7.8 against 20.3 / 82.8. A sentence that shares
+most of its words with a memory looks like that memory.
+
+Reproduce: `tools/recall_bench.sh`. The two datasets are CC BY-SA 4.0 and are not in
+this repository; the script says where they come from.
+
+### ② Engine and saved state
+
+- `teach()` / `recall()` use only the network. The dense SNN and the reservoir still
+  exist for Lab and the gates, and move only on `step()`.
+- `hdc_.remember()` still runs on teach as a yardstick; `recall()` no longer
+  consults HDC, so `hdcMatchTier` is 0 after it. `hdcProbe()` asks HDC on its own.
+- `serial = slot + 1`, `-1` below the threshold. Recall changes nothing that is saved.
+- **`SYN1` v5**: the eight dense memories are replaced by a `NET1` block at the end.
+  v3 and v4 load and are migrated: LTM/WM labels first, then the eight memories, oldest
+  first, so the newer fact about a subject still wins. A label that ends in `?` is
+  dropped (cause 3). Checked with blobs written by the real 0.7.7 engine after 0, 5, 40
+  and 300 teaches: no other label is lost. What 0.7.7 had already merged away cannot
+  come back.
+- **An older app cannot read v5.** The first time a v3/v4 file is read, a copy stays
+  beside it as `snn_state.v4.bak`. Two-phone sync needs 0.8.0 on both phones.
+- The snapshot stays 38,432 bytes; the memory signature, score and prototype sections
+  are reserved and zero. New JNI: `nativeNetStats`.
+- Golden replay re-recorded on purpose: recall and teach no longer step the network.
+
+### ③ The background loop
+
+| | 0.7.7 | 0.8.0 |
+| --- | --- | --- |
+| screen on, not charging | 100 ms of stepping every 1.1 s | a look every 30 s |
+| charging or screen off | 400 ms of every 500 ms | a look every 5 s |
+| warm (38-41 °C) | 20 ms every 820 ms | a look every 60 s |
+| state file (~600 KB) | every fifth cycle, changed or not | only when the state hash moved |
+| wake lock | held the whole time | held during a cycle or a teacher judgement |
+
+By calculation the old schedule wrote 9-10 GB a day to flash. A "look" is one
+thermal sample and one state hash. `GuardDecision.runMs`, `BgDuty`, `BgCycle` and the
+`FACTS` / `CUES` corpus are gone; the temperature and battery limits are unchanged.
+
+### ④ Chat
+
+A turn no longer steps the engine 24 times, and a question is answered but not stored.
+Because a statement mistaken for a question would now be lost, `…하니까` (a reason) is
+no longer read as `…합니까` (a question).
+
+### Owed on the phone
+
+**Battery drain and temperature were not measured**: this was built without a phone.
+The PC numbers show how much less is computed, not how many milliamps that is. Compare
+one night of `bg_learn.log` (`battTempC=`, `level=`) with one from 0.7.7.
+
+---
+
 ## 3. JNI (`core/SynapseNative.kt` ↔ `jni_bridge.cpp`)
 
 One global engine for the process; `SynapseCore` wraps it.
@@ -2949,14 +3068,15 @@ One global engine for the process; `SynapseCore` wraps it.
 | `nativeStep(steps)` | advances `steps` ms; writes the snapshot once at the end |
 | `nativeSetRunning(on)` / `nativeSetLearningEnabled(on)` | flags only (bit0 / bit1) |
 | `nativeSetStimulus(text)` / `nativeClearStimulus()` | text → HDC vector → L0 drive |
-| `nativeTeach(text): Int` | present ×2 + STDP + homeostasis, stores memory; **returns −1 when learning is OFF** |
-| `nativeRecall(text): Int` | presents the cue, returns best score ppm; sets `lastRecallSerial` |
+| `nativeTeach(text): Int` | grows one memory in the network, or adds a hit to the same sentence; **returns −1 when learning is OFF** |
+| `nativeRecall(text): Int` | read-only; returns best score ppm; sets `lastRecallSerial` |
 | `nativeMemoryLabel(i)` | UTF-8 label stored with the memory |
 | `nativeLastSnnPpm()` / `nativeLastHdcPpm()` / `nativeLastRecallSerial()` | the two raw components and the match |
 | `nativeWeight(pre, post)` | one int16 synapse |
 | `nativeTopIncoming(neuron, outPre, outW)` | Neuron Tap Inspector: 8 strongest incoming synapses |
 | `nativeSerialize(): ByteArray?` / `nativeDeserialize(bytes)` | weights + memories + RNG state + **HDC 2-tier store**, magic `SYN1` v2 with checksum |
 | `nativeStateHash(): Long` | FNV-1a over `V_mem`, `theta`, `w`, `act`, counters, memory prototypes, **HDC state** |
+| `nativeNetStats(): IntArray` | memories, cap, synapses, cap, inputs, cap, events of the last recall, threshold ppm, forgotten |
 | `nativeHdcMatchLabel(): String` | label of the WM/LTM slot the last remember/query matched |
 | `nativeVectorPathNeon(): Int` | 1 = this build's reservoir step runs the real `arm_neon.h` body (Brain card shows it as the kernel) |
 | `nativeRunGate(): IntArray` | the whole QA suite (**57 ints**: Stage 0/1 = 36, Stage 2 = 21; see `GateResult.from`) |
@@ -2985,26 +3105,20 @@ the memory is never formed, so recall must fail (measured 0/10).
 
 ## 4. Recall path (so nobody has to reverse-engineer it)
 
-1. Text → HDC: UTF-8 → codepoints → unigrams + adjacent bigrams, each hashed to
-   a ±1 vector of 1024 dims, bundled, sign taken. **No positional rotation**, so
-   a shared n-gram lands on the same dimensions and a paraphrase is similar.
-2. HDC vector → L0: a fixed ±1 projection (1024 → 160), precomputed current.
-3. LIF `V_mem` integrates; spikes; L0→L1 dense int16 weights delivered with a
-   1-step delay; L1 has adaptive threshold + top-8 competition.
-4. Teaching stores (a) the HDC prototype and (b) the mean L1 `V_mem` activation
-   profile over the presentation.
-5. Recall score = `(SNN × 45 + HDC × 55) / 100` in ppm;
-   `SNN` = cosine of the cue's L1 activation profile vs the stored one,
-   `HDC` = cosine of the cue vector vs the memory prototype.
-6. Match when score ≥ **420000 ppm** (0.42). Measured: cues 0.48–0.75,
-   unrelated 0.10–0.36 — chosen from the measured gap, not from taste.
-7. Stage 1: the same encoded cue is also handed to `hdc_.query()` (read-only) and,
-   on `teach()`, to `hdc_.remember()`. The 2-tier match is reported separately
-   (`hdcMatchTier/Tag/Ppm/Label`); it never changes the SNN score or threshold.
+1. Text → spikes: punctuation dropped, ASCII lower-cased, then syllables, open
+   syllables, pairs of open syllables and word beginnings (`AssocNet::spikesOf`).
+2. Each spike adds its input's current strength to the memories it has a synapse on.
+   Strength falls as an input grows more synapses; past 128 it is silent.
+3. Score = that sum over the memory's and the cue's norms, 0..1,000,000 ppm.
+4. If a newer memory with the same subject scores at least 88 % of the best, it wins.
+5. Match when the score reaches `thresholdPpm()`, which rises with the number of
+   memories. Below it `lastRecallSerial` is −1 and the app says it does not know.
+6. `lastSnnPpm` is the network score and `lastHdcPpm` is 0. HDC is asked separately,
+   by `hdcProbe()`, and never changes an answer.
 
-Homeostatic re-centring runs after each teach (each L1 neuron's weight vector is
-kept zero-mean) so the assembly stays input-selective instead of drifting to
-"these neurons always fire".
+The dense SNN, the reservoir and their homeostasis run only inside `step()` (Lab and
+the gates). Up to 0.7.7 recall was `(SNN × 45 + HDC × 55) / 100` over eight memories;
+§5v says why it is not any more.
 
 ---
 
@@ -3744,19 +3858,19 @@ and the fixed order makes all 14 pass.
 
 ## 7. Known limits (by design, say them out loud)
 
-- One 96-neuron assembly layer, 8 SNN memory slots, 1024-dim int8 HDC and a
-  1024-neuron fixed reservoir: a **memory demonstrator**, not a general
-  assistant. No LLM, no tools, no world knowledge.
+- 1,024 one-sentence memories: a **memory demonstrator**, not a general assistant.
+  It answers with a sentence it was given; it does not combine two of them.
+- The memory network matches characters, not meaning: "강아지" does not find "멍멍이".
+  With few memories and many shared words it also answers things it was never told
+  (§5v, KorSTS).
 - The reservoir's "rho" is the operator gain σ_max (0.900), not |λ|max (0.232).
   Both are stated in §2c; the pool is subcritical on purpose.
 - The HDC tier understands character/token n-grams, not meaning: two different
   facts that share most characters ("강아지 이름은 콩이" vs "고양이 이름은 나비")
   score ~0.28 and may land in one cluster. The threshold is measured on the
   fixture, not universal.
-- LTM tags/labels are HDC-slot payloads (each slot keeps its own label); the SNN
-  side still has only 8 memory slots that recycle.
-- A memory is the *verbatim* taught text plus its assembly; heavily reworded
-  questions can miss (SNN threshold 0.42 leaves a measured margin).
+- A memory is the *verbatim* taught text; at 250 facts about a third of reworded
+  questions get no answer or a wrong one.
 - Echo mode does not step the core; it says so in the reply.
 - Attach and mic are disabled and answer with "Coming soon" — they are not
   silent dead buttons.
@@ -3837,8 +3951,9 @@ and the fixed order makes all 14 pass.
    feature vector as the Stage 3 eligibility substrate.
 3. Stage 3: R-STDP with two-timescale `E_fast`/`E_slow` eligibility and the AGMP
    astrocyte gate, plus idle Wake-Sleep replay from the LTM tier.
-4. Multiple assemblies per memory (more than 8 SNN slots) before any "memory"
-   claim beyond a demo.
+4. Learning from mistakes: on the dev half, asking a memory in new words and
+   strengthening only what was missed lifts right answers at 250 facts from 68 % to
+   78 % at 5 % invention. Replaying a memory's own text changes nothing.
 5. If a small quantized LLM is added later, keep this contract: SNN/HDC chooses
    *which* memory is injected and shows its raw score; the LLM never replaces the
    numbers on screen.

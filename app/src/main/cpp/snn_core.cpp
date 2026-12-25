@@ -27,13 +27,10 @@ constexpr int32_t kStimScale    = 300;
 constexpr int32_t kStimCeilUv   = 40000;
 constexpr int32_t kDriveCeilUv  = 30000;
 constexpr int     kEventQueueCap = 1024;
-constexpr int32_t kMemoryHdcScale = 32;
 
-// Recall decision: weighted SNN assembly overlap + HDC cosine.
-constexpr int32_t kRecallThresholdPpm = 420000;
-
-// LTP counts as assembly membership; we keep the strongest kAssemblyK.
-constexpr int32_t kSigMinCount = 1;
+// Learning steps between two re-centrings of the dense L0 -> L1 weights. Teaching
+// used to do it; now only step() moves those weights.
+constexpr int64_t kRenormEvery = 256;
 
 inline int32_t clampI32(int64_t v, int32_t lo, int32_t hi, int* sat) {
   if (v < (int64_t)lo) {
@@ -49,7 +46,8 @@ inline int32_t clampI32(int64_t v, int32_t lo, int32_t hi, int* sat) {
 
 // v0.6.8 — counters saturate at INT64_MAX instead of overflowing (the signed
 // 32-bit wrap that turned LTP/LTD negative on a phone at t=1.59e9).
-inline int64_t satInc64(int64_t v) { return v >= INT64_MAX ? INT64_MAX : v + 1; }
+inline int64_t satAdd64(int64_t v, int64_t d) { return v >= INT64_MAX - d ? INT64_MAX : v + d; }
+inline int64_t satInc64(int64_t v) { return satAdd64(v, 1); }
 
 // A legacy int32 header mirror: never negative, capped at INT32_MAX.
 inline int32_t satI32(int64_t v) {
@@ -58,42 +56,11 @@ inline int32_t satI32(int64_t v) {
   return (int32_t)v;
 }
 
-inline int32_t clampI64ToI32(int64_t v) {
-  if (v > (int64_t)INT32_MAX) return INT32_MAX;
-  if (v < (int64_t)INT32_MIN) return INT32_MIN;
-  return (int32_t)v;
-}
-
 uint64_t mix64(uint64_t x) { return hdcMix64(x); }
 
 void rngSeed64(Rng& r, uint64_t x) {
   r.s = mix64(x) | 1ull;
   for (int i = 0; i < 4; ++i) r.next();
-}
-
-// Deterministic integer square root (no floating point anywhere).
-uint64_t isqrt64(uint64_t x) {
-  if (x == 0) return 0;
-  uint64_t g = x;
-  for (;;) {
-    uint64_t ng = (g + x / g) >> 1;
-    if (ng >= g) break;
-    g = ng;
-  }
-  return g;
-}
-
-int32_t cosinePpm(const int8_t* q, const int16_t* m) {
-  int64_t dot = 0, nq = 0, nm = 0;
-  for (int d = 0; d < kHdcDim; ++d) {
-    dot += (int32_t)q[d] * (int32_t)m[d];
-    nq += (int32_t)q[d] * (int32_t)q[d];
-    nm += (int32_t)m[d] * (int32_t)m[d];
-  }
-  if (nq == 0 || nm == 0) return 0;
-  uint64_t denom = isqrt64((uint64_t)nq * (uint64_t)nm);
-  if (denom == 0) return 0;
-  return (int32_t)((dot * 1000000) / (int64_t)denom);
 }
 
 // Random +-1 projection from 1024 HDC dimensions onto the 160 L0 neurons.
@@ -169,19 +136,15 @@ void Engine::init(int seed) {
   std::memset(postTrace_, 0, sizeof(postTrace_));
   std::memset(w_, 0, sizeof(w_));
   std::memset(refractory_, 0, sizeof(refractory_));
-  std::memset(firedMask_, 0, sizeof(firedMask_));
   std::memset(act_, 0, sizeof(act_));
   std::memset(ring_, 0, sizeof(ring_));
   std::memset(dw_, 0, sizeof(dw_));
-  std::memset(memories_, 0, sizeof(memories_));
-  std::memset(memoryScore_, 0, sizeof(memoryScore_));
+  net_.init();
+  lastEvents_ = 0;
   hdc_.init(seed);
   reservoir_.init(seed);
   std::memset(stimulus_, 0, sizeof(stimulus_));
   std::memset(stimCurrent_, 0, sizeof(stimCurrent_));
-  std::memset(adaptRate_, 0, sizeof(adaptRate_));
-  std::memset(presBaseline_, 0, sizeof(presBaseline_));
-  presSteps_ = 0;
   std::memset(baseTheta_, 0, sizeof(baseTheta_));
 
   for (int n = 0; n < kNeurons; ++n) {
@@ -207,8 +170,6 @@ void Engine::init(int seed) {
   ringWraps_ = 0;
   dwHead_ = 0;
   dwCount_ = 0;
-  memCount_ = 0;
-  memNext_ = 0;
   hasStimulus_ = false;
   timestep_ = 0;
   seqId_ = 0;
@@ -288,35 +249,6 @@ void Engine::applyStdp(int pre, int postIndex, bool ltp_event) {
   }
 }
 
-// v0.7.7 — L1 population excitability homeostasis: when a teach drives the
-// L1 population above (or below) the target spike budget, the L1 base
-// threshold is raised (lowered) proportionally so activity cannot run away to
-// saturation and cannot fall silent. Stored in the already-serialized
-// baseTheta_, so a loaded state keeps its balance.
-void Engine::homeostaticExcitability(const int32_t* counts) {
-  constexpr int32_t kTargetLow = 120;   // spikes in one teach (2 reps)
-  constexpr int32_t kTargetHigh = 320;
-  constexpr int32_t kSpanUv = 24000;    // allowed shift from kThreshUv
-  int32_t total = 0;
-  for (int j = 0; j < kL1; ++j) total += counts ? counts[kL1Index + j] : 0;
-  int32_t delta = 0;
-  if (total > kTargetHigh) {
-    delta = 120 + (total - kTargetHigh) * 2;
-    if (delta > 1200) delta = 1200;
-  } else if (total < kTargetLow) {
-    delta = -(120 + (kTargetLow - total) * 2);
-    if (delta < -1200) delta = -1200;
-  }
-  if (delta == 0) return;
-  for (int j = 0; j < kL1; ++j) {
-    int32_t b = baseTheta_[kL1Index + j] + delta;
-    if (b > kThreshUv + kSpanUv) b = kThreshUv + kSpanUv;
-    if (b < kThreshUv - kSpanUv) b = kThreshUv - kSpanUv;
-    baseTheta_[kL1Index + j] = b;
-    if (delta > 0 && theta_[kL1Index + j] < b) theta_[kL1Index + j] = b;
-  }
-}
-
 // Homeostatic re-centring + norm control (v0.7.7): each L1 neuron's weight
 // vector is kept zero-mean so the assembly stays input-selective instead of
 // drifting to "fire always", AND rescaled to a fixed L1 norm so learning can
@@ -384,18 +316,11 @@ void Engine::step(int steps) {
     stepReservoir();
     timestep_ = satInc64(timestep_);
     seqId_ = satInc64(seqId_);
+    if (learningEnabled_ && timestep_ % kRenormEvery == 0) homeostaticRenormalize();
   }
 }
 
 void Engine::stepInternal(bool allowLearning) {
-  // Long-run firing rate baseline (Q12: 4096 == one spike every step). The
-  // readout subtracts it so "neurons that always fire" stop dominating.
-  for (int n = 0; n < kNeurons; ++n) {
-    int32_t target = firedMask_[n] ? 4096 : 0;
-    adaptRate_[n] += (target - adaptRate_[n]) / 64;
-    firedMask_[n] = 0;
-  }
-
   int32_t cur[kNeurons];
   for (int n = 0; n < kNeurons; ++n) {
     cur[n] = pending_[n];
@@ -491,7 +416,6 @@ void Engine::stepInternal(bool allowLearning) {
     theta_[n] += kThetaBumpUv;
     if (theta_[n] > kThetaMaxUv) theta_[n] = kThetaMaxUv;
     ++act_[n];
-    firedMask_[n] = 1;
     if (n < kL0) {
       recordSpike(n, 0);
       preTrace_[n] = kTraceCap;
@@ -525,259 +449,82 @@ void Engine::stepReservoir() {
       (int)std::chrono::duration_cast<std::chrono::microseconds>(t1 - t0).count());
 }
 
-void Engine::residualCounts(const int32_t* counts, int32_t* out) const {
-  for (int n = 0; n < kNeurons; ++n) {
-    int64_t base = ((int64_t)presBaseline_[n] * (int64_t)presSteps_) / 4096;
-    int64_t r = (int64_t)counts[n] - base;
-    out[n] = r > 0 ? (int32_t)r : 0;
-  }
-}
-
-void Engine::present(const int8_t* vec, bool learn, int reps, int32_t* counts) {
-  // Stage 2 sees the same encoded vector the SNN is being driven with.
-  reservoir_.setInput(vec);
-  std::memcpy(presBaseline_, adaptRate_, sizeof(presBaseline_));
-  presSteps_ = reps * kPresSteps;
-  computeStimulusCurrent(vec);
-  hasStimulus_ = true;
-  int32_t before[kNeurons];
-  if (counts) std::memcpy(before, act_, sizeof(before));
-  std::memset(sumV_, 0, sizeof(sumV_));
-  int steps = 0;
-  for (int r = 0; r < reps; ++r) {
-    for (int t = 0; t < kPresSteps; ++t) {
-      stepInternal(learn);
-      stepReservoir();
-      timestep_ = satInc64(timestep_);
-      seqId_ = satInc64(seqId_);
-      for (int j = 0; j < kL1; ++j) sumV_[j] += v_[kL1Index + j];
-      ++steps;
-    }
-  }
-  hasStimulus_ = false;
-  // Mean membrane potential of every L1 neuron: a smooth, bounded measure of
-  // how strongly the cue pushed that part of the assembly toward threshold.
-  for (int j = 0; j < kL1; ++j) {
-    int32_t mean = steps > 0 ? sumV_[j] / steps : kRestUv;
-    int32_t scaled = (mean - kRestUv) / 4;  // 0..~20000
-    if (scaled < 0) scaled = 0;
-    if (scaled > 32000) scaled = 32000;
-    actProfile_[j] = scaled;
-  }
-  if (counts) {
-    for (int n = 0; n < kNeurons; ++n) counts[n] = act_[n] - before[n];
-  }
-}
-
 void Engine::encodeText(const char* utf8, int seed, int8_t out[kHdcDim]) {
   hdcEncodeText(utf8, seed, out);
 }
 
-// v0.7.7 — L1 collapse rescue. A state saved by 0.7.6 (or any degenerate
-// weight matrix) can load with L1 effectively silent: with no L1 spikes there
-// is no LTP and the collapse is permanent. When a teach presentation produces
-// almost no L1 activity, the L0->L1 matrix is re-seeded deterministically from
-// the engine RNG (the same small random matrix init() builds) and the L1
-// neurons are reset; the stored memory profiles are then refreshed from their
-// labels with the new matrix. Deterministic: the RNG state is serialized.
-void Engine::rehabilitateL1() {
-  for (int pre = 0; pre < kL0; ++pre) {
-    for (int post = 0; post < kL1; ++post) {
-      int32_t v = (int32_t)(rng_.next() % 65u) - 32;  // [-32, 32], zero mean
-      w_[pre * kL1 + post] = (int16_t)v;
-    }
-  }
-  for (int j = 0; j < kL1; ++j) {
-    const int n = kL1Index + j;
-    v_[n] = kRestUv;
-    theta_[n] = kThreshUv;
-    baseTheta_[n] = kThreshUv;
-    preTrace_[n] = 0;
-    postTrace_[n] = 0;
-    refractory_[n] = 0;
-  }
-  // Refresh every stored memory's L1 profile against the new matrix so old
-  // memories are not left with an all-zero (dead) profile.
-  int8_t vec[kHdcDim];
-  for (int i = 0; i < memCount_ && i < kMaxMem; ++i) {
-    encodeText(memories_[i].label, seed_, vec);
-    present(vec, false, 2, nullptr);
-    for (int j = 0; j < kL1; ++j) memories_[i].profile[j] = (int16_t)actProfile_[j];
-  }
-}
-
 int Engine::teach(const char* utf8) {
   if (!learningEnabled_) return -1;
-  if (!utf8 || !*utf8) return -1;
+  int32_t grown = 0, depressed = 0;
+  const int slot = net_.teach(utf8, &grown, &depressed);
+  if (slot < 0) return -1;
+  ++learnOps_;
+  ltp_ = satAdd64(ltp_, grown);
+  ltd_ = satAdd64(ltd_, depressed);
+  // The engine clock moves by what happened: one tick per synapse that learned,
+  // and at least one, so two phones can still tell whose state is the later one.
+  const int ticks = grown > 0 ? grown : 1;
+  timestep_ = satAdd64(timestep_, ticks);
+  seqId_ = satAdd64(seqId_, ticks);
 
+  // The HDC store files the same sentence, as the yardstick for the network.
   int8_t vec[kHdcDim];
-  encodeText(utf8, seed_, vec);
+  encodeText(net_.label(slot), seed_, vec);
+  hdc_.remember(vec, net_.label(slot));
 
-  int32_t before[kNeurons];
-  std::memcpy(before, act_, sizeof(before));
-  int64_t ltp0 = ltp_;
-  int64_t ltd0 = ltd_;
-
-  present(vec, true, 2, nullptr);
-  int32_t counts[kNeurons];
-  for (int n = 0; n < kNeurons; ++n) counts[n] = act_[n] - before[n];
-  // v0.7.7 — collapse guard: too little L1 activity means the matrix is dead
-  // (e.g. a collapsed 0.7.6 state was loaded). Re-seed L1 and present again.
-  int32_t l1Spikes = 0;
-  int32_t l1Nz = 0;
-  for (int j = 0; j < kL1; ++j) {
-    l1Spikes += counts[kL1Index + j];
-    if (actProfile_[j] > 0) ++l1Nz;
-  }
-  if (l1Spikes < 40 || l1Nz < 12) {
-    rehabilitateL1();
-    present(vec, true, 2, nullptr);
-    for (int n = 0; n < kNeurons; ++n) counts[n] = act_[n] - before[n];
-  }
-  homeostaticExcitability(counts);
-  homeostaticRenormalize();
-
-  int slot = memNext_;
-  memNext_ = (memNext_ + 1) % kMaxMem;
-  if (memCount_ < kMaxMem) ++memCount_;
-
-  Memory& m = memories_[slot];
-  std::memset(&m, 0, sizeof(m));
-  m.serial = slot + 1;
-  for (int d = 0; d < kHdcDim; ++d) {
-    int32_t acc = (int32_t)m.hdc[d] + (int32_t)vec[d] * kMemoryHdcScale;
-    if (acc > 32000) acc = 32000;
-    if (acc < -32000) acc = -32000;
-    m.hdc[d] = (int16_t)acc;
-  }
-  // The per-memory delta stays int32 (the Memory struct is a fixed binary
-  // record); one teach never comes near the range.
-  m.teachLtp = clampI64ToI32(ltp_ - ltp0);
-  m.teachLtd = clampI64ToI32(ltd_ - ltd0);
-
-  // L1 assembly: the kAssemblyK neurons that fired most while teaching. Stored
-  // sparsely (1 = member) so a cue's assembly overlaps it exactly or not at all.
-  for (int j = 0; j < kL1; ++j) m.profile[j] = (int16_t)actProfile_[j];
-
-  // Assembly = the kAssemblyK most active L1 neurons during the presentation.
-  std::memset(m.signature, 0, sizeof(m.signature));
-  bool used[kL1];
-  std::memset(used, 0, sizeof(used));
-  int32_t total = 0;
-  for (int k = 0; k < kAssemblyK; ++k) {
-    int best = -1;
-    int32_t bestCount = kSigMinCount - 1;
-    for (int j = 0; j < kL1; ++j) {
-      if (used[j]) continue;
-      int32_t c = counts[kL1Index + j];
-      if (c > bestCount) {
-        bestCount = c;
-        best = j;
-      }
-    }
-    if (best < 0) break;
-    used[best] = true;
-    m.signature[(kL1Index + best) / 32] |= (uint32_t)1 << ((kL1Index + best) % 32);
-    total += bestCount;
-  }
-  m.assemblySpikes = total;
-
-  int len = 0;
-  while (utf8[len] && len < kLabelLen - 1) ++len;
-  std::memcpy(m.label, utf8, (size_t)len);
-  m.label[len] = '\0';
-
-  // Stage 1: the same encoded cue enters the LifeHD 2-tier HDC store, so the
-  // SNN memory and the HDC memory always describe one observation.
-  hdc_.remember(vec, m.label);
-
-  int8_t probe[kHdcDim];
-  encodeText(utf8, seed_, probe);
-  int32_t counts2[kNeurons];
-  int32_t before2[kNeurons];
-  std::memcpy(before2, act_, sizeof(before2));
-  present(probe, false, 1, nullptr);
-  for (int n = 0; n < kNeurons; ++n) counts2[n] = act_[n] - before2[n];
-  int32_t ppm[kMaxMem];
-  scoreMemories(probe, counts2, ppm);
-
-  lastRecallSerial_ = m.serial;
-  lastRecallScore_ = ppm[slot];
-  lastSnnPpm_ = snnPpm_[slot];
-  lastHdcPpm_ = hdcPpm_[slot];
-  return m.serial;
-}
-
-void Engine::scoreMemories(const int8_t* vec, const int32_t* counts, int32_t* outPpm) {
-  // SNN term: how closely the cue re-activates the L1 assembly that fired while
-  // the memory was taught (cosine of the two activation profiles).
-  int32_t cue[kL1];
-  int64_t nCue = 0;
-  for (int j = 0; j < kL1; ++j) {
-    cue[j] = actProfile_[j];
-    nCue += (int64_t)cue[j] * cue[j];
-  }
-  (void)counts;
-  for (int i = 0; i < kMaxMem; ++i) outPpm[i] = 0;
-  for (int i = 0; i < memCount_; ++i) {
-    const Memory& m = memories_[i];
-    int64_t dot = 0, nMem = 0;
-    for (int j = 0; j < kL1; ++j) {
-      dot += (int64_t)cue[j] * m.profile[j];
-      nMem += (int64_t)m.profile[j] * m.profile[j];
-    }
-    int32_t snnPpm = 0;
-    if (nCue > 0 && nMem > 0) {
-      uint64_t den = isqrt64((uint64_t)nCue * (uint64_t)nMem);
-      if (den > 0) snnPpm = (int32_t)((dot * 1000000) / (int64_t)den);
-      if (snnPpm < 0) snnPpm = 0;
-    }
-    int32_t hdcPpm = cosinePpm(vec, m.hdc);
-    if (hdcPpm < 0) hdcPpm = 0;
-    // v0.7.7 — no paradox: when the SNN term carries no evidence (0), the
-    // score IS the HDC cosine instead of 0.55*hdc, so a stronger HDC match can
-    // never score below a weaker one around the 0.42 recall threshold.
-    int32_t score = snnPpm > 0 ? (snnPpm * 45 + hdcPpm * 55) / 100 : hdcPpm;
-    outPpm[i] = score;
-    memoryScore_[i] = score;
-    snnPpm_[i] = snnPpm;
-    hdcPpm_[i] = hdcPpm;
-  }
+  lastRecallSerial_ = slot + 1;
+  lastRecallScore_ = 1000000;
+  lastSnnPpm_ = 1000000;
+  lastHdcPpm_ = hdc_.lastMatchPpm();
+  return slot + 1;
 }
 
 int Engine::recall(const char* utf8) {
-  if (memCount_ == 0 || !utf8 || !*utf8) {
-    lastRecallSerial_ = -1;
-    lastRecallScore_ = 0;
-    lastSnnPpm_ = 0;
-    lastHdcPpm_ = 0;
-    hdc_.resetMatch();
-    ++recallOps_;
-    return 0;
-  }
+  const NetRecall r = net_.recall(utf8);
+  ++recallOps_;
+  hdc_.resetMatch();  // the HDC store was not asked
+  lastEvents_ = r.events;
+  lastRecallScore_ = r.ppm;
+  lastSnnPpm_ = r.ppm;
+  lastHdcPpm_ = 0;
+  lastRecallSerial_ = (r.slot >= 0 && r.ppm >= net_.thresholdPpm()) ? r.slot + 1 : -1;
+  return r.ppm;
+}
+
+int Engine::hdcProbe(const char* utf8) {
   int8_t vec[kHdcDim];
   encodeText(utf8, seed_, vec);
-  int32_t counts[kNeurons];
-  present(vec, false, 1, counts);
-  int32_t ppm[kMaxMem];
-  scoreMemories(vec, counts, ppm);
-  // Read-only probe of the 2-tier store (no slot, hit count or LRU changes).
-  hdc_.query(vec);
-  int best = -1;
-  int32_t bestScore = -1;
-  for (int i = 0; i < memCount_; ++i) {
-    if (ppm[i] > bestScore) {
-      bestScore = ppm[i];
-      best = i;
+  lastHdcPpm_ = hdc_.query(vec);
+  return lastHdcPpm_;
+}
+
+// Everything a v3/v4 blob remembers, taught to the new network once, oldest first:
+// the long-term and working HDC slots in the order they were last used, then the
+// eight dense memories. A label that is only a question ("강아지 이름이 뭐야?") is
+// left behind: older versions stored every chat line, and a stored question answers
+// itself.
+void Engine::migrate(const LegacyMemory* old, int count, int next) {
+  net_.init();
+  auto take = [&](const char* label) {
+    size_t n = std::strlen(label);
+    while (n > 0 && label[n - 1] == ' ') --n;
+    if (n == 0 || label[n - 1] == '?') return;
+    net_.teach(label, nullptr, nullptr);
+  };
+  uint64_t after = 0;
+  for (;;) {
+    const HdcSlot* pick = nullptr;
+    for (int i = 0; i < kHdcWmCap + kHdcLtmCap; ++i) {
+      const HdcSlot& s = i < kHdcWmCap ? hdc_.wmSlot(i) : hdc_.ltmSlot(i - kHdcWmCap);
+      if (s.occupied && s.lastUsedStep > after &&
+          (!pick || s.lastUsedStep < pick->lastUsedStep))
+        pick = &s;
     }
+    if (!pick) break;
+    after = pick->lastUsedStep;
+    take(pick->label);
   }
-  ++recallOps_;
-  lastRecallScore_ = best < 0 ? 0 : bestScore;
-  lastSnnPpm_ = best < 0 ? 0 : snnPpm_[best];
-  lastHdcPpm_ = best < 0 ? 0 : hdcPpm_[best];
-  lastRecallSerial_ =
-      (best >= 0 && bestScore >= kRecallThresholdPpm) ? memories_[best].serial : -1;
-  return lastRecallScore_;
+  for (int i = 0; i < count; ++i) take(old[(next + kMaxMem - count + i) % kMaxMem].label);
 }
 
 int Engine::tokenCount(const char* utf8) {
@@ -785,11 +532,6 @@ int Engine::tokenCount(const char* utf8) {
   int n = hdcDecodeUtf8(utf8, cps, kMaxTokens);
   if (n <= 0) return 0;
   return n + (n - 1);
-}
-
-const char* Engine::memoryLabel(int index) const {
-  if (index < 0 || index >= memCount_) return "";
-  return memories_[index].label;
 }
 
 int Engine::debugOverflow(int events) {
@@ -807,12 +549,8 @@ uint64_t Engine::stateHash() const {
   h.bytes(&seqId_, sizeof(seqId_));
   h.bytes(&ltp_, sizeof(ltp_));
   h.bytes(&ltd_, sizeof(ltd_));
-  int mem = memCount_;
-  h.bytes(&mem, sizeof(mem));
-  for (int i = 0; i < memCount_; ++i) {
-    h.bytes(memories_[i].hdc, sizeof(memories_[i].hdc));
-    h.bytes(memories_[i].signature, sizeof(memories_[i].signature));
-  }
+  const uint64_t netHash = net_.stateHash();
+  h.bytes(&netHash, sizeof(netHash));
   const uint64_t hdcHash = hdc_.stateHash();
   h.bytes(&hdcHash, sizeof(hdcHash));
   const uint64_t resHash = reservoir_.stateHash();
@@ -836,7 +574,7 @@ void Engine::writeSnapshot(uint8_t* base) const {
   hdr[layout::kRingHead / 4] = ringHead_;
   hdr[layout::kLtpCount / 4] = satI32(ltp_);
   hdr[layout::kLtdCount / 4] = satI32(ltd_);
-  hdr[layout::kMemoryCount / 4] = memCount_;
+  hdr[layout::kMemoryCount / 4] = net_.count();
   hdr[layout::kLastRecallSerial / 4] = lastRecallSerial_;
   hdr[layout::kLastRecallScorePpm / 4] = lastRecallScore_;
   int32_t flags = (running_ ? 1 : 0) | (learningEnabled_ ? 2 : 0) |
@@ -885,22 +623,8 @@ void Engine::writeSnapshot(uint8_t* base) const {
     }
   }
 
-  for (int i = 0; i < kMaxMem; ++i) {
-    uint32_t* sig = (uint32_t*)(base + layout::kMemorySignature + i * 32);
-    if (i < memCount_) {
-      std::memcpy(sig, memories_[i].signature, 32);
-    } else {
-      std::memset(sig, 0, 32);
-    }
-    int32_t* sc = (int32_t*)(base + layout::kMemoryScore + i * 4);
-    *sc = i < memCount_ ? memoryScore_[i] : 0;
-    int16_t* hd = (int16_t*)(base + layout::kMemoryHdc + i * kHdcDim * 2);
-    if (i < memCount_) {
-      std::memcpy(hd, memories_[i].hdc, kHdcDim * 2);
-    } else {
-      std::memset(hd, 0, kHdcDim * 2);
-    }
-  }
+  std::memset(base + layout::kMemorySignature, 0,
+              (size_t)(layout::kActivity - layout::kMemorySignature));
 
   std::memcpy(base + layout::kActivity, act_, sizeof(act_));
 
@@ -967,8 +691,6 @@ size_t Engine::serializedSize() const {
   n += sizeof(act_);
   n += sizeof(ring_);
   n += sizeof(dw_);
-  n += sizeof(memories_);
-  n += sizeof(memoryScore_);
   n += sizeof(int8_t) * kHdcDim;   // stimulus
   n += sizeof(stimCurrent_);
   n += sizeof(uint8_t) * 4;        // flags
@@ -976,6 +698,7 @@ size_t Engine::serializedSize() const {
   n += 8;                          // lastRecallSerial + lastRecallScore
   n += HdcMemory::serializedSize();  // Stage 1: WM + LTM slots, step, seed
   n += Reservoir::serializedSize();  // Stage 2: reservoir arena
+  n += net_.serializedSize();        // the memory network, as long as it is full
   return n;
 }
 
@@ -997,7 +720,7 @@ size_t Engine::serialize(uint8_t* out, size_t cap) const {
 
   int32_t counters[16] = {seed_,      satI32(timestep_), satI32(seqId_), spikeSeq_,
                           dropped_,   saturations_,      weightClamps_, satI32(ltp_),
-                          satI32(ltd_), memCount_,       memNext_,      ringHead_,
+                          satI32(ltd_), net_.count(),    0,             ringHead_,
                           ringCount_, (int32_t)ringWraps_, dwHead_,    dwCount_};
   put(counters, sizeof(counters));
   const int64_t wide[4] = {timestep_, seqId_, ltp_, ltd_};
@@ -1012,8 +735,6 @@ size_t Engine::serialize(uint8_t* out, size_t cap) const {
   put(act_, sizeof(act_));
   put(ring_, sizeof(ring_));
   put(dw_, sizeof(dw_));
-  put(memories_, sizeof(memories_));
-  put(memoryScore_, sizeof(memoryScore_));
   put(stimulus_, sizeof(stimulus_));
   put(stimCurrent_, sizeof(stimCurrent_));
   uint8_t flags[4] = {(uint8_t)(learningEnabled_ ? 1 : 0), (uint8_t)(running_ ? 1 : 0),
@@ -1033,6 +754,9 @@ size_t Engine::serialize(uint8_t* out, size_t cap) const {
   const size_t rwrote = reservoir_.serialize(out + off, cap - off);
   if (rwrote == 0) return 0;
   off += rwrote;
+  const size_t nwrote = net_.serialize(out + off, cap - off);
+  if (nwrote == 0) return 0;
+  off += nwrote;
   // FNV-1a checksum over everything after the 16-byte prefix; stored where the
   // old format kept a reserved zero, so a torn or edited blob is rejected.
   uint64_t sum = 1469598103934665603ull;
@@ -1058,13 +782,14 @@ bool Engine::deserialize(const uint8_t* in, size_t len) {
   if (!get(magic, 4) || std::memcmp(magic, "SYN1", 4) != 0) return false;
   int32_t ver = 0, total = 0, checksum = 0;
   if (!get(&ver, 4)) return false;
-  // v4 is this build; v3 is the phone's existing blob, migrated below.
-  if (ver != kVersion && ver != kLegacyVersion) return false;
+  // v5 is this build; a phone that updates still has a v3 or v4 blob.
+  if (ver < kLegacyVersion || ver > kVersion) return false;
+  const bool legacy = ver < kVersion;
   if (!get(&total, 4) || !get(&checksum, 4)) return false;
-  const size_t expectedSize = ver == kVersion
-                                  ? serializedSize()
-                                  : serializedSize() - 4 * sizeof(int64_t);
-  if ((size_t)total != len || len != expectedSize) return false;
+  size_t fixedSize = serializedSize() - net_.serializedSize();
+  if (legacy) fixedSize += kMaxMem * (sizeof(LegacyMemory) + sizeof(int32_t));
+  if (ver < kWideCounterVersion) fixedSize -= 4 * sizeof(int64_t);
+  if ((size_t)total != len || (legacy ? len != fixedSize : len <= fixedSize)) return false;
   {
     uint64_t sum = 1469598103934665603ull;
     for (size_t i = 16; i < len; ++i) {
@@ -1081,8 +806,8 @@ bool Engine::deserialize(const uint8_t* in, size_t len) {
   dropped_ = counters[4];
   saturations_ = counters[5];
   weightClamps_ = counters[6];
-  memCount_ = counters[9];
-  memNext_ = counters[10];
+  const int memCount = counters[9];
+  const int memNext = counters[10];
   ringHead_ = counters[11];
   ringCount_ = counters[12];
   ringWraps_ = (uint32_t)counters[13];
@@ -1094,7 +819,7 @@ bool Engine::deserialize(const uint8_t* in, size_t len) {
   // uint32_t recovers the original positive count (e.g. -1638779978 ->
   // 2656187318) without touching memories, weights, WM or LTM. A v4 blob has
   // the exact 64-bit values right after the int32 counter block.
-  if (ver == kLegacyVersion) {
+  if (ver < kWideCounterVersion) {
     timestep_ = (int64_t)(uint32_t)counters[1];
     seqId_ = (int64_t)(uint32_t)counters[2];
     ltp_ = (int64_t)(uint32_t)counters[7];
@@ -1110,7 +835,8 @@ bool Engine::deserialize(const uint8_t* in, size_t len) {
     ltp_ = wide[2];
     ltd_ = wide[3];
   }
-  if (memCount_ < 0 || memCount_ > kMaxMem) return false;
+  if (memCount < 0 || memCount > (legacy ? kMaxMem : kNetMemCap)) return false;
+  if (memNext < 0 || memNext >= kMaxMem) return false;
   if (ringHead_ < 0 || ringHead_ >= kRingCap) return false;
   if (ringCount_ < 0 || ringCount_ > kRingCap) return false;
   if (dwHead_ < 0 || dwHead_ >= kDwCap) return false;
@@ -1126,8 +852,13 @@ bool Engine::deserialize(const uint8_t* in, size_t len) {
   if (!get(act_, sizeof(act_))) return false;
   if (!get(ring_, sizeof(ring_))) return false;
   if (!get(dw_, sizeof(dw_))) return false;
-  if (!get(memories_, sizeof(memories_))) return false;
-  if (!get(memoryScore_, sizeof(memoryScore_))) return false;
+  static_assert(sizeof(LegacyMemory) == 2452, "v3/v4 memory record");
+  LegacyMemory old[kMaxMem];
+  if (legacy) {
+    int32_t scores[kMaxMem];
+    if (!get(old, sizeof(old)) || !get(scores, sizeof(scores))) return false;
+    for (LegacyMemory& m : old) m.label[kLabelLen - 1] = '\0';
+  }
   if (!get(stimulus_, sizeof(stimulus_))) return false;
   if (!get(stimCurrent_, sizeof(stimCurrent_))) return false;
   uint8_t flags[4];
@@ -1145,11 +876,19 @@ bool Engine::deserialize(const uint8_t* in, size_t len) {
   if (len - off < HdcMemory::serializedSize()) return false;
   if (!hdc_.deserialize(in + off, HdcMemory::serializedSize())) return false;
   off += HdcMemory::serializedSize();
-  if (!reservoir_.deserialize(in + off, len - off)) return false;
-  off = len;
-  for (int i = 0; i < memCount_ && i < kMaxMem; ++i)
-    memories_[i].label[kLabelLen - 1] = '\0';
-  return true;
+  if (len - off < Reservoir::serializedSize()) return false;
+  if (!reservoir_.deserialize(in + off, Reservoir::serializedSize())) return false;
+  off += Reservoir::serializedSize();
+  if (legacy) {
+    migrate(old, memCount, memNext);
+    // Serials are new, so an old "last recall" points at nothing.
+    lastRecallSerial_ = -1;
+    lastRecallScore_ = 0;
+    return true;
+  }
+  size_t used = 0;
+  if (!net_.deserialize(in + off, len - off, &used) || used != len - off) return false;
+  return net_.count() == memCount;
 }
 
 // ------------------------------------------------------------------- gates
@@ -1298,8 +1037,8 @@ GateReport runQaGate(int seed, int steps, int reproRuns) {
     g.hdcPromotions = hr.promotions;
     g.hdcEvictions = hr.evictions;
 
-    // End to end through Engine::teach/recall: first teach -> WM slot, third
-    // teach of the same text -> LTM consolidation, recall -> read-only query.
+    // End to end through Engine::teach: first teach -> WM slot, third teach of the
+    // same text -> LTM consolidation; the network keeps one memory with 3 hits.
     static Engine h;
     h.init(seed);
     int t1 = h.teach(c.taught);
@@ -1307,7 +1046,9 @@ GateReport runQaGate(int seed, int steps, int reproRuns) {
     int t3 = h.teach(c.taught);
     bool integrated = (t1 > 0 && t2 > 0 && t3 > 0 && h.hdcWmUsed() == 0 && h.hdcLtmUsed() == 1 &&
                        h.hdcPromotions() == 1 && h.hdcMatchTier() == 2);
-    h.recall(c.cues[0]);
+    integrated = integrated && t1 == t2 && t2 == t3 && h.memoryCount() == 1 &&
+                 h.net().hits(t1 - 1) == 3 && h.net().selfCheck();
+    h.hdcProbe(c.cues[0]);
     integrated = integrated && h.hdcMatchTier() == 2 && h.hdcMatchTag() > 0;
     g.hdcIntegrationOk = integrated ? 1 : 0;
     g.hdcWmUsed = h.hdcWmUsed();
@@ -1356,6 +1097,7 @@ GateReport runQaGate(int seed, int steps, int reproRuns) {
     // A failed load must leave the source engine untouched and usable.
     const bool untouched = (keep.stateHash() == before);
     keep.recall(c.cues[0]);
+    keep.hdcProbe(c.cues[0]);
     const bool usable = (keep.lastRecallSerial() > 0 && keep.hdcMatchTier() >= 1 &&
                          keep.hdcMatchTag() > 0);
     g.hdcCorruptOk =

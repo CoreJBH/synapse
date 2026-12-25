@@ -6,6 +6,7 @@ project(synapse LANGUAGES C CXX)
 # dependency on purpose: Kaya's gates must be runnable with plain g++.
 add_library(synapse SHARED
         snn_core.cpp
+        assoc_net.cpp
         hdc_memory.cpp
         reservoir.cpp
         accel.cpp

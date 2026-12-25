@@ -140,6 +140,22 @@ data class GateResult(
     }
 }
 
+/** The event-driven memory network: what it holds, and what the last question cost. */
+data class NetStats(
+    val memories: Int,
+    val memoryCap: Int,
+    val synapses: Int,
+    val synapseCap: Int,
+    val inputs: Int,
+    val inputCap: Int,
+    /** Synapses that carried a spike for the last recall. */
+    val lastEvents: Int,
+    /** The match a cue needs right now to count as remembered. */
+    val thresholdPpm: Int,
+    /** Memories let go because the network was full. */
+    val forgotten: Int,
+)
+
 /**
  * The one SNN/HDC engine of this process.
  *
@@ -292,14 +308,8 @@ class SynapseCore(private val store: StateStore? = null) : RecallProbe {
         out
     }
 
-    fun memorySignature(slot: Int): IntArray = consistent {
-        IntArray(BufferLayout.NEURONS / 32) { w ->
-            buffer.getInt(BufferLayout.MEMORY_SIGNATURE + slot * 32 + w * 4)
-        }
-    }
-
-    fun memoryScorePpm(slot: Int): Int = consistent {
-        buffer.getInt(BufferLayout.MEMORY_SCORE + slot * 4)
+    fun netStats(): NetStats = SynapseNative.nativeNetStats().let {
+        NetStats(it[0], it[1], it[2], it[3], it[4], it[5], it[6], it[7], it[8])
     }
 
     fun memoryLabel(slot: Int): String = SynapseNative.nativeMemoryLabel(slot)
@@ -361,6 +371,6 @@ class SynapseCore(private val store: StateStore? = null) : RecallProbe {
 
     companion object {
         const val SEED = 42
-        const val NO_LLM_BADGE = "SNN/HDC/LSM v0.4 · LifeHD + reservoir · No LLM"
+        const val NO_LLM_BADGE = "Memory network v0.8 · offline"
     }
 }

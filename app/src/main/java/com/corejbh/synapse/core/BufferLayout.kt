@@ -38,9 +38,9 @@ object BufferLayout {
     const val DW_TABLE = 10336     // 256 x {int16 pre, post, dW, flags}
     const val DW_STRIDE = 8
     const val WEIGHT_GRID = 12384  // int16 x 64 x 64
-    const val MEMORY_SIGNATURE = 20576 // 8 x uint32[8]
-    const val MEMORY_SCORE = 20832 // int32 x 8
-    const val MEMORY_HDC = 20864   // int16 x 8 x 1024
+    const val MEMORY_SIGNATURE = 20576 // 8 x uint32[8]   reserved, zero since 0.8.0
+    const val MEMORY_SCORE = 20832 // int32 x 8          reserved, zero since 0.8.0
+    const val MEMORY_HDC = 20864   // int16 x 8 x 1024   reserved, zero since 0.8.0
     const val ACTIVITY = 37248     // int32 x 256
     const val TELEMETRY = 38272    // int32 x 8
     const val TEL_GAP_STEPS = 38272
@@ -101,7 +101,8 @@ object BufferLayout {
     const val HDC_DIM = 1024
     const val RING_CAP = 512
     const val DW_CAP = 256
-    const val MAX_MEMORIES = 8
+    const val MAX_MEMORIES = 8      // slots of the reserved MEMORY_* sections
+    const val NET_MEMORIES = 1024   // kNetMemCap: memories the network can hold
     const val GRID_N = 64
     const val HDC_WM_SLOTS = 64
     const val HDC_LTM_SLOTS = 256

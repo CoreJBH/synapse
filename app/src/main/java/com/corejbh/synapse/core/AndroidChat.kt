@@ -26,8 +26,6 @@ fun SynapseCore.chatProbe(): ChatEngineProbe = object : ChatEngineProbe {
 
     override fun teach(text: String): Int = this@chatProbe.teach(text)
     override fun save() = this@chatProbe.save()
-    override fun setStimulus(text: String) = this@chatProbe.setStimulus(text)
-    override fun step(steps: Int) = this@chatProbe.step(steps)
     override fun pdLtp(): Long = this@chatProbe.pdLtp()
     override fun pdLtd(): Long = this@chatProbe.pdLtd()
     override fun timestep(): Long = this@chatProbe.timestep()

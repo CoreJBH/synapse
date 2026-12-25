@@ -195,7 +195,7 @@ class TeacherDrainTest {
             onResult = { _, _, _ -> results.incrementAndGet() },
         )
         try {
-            val decision = GuardDecision(GuardMode.NORMAL, 100, 1_000, "")
+            val decision = GuardDecision(GuardMode.NORMAL, 30_000, "")
             var started = 0
             val t0 = System.nanoTime()
             for (cycle in 0..12) {
@@ -218,7 +218,7 @@ class TeacherDrainTest {
             var secondStarted = 0
             for (cycle in 13..24) {
                 if (scheduler.afterCycle(decision, cycle) { false }) secondStarted++
-                BgProgressBoard.onCycle(decision.mode, decision.runMs, decision.restMs)
+                BgProgressBoard.onCycle(decision.mode, decision.restMs)
             }
             Thread.sleep(600)
             val blockedMs = (System.nanoTime() - blockStart) / 1_000_000
@@ -269,7 +269,7 @@ class TeacherDrainTest {
             onResult = { _, _, _ -> results.incrementAndGet() },
         )
         try {
-            val burst = GuardDecision(GuardMode.BURST, 400, 100, "")
+            val burst = GuardDecision(GuardMode.BURST, 5_000, "")
             // BURST drains on every cycle after cycle 0 while work waits.
             assertTrue(scheduler.afterCycle(burst, 1) { false })
             assertTrue(entered.await(2, TimeUnit.SECONDS))
@@ -328,7 +328,7 @@ class TeacherDrainTest {
             onResult = { _, _, _ -> results.incrementAndGet() },
         )
         try {
-            val normal = GuardDecision(GuardMode.NORMAL, 100, 1_000, "")
+            val normal = GuardDecision(GuardMode.NORMAL, 30_000, "")
             assertFalse("cycle 0 never drains", scheduler.afterCycle(normal, 0) { false })
             assertTrue("cycle 12 starts the cadence drain", scheduler.afterCycle(normal, 12) { false })
             assertTrue(entered.await(2, TimeUnit.SECONDS))

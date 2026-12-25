@@ -27,6 +27,9 @@ object SynapseNative {
     external fun nativeStateHash(): Long
     external fun nativeVersion(): String
     external fun nativeHdcMatchLabel(): String
+
+    /** Memory network: memories, cap, synapses, cap, inputs, cap, events of the last recall, threshold ppm, forgotten. */
+    external fun nativeNetStats(): IntArray
     external fun nativeVectorPathNeon(): Int
     external fun nativeDotKernel(): String
     external fun nativeSerialize(): ByteArray?

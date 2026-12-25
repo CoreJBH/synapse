@@ -48,7 +48,7 @@ import java.nio.file.Files
  *   - a v1 `learning_room.json` is migrated once (`v` 1 → 2): `seenIds` reset to
  *     `learnedIds` and the cursor rewound so rejected items (`day1`/`gen` exact)
  *     are re-evaluated once and learned ids are never taught twice;
- *   - the `[SYNAPSE-REPORT] device=… v=0.7.7-teacher total=… learned=[…] skipped=[…]`
+ *   - the `[SYNAPSE-REPORT] device=… v=0.8.0 total=… learned=[…] skipped=[…]`
  *     POST after new items, dropped by the filter;
  *   - the 15-minute OS JobScheduler job (`LearningRoomSyncJobService`) and the
  *     app-start background sync.
@@ -998,7 +998,7 @@ class LearningRoomTest {
             consecutiveFailures = 2,
             totalLearned = 7,
             // v0.7.5 — the pending report and its last outcome survive the round trip.
-            pendingReport = "[SYNAPSE-REPORT] device=A1B2C3 v=0.7.7-teacher total=7 learned=[seed-001] skipped=[]",
+            pendingReport = "[SYNAPSE-REPORT] device=A1B2C3 v=0.8.0 total=7 learned=[seed-001] skipped=[]",
             lastReportAtMs = 1_766_112_002_000L,
             lastReportError = "http 200 (bad who)",
         )
@@ -1809,7 +1809,7 @@ class LearningRoomTest {
         )
         runBlocking { manager.syncNow()?.join() }
         val expected =
-            "[SYNAPSE-REPORT] device=A1B2C3 v=0.7.7-teacher total=0 learned=[] skipped=[sup20261220-001@0.61:gate(0.75/0.88)]"
+            "[SYNAPSE-REPORT] device=A1B2C3 v=0.8.0 total=0 learned=[] skipped=[sup20261220-001@0.61:gate(0.75/0.88)]"
         assertEquals(listOf(expected), posted)
         assertEquals(expected, st2.load().pendingReport)
         assertEquals(expected, LearningRoomStore(File(dir2, "learning_room.json")).load().pendingReport)
@@ -1931,7 +1931,7 @@ class LearningRoomTest {
 
         // The v0.7.7 report body (with @conf(snn/hdc) entries) is still DROP_ECHO
         // for every speaker — never re-learned.
-        val body = "[SYNAPSE-REPORT] device=A1B2C3 v=0.7.7-teacher total=2 " +
+        val body = "[SYNAPSE-REPORT] device=A1B2C3 v=0.8.0 total=2 " +
             "learned=[a@0.82(0.75/0.88)] skipped=[b@0.48:gate(0.00/0.87)]"
         assertEquals(RoomDisposition.DROP_ECHO, LearningRoomFilter.classify(roomMsg("t", "Stein", body)))
         assertEquals(RoomDisposition.DROP_ECHO, LearningRoomFilter.classify(roomMsg("t", "전병헌", body)))
@@ -1940,23 +1940,23 @@ class LearningRoomTest {
     @Test
     fun synapseReportFormatPayloadAndFilterDropArePinned() {
         val body = LearningRoomReport.body(
-            "A1B2C3", "0.7.7-teacher", 7,
+            "A1B2C3", "0.8.0", 7,
             listOf("id1@0.82(0.75/0.88)", "id2@0.75(0.72/0.78)"),
             listOf("id3@0.48:gate(0.00/0.87)", "id4@0.61:gate(0.55/0.66)"),
         )
         assertEquals(
-            "[SYNAPSE-REPORT] device=A1B2C3 v=0.7.7-teacher total=7 learned=[id1@0.82(0.75/0.88),id2@0.75(0.72/0.78)] skipped=[id3@0.48:gate(0.00/0.87),id4@0.61:gate(0.55/0.66)]",
+            "[SYNAPSE-REPORT] device=A1B2C3 v=0.8.0 total=7 learned=[id1@0.82(0.75/0.88),id2@0.75(0.72/0.78)] skipped=[id3@0.48:gate(0.00/0.87),id4@0.61:gate(0.55/0.66)]",
             body,
         )
         assertEquals(
-            "[SYNAPSE-REPORT] device=A1B2C3 v=0.7.7-teacher total=0 learned=[] skipped=[]",
-            LearningRoomReport.body("A1B2C3", "0.7.7-teacher", 0, emptyList(), emptyList()),
+            "[SYNAPSE-REPORT] device=A1B2C3 v=0.8.0 total=0 learned=[] skipped=[]",
+            LearningRoomReport.body("A1B2C3", "0.8.0", 0, emptyList(), emptyList()),
         )
         // v0.7.5 — the report is posted as Stein (Apps Script says `bad who` for Synapse).
         assertEquals("Stein", LearningRoomSchema.REPORT_WHO)
         assertEquals("Stein", LearningRoomReport.WHO)
         assertTrue(LearningRoomReport.WHO in LearningRoomSchema.TEAM)
-        assertEquals("0.7.7-teacher", com.corejbh.synapse.BuildConfig.VERSION_NAME)
+        assertEquals("0.8.0", com.corejbh.synapse.BuildConfig.VERSION_NAME)
 
         // The POST JSON Apps Script expects: key, who=Stein, the room's speech
         // kind, and the report body.
@@ -2050,7 +2050,7 @@ class LearningRoomTest {
         assertEquals("Stein", root1["who"])
         assertEquals("GRP·rmxtxmsjt34·발언", root1["kind"])
         assertEquals(
-            "[SYNAPSE-REPORT] device=A1B2C3 v=0.7.7-teacher total=1 learned=[day1-004@0.80(0.75/0.88)] skipped=[]",
+            "[SYNAPSE-REPORT] device=A1B2C3 v=0.8.0 total=1 learned=[day1-004@0.80(0.75/0.88)] skipped=[]",
             root1["body"],
         )
         // v0.7.5 — the accepted report is cleared and stamped; nothing left pending.
@@ -2069,7 +2069,7 @@ class LearningRoomTest {
         runBlocking { manager.syncNow()?.join() }
         assertEquals(2, poster.posts.size)
         val body2 = (RoomJson.parse(poster.posts[1].second) as Map<*, *>)["body"]
-        assertEquals("[SYNAPSE-REPORT] device=A1B2C3 v=0.7.7-teacher total=1 learned=[] skipped=[gen-fail@0.80:check(0.75/0.88)]", body2)
+        assertEquals("[SYNAPSE-REPORT] device=A1B2C3 v=0.8.0 total=1 learned=[] skipped=[gen-fail@0.80:check(0.75/0.88)]", body2)
         assertEquals(1, st.load().totalLearned)
         assertEquals(now, st.load().lastReportAtMs)
 
@@ -2089,7 +2089,7 @@ class LearningRoomTest {
         assertEquals("", LearningRoomBoard.state.value.lastError)
         val pendingAfterFail = st.load().pendingReport
         assertEquals(
-            "[SYNAPSE-REPORT] device=A1B2C3 v=0.7.7-teacher total=2 learned=[gen-ok@0.80(0.75/0.88)] skipped=[]",
+            "[SYNAPSE-REPORT] device=A1B2C3 v=0.8.0 total=2 learned=[gen-ok@0.80(0.75/0.88)] skipped=[]",
             pendingAfterFail,
         )
         assertEquals("io: RuntimeException", st.load().lastReportError)
@@ -2123,7 +2123,7 @@ class LearningRoomTest {
         now += 60_000L
         val reportMsg = roomMsg(
             "2026-12-19 18:24:00", "Stein",
-            "[SYNAPSE-REPORT] device=A1B2C3 v=0.7.7-teacher total=2 learned=[gen-ok@0.80(0.75/0.88)] skipped=[]",
+            "[SYNAPSE-REPORT] device=A1B2C3 v=0.8.0 total=2 learned=[gen-ok@0.80(0.75/0.88)] skipped=[]",
         )
         fetcher.fn = { roomJson(m1, m2, m3, reportMsg) }
         runBlocking { manager.syncNow()?.join() }
@@ -2336,7 +2336,7 @@ class LearningRoomTest {
         fail = true
         throwStatus = 200
         runBlocking { manager.syncNow()?.join() }
-        val body1 = "[SYNAPSE-REPORT] device=A1B2C3 v=0.7.7-teacher total=1 learned=[p-1@0.80(0.75/0.88)] skipped=[]"
+        val body1 = "[SYNAPSE-REPORT] device=A1B2C3 v=0.8.0 total=1 learned=[p-1@0.80(0.75/0.88)] skipped=[]"
         assertEquals(listOf(body1), seen)
         assertEquals(listOf(body1), pendingAtPost) // saved before POST
         assertEquals(body1, st.load().pendingReport)
@@ -2417,7 +2417,7 @@ class LearningRoomTest {
             poster = poster,
             deviceShortId = { "A1B2C3" },
         )
-        val expected = "[SYNAPSE-REPORT] device=A1B2C3 v=0.7.7-teacher total=16 learned=[${ids.joinToString(",")}] skipped=[]"
+        val expected = "[SYNAPSE-REPORT] device=A1B2C3 v=0.8.0 total=16 learned=[${ids.joinToString(",")}] skipped=[]"
 
         // 1) First 0.7.5 sync (no new messages) → one initial catch-up report for
         // the 16 already-learned items. The POST fails → pending + error shown on

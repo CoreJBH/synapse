@@ -2,7 +2,7 @@
 //
 //   g++ -std=c++17 -O2 -I app/src/main/cpp -o golden_replay \
 //       native-tests/golden_replay_test.cpp \
-//       app/src/main/cpp/snn_core.cpp app/src/main/cpp/hdc_memory.cpp \
+//       app/src/main/cpp/snn_core.cpp app/src/main/cpp/assoc_net.cpp app/src/main/cpp/hdc_memory.cpp \
 //       app/src/main/cpp/reservoir.cpp app/src/main/cpp/accel.cpp
 //   ./golden_replay                 # compare against native-tests/golden/replay_v046.txt
 //   ./golden_replay --record        # rewrite that file (only after a deliberate change)

@@ -2,7 +2,7 @@
 //
 //   g++ -std=c++17 -O2 -I app/src/main/cpp -o accel_gate \
 //       native-tests/accel_gate_test.cpp \
-//       app/src/main/cpp/snn_core.cpp app/src/main/cpp/hdc_memory.cpp \
+//       app/src/main/cpp/snn_core.cpp app/src/main/cpp/assoc_net.cpp app/src/main/cpp/hdc_memory.cpp \
 //       app/src/main/cpp/reservoir.cpp app/src/main/cpp/accel.cpp
 //   ./accel_gate          # parity + state equality + benchmark
 //   ./accel_gate -v       # print every input pattern's three answers

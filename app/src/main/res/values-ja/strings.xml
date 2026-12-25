@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">Synapse</string>
-    <string name="badge_no_llm">SNN/HDC/LSM v0.7.1 · LifeHD + リザバー · オンデバイス教師 (クラウドなし)</string>
+    <string name="badge_no_llm">v0.8.0 · オンデバイス教師 (クラウドなし)</string>
     <string name="status_empty">オフラインで動くスパイキング記憶コア。</string>
     <string name="hint_input">コアに何か教えるか、記憶を尋ねてください…</string>
     <string name="coming_soon">準備中です — まだコアに接続されていません。</string>
@@ -30,6 +30,8 @@
     <string name="brain_ring_wraps">ringWraps</string>
     <string name="brain_saturation">saturations</string>
     <string name="brain_hdc_title">HDC · LifeHD 2層 (作業記憶 / 長期記憶)</string>
+    <string name="brain_net_synapses">記憶をつなぐシナプス</string>
+    <string name="brain_net_events">最後の質問で使ったシナプス</string>
     <string name="brain_hdc_wm">WM</string>
     <string name="brain_hdc_ltm">LTM</string>
     <string name="brain_hdc_novelty">新規性</string>

@@ -3,26 +3,36 @@
 An offline spiking-memory experiment for Android: a C++17 SNN/HDC/LSM core, a raw
 profiler, and a chat screen that only ever shows numbers it actually computed.
 
-**SNN/HDC/LSM v0.4 · LifeHD 2-tier + reservoir · on-device teacher.** Every score,
-reply and learning step is computed on the phone, with no fake replies. The network is
-used for two things, both off until you start them: see
-[What goes online](#what-goes-online). 256 LIF neurons (160 input / 96
-assembly), 15,360 `int16` synapses with STDP, 1024-dim `int8` hyperdimensional
-text encoding, 8 SNN memory slots, a LifeHD-style associative store (64 Working +
-256 Long-Term slots, novelty detection, consolidation, LRU forgetting, 0 heap
-after init), and a Stage 2 **LSM reservoir**: 1024 LIF neurons (819 excitatory /
-205 inhibitory), 16,384 sparse recurrent synapses, rho 0.900, 2.1 % firing rate,
-scaled-q operator gain, zero heap, plus an order-sensitive readout that separates
-`A → B` from `B → A` where a bag of words cannot.
+**An event-driven memory network, on the phone.** Every score, reply and learning
+step is computed on the phone, with no fake replies. The network is used for two
+things, both off until you start them: see [What goes online](#what-goes-online).
 
-**Stage A** makes it learn faster without changing the answer: every int8 inner
-product (HDC similarity, the 160-row stimulus projection) goes through one exact
-int32 dot kernel — `vdotq_s32` when the toolchain enables ARMv8.2 dot-product,
-`vmull_s8`/`vpadalq_s16` on plain NEON, the compiler-vectorised loop elsewhere —
-and all of them are gated to agree with the scalar reference bit for bit. While
-the phone is charging or dark and cool, background learning runs a 400/100 ms
-burst instead of 100/1000 ms; the thermal guard still decides first — and an
-*unknown* thermal reading is not a cool one, so it never unlocks burst.
+- **It computes only when something arrives.** A sentence becomes 20-60 spikes, and only
+  the synapses of those inputs are touched. Between sentences nothing runs.
+- **It learns in one pass**, by growing synapses for the new memory (up to 1,024), and
+  forgets what is used least.
+- **It says when it does not know**, and the bar for that rises as it learns more.
+
+On reworded Korean questions (ParaKQC, half never used for tuning), against 0.7.7:
+
+| facts taught | right answers | answers to things never taught | one recall (PC) |
+| --- | --- | --- | --- |
+| 32 | 64.5 % → 93.6 % | 12.3 % → 4.1 % | about 0.5 ms → under 0.02 ms |
+| 128 | 17.5 % → 75.8 % | 62.2 % → 4.7 % | same |
+| 250 | 11.8 % → 66.0 % | 47.7 % → 5.3 % | same |
+
+Battery drain and heat have not been measured on a phone yet. It matches characters,
+not meaning, and with few, similar memories it can still answer something it was never
+told; `HANDOFF.md` §5v has those numbers too.
+
+The earlier parts are still there to look at in `Lab`: 256 LIF neurons with STDP, a
+1024-dim `int8` hyperdimensional store (the yardstick the network has to beat) and a
+1,024-neuron LSM reservoir that tells `A → B` from `B → A`. They run only when stepped.
+Every int8 inner product goes through one exact dot kernel, gated to agree with the
+scalar reference bit for bit.
+
+In the background the app looks at the phone every 30 s (every 5 s while it charges or
+its screen is off, cool only), saves only what changed, and lets it sleep in between.
 
 **Stage B** adds an on-device teacher bridge. A local teacher (a quantised Qwen
 0.5B the user puts on the phone, judged through the same `llama.cpp` build
@@ -38,14 +48,14 @@ rolled back, store and engine state together.
 Two destinations, and only two:
 
 - `Chat` — Coradian-style black home, left drawer for conversation history, honest
-  `on-device teacher (no cloud)` badge; every reply prints the SNN score and the
-  HDC tier the text landed in.
+  `on-device teacher (no cloud)` badge; every reply prints the score of the
+  memory it came from.
 - `Lab` — one scroll of five numbered cards:
   1. **Auto Run & background learning** — the one-touch run (teach → recall →
      gates → order separation → bench → log) with live progress, a Copy button and
      `filesDir/auto_run.log`; the background auto-learning toggle (foreground
-     service with a thermal/battery guard: 100/1000 ms → burst 400/100 ms while
-     charging or dark → 20/800 ms → checkpoint & pause, `filesDir/bg_learn.log`);
+     service with a thermal/battery guard that pauses it at 41 °C or below 20 %
+     battery, `filesDir/bg_learn.log`);
      and the Stage B teacher bridge line (teacher ON/OFF, queue / quarantine /
      applied / protected counters, Judge queue, Rollback last batch).
   2. **Brain state** — live WM/LTM, memories, reservoir (rate, rho, E/I, order,
@@ -83,7 +93,7 @@ Things to know about the study room:
 ## Build
 
 ```bash
-./tools/run_cpp_tests.sh            # full gate: snn_gate + hdc_gate + res_gate + autorun_gate + accel_gate + golden replay
+./tools/run_cpp_tests.sh            # full gate: snn_gate + assoc_gate + hdc_gate + res_gate + autorun_gate + accel_gate + golden replay
 ./tools/fast_check.sh               # 1,000-step / 2-run fast-check + golden replay (~2-3 s)
 ./gradlew testDebugUnitTest assembleDebug
 ```

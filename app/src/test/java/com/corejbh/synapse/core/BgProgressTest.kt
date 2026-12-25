@@ -40,23 +40,22 @@ class BgProgressTest {
     @Test
     fun eachFinishedCycleMovesTheCounterAndItsTime() {
         BgProgressBoard.onStart()
-        BgProgressBoard.onCycle(GuardMode.NORMAL, 100, 1000, atMs = 1_000)
-        BgProgressBoard.onCycle(GuardMode.NORMAL, 100, 1000, atMs = 2_000)
-        BgProgressBoard.onCycle(GuardMode.BURST, 400, 100, atMs = 3_000)
+        BgProgressBoard.onCycle(GuardMode.NORMAL, 30_000, atMs = 1_000)
+        BgProgressBoard.onCycle(GuardMode.NORMAL, 30_000, atMs = 2_000)
+        BgProgressBoard.onCycle(GuardMode.BURST, 5_000, atMs = 3_000)
 
         val s = BgProgressBoard.state.value
         assertEquals(3, s.cycles)
         assertEquals("the last cycle's wall clock", 3_000L, s.lastCycleAtMs)
         assertEquals("the last duty cycle it ran under", GuardMode.BURST, s.mode)
-        assertEquals(400L, s.runMs)
-        assertEquals(100L, s.restMs)
+        assertEquals(5_000L, s.restMs)
         assertFalse(s.neverRan)
     }
 
     @Test
     fun stoppingKeepsTheCountsSoTheNumberSurvivesTheLoop() {
         BgProgressBoard.onStart()
-        repeat(7) { BgProgressBoard.onCycle(GuardMode.NORMAL, 100, 1000, atMs = 7_000) }
+        repeat(7) { BgProgressBoard.onCycle(GuardMode.NORMAL, 30_000, atMs = 7_000) }
         BgProgressBoard.onStop()
 
         val s = BgProgressBoard.state.value
@@ -71,11 +70,11 @@ class BgProgressTest {
         // starts at 0 again, and a card that fell from #42 to #1 would read like
         // the work had been lost. The count lives in this board, so it only rises.
         BgProgressBoard.onStart()
-        repeat(42) { BgProgressBoard.onCycle(GuardMode.NORMAL, 100, 1000) }
+        repeat(42) { BgProgressBoard.onCycle(GuardMode.NORMAL, 30_000) }
         BgProgressBoard.onStop()
 
         BgProgressBoard.onStart()
-        BgProgressBoard.onCycle(GuardMode.NORMAL, 100, 1000)
+        BgProgressBoard.onCycle(GuardMode.NORMAL, 30_000)
 
         assertEquals(43, BgProgressBoard.state.value.cycles)
     }
@@ -112,23 +111,22 @@ class BgProgressTest {
 
     @Test
     fun theCardDetailIsRunRestAndTheCycleNumber() {
-        // Exactly the words JBH asked to see on the card: `run 100 ms · rest
-        // 1000 ms · #N`.
+        // The card says how often the loop looks, and `#N` how often it has.
         assertEquals(
-            "run 100 ms · rest 1000 ms · #7",
-            BgProgress.duty(GuardMode.NORMAL, 100, 1000, 7),
+            "every 30 s · #7",
+            BgProgress.duty(GuardMode.NORMAL, 30_000, 7),
         )
         assertEquals(
-            "run 20 ms · rest 800 ms · #41",
-            BgProgress.duty(GuardMode.THROTTLE, 20, 800, 41),
+            "every 60 s · #41",
+            BgProgress.duty(GuardMode.THROTTLE, 60_000, 41),
         )
     }
 
     @Test
     fun burstNamesItselfOnTheCard() {
         assertEquals(
-            "burst · run 400 ms · rest 100 ms · #3",
-            BgProgress.duty(GuardMode.BURST, 400, 100, 3),
+            "burst · every 5 s · #3",
+            BgProgress.duty(GuardMode.BURST, 5_000, 3),
         )
     }
 
@@ -137,19 +135,19 @@ class BgProgressTest {
         // The card builds its detail from BgProgress.duty(...) and Lab prints
         // `progress.duty()`; one state object must give one string.
         BgProgressBoard.onStart()
-        repeat(12) { BgProgressBoard.onCycle(GuardMode.BURST, 400, 100, atMs = 1) }
+        repeat(12) { BgProgressBoard.onCycle(GuardMode.BURST, 5_000, atMs = 1) }
         val s = BgProgressBoard.state.value
         assertEquals(
-            BgProgress.duty(GuardMode.BURST, 400, 100, 12),
+            BgProgress.duty(GuardMode.BURST, 5_000, 12),
             s.duty(),
         )
-        assertEquals("burst · run 400 ms · rest 100 ms · #12", s.duty())
+        assertEquals("burst · every 5 s · #12", s.duty())
     }
 
     @Test
     fun resetClearsEverything() {
         BgProgressBoard.onStart()
-        repeat(5) { BgProgressBoard.onCycle(GuardMode.NORMAL, 100, 1000) }
+        repeat(5) { BgProgressBoard.onCycle(GuardMode.NORMAL, 30_000) }
         BgProgressBoard.onError("boom")
         BgProgressBoard.onDrainPaused("THROTTLE")
         BgProgressBoard.reset()
@@ -166,20 +164,19 @@ class BgProgressTest {
         // as soon as it is made; the cycle count still moves only on a finished
         // cycle (a fact about completed work).
         BgProgressBoard.onStart()
-        BgProgressBoard.onDecision(GuardMode.THROTTLE, 20, 800)
+        BgProgressBoard.onDecision(GuardMode.THROTTLE, 60_000)
 
         val s = BgProgressBoard.state.value
         assertEquals("no cycle has finished yet", 0, s.cycles)
         assertEquals(GuardMode.THROTTLE, s.mode)
-        assertEquals(20L, s.runMs)
-        assertEquals(800L, s.restMs)
-        assertEquals("run 20 ms · rest 800 ms · #0", s.duty())
-        assertTrue("no zeroed duty while the cycle is running", s.duty().contains("run 20 ms"))
+        assertEquals(60_000L, s.restMs)
+        assertEquals("every 60 s · #0", s.duty())
+        assertTrue("no zeroed duty while the cycle is running", s.duty().contains("every 60 s"))
 
         // The finished cycle still moves the count and keeps the duty it ran under.
-        BgProgressBoard.onCycle(GuardMode.THROTTLE, 20, 800, atMs = 5_000)
+        BgProgressBoard.onCycle(GuardMode.THROTTLE, 60_000, atMs = 5_000)
         assertEquals(1, BgProgressBoard.state.value.cycles)
-        assertEquals("run 20 ms · rest 800 ms · #1", BgProgressBoard.state.value.duty())
+        assertEquals("every 60 s · #1", BgProgressBoard.state.value.duty())
     }
 
     @Test
@@ -187,15 +184,15 @@ class BgProgressTest {
         // On PAUSE the guard's decision really has run 0 / rest 0. Shown as a duty
         // cycle it read as a stuck loop, so the one duty format names the pause.
         BgProgressBoard.onStart()
-        repeat(2) { BgProgressBoard.onCycle(GuardMode.NORMAL, 100, 1000, atMs = 1_000) }
-        BgProgressBoard.onDecision(GuardMode.PAUSE, 0, 0)
+        repeat(2) { BgProgressBoard.onCycle(GuardMode.NORMAL, 30_000, atMs = 1_000) }
+        BgProgressBoard.onDecision(GuardMode.PAUSE, 0)
 
         val s = BgProgressBoard.state.value
         assertEquals(GuardMode.PAUSE, s.mode)
         assertEquals("cooldown · paused · #2", s.duty())
         assertFalse("a paused loop no longer shows `0 ms`", s.duty().contains("0 ms"))
         assertEquals("the count it had stays", 2, s.cycles)
-        assertEquals("cooldown · paused · #2", BgProgress.duty(GuardMode.PAUSE, 0, 0, 2))
+        assertEquals("cooldown · paused · #2", BgProgress.duty(GuardMode.PAUSE, 0, 2))
     }
 
     @Test
@@ -203,7 +200,7 @@ class BgProgressTest {
         // v0.6.7 — the teacher drain runs off the learning cycle; the board says
         // a judge is in flight while the cycle counter keeps moving.
         BgProgressBoard.onStart()
-        BgProgressBoard.onCycle(GuardMode.NORMAL, 100, 1000, atMs = 1_000)
+        BgProgressBoard.onCycle(GuardMode.NORMAL, 30_000, atMs = 1_000)
         BgProgressBoard.onDraining(true)
         assertTrue("the board says a drain is running", BgProgressBoard.state.value.draining)
         assertEquals("the cycle count stays readable", 1, BgProgressBoard.state.value.cycles)

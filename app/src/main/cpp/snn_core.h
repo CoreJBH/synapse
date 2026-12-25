@@ -1,9 +1,13 @@
 // Synapse SNN/HDC core v0.1 — deterministic, allocation-free inference.
 //
-// This engine is deliberately small and honest: it is a spiking neural network
-// (LIF neurons, dense int16 synapses, STDP) coupled to a hyperdimensional
-// computing (HDC) token encoder. It is NOT a language model. Every number it
-// shows is computed here, on the device, offline.
+// This engine is deliberately small and honest. It is NOT a language model.
+// Every number it shows is computed here, on the device, offline.
+//
+// Since v0.8.0 what remembers is the event-driven network in assoc_net.h: teach()
+// and recall() touch only the neurons a sentence makes fire. The dense LIF/STDP
+// layer and the reservoir below are the Lab's live experiment; they move only when
+// somebody calls step(). The HDC store still files every taught sentence, as the
+// yardstick the network is measured against, and no longer answers.
 //
 // Fixed-point contract
 // --------------------
@@ -24,6 +28,7 @@
 #include <cstdint>
 #include <cstddef>
 
+#include "assoc_net.h"
 #include "hdc_memory.h"
 #include "reservoir.h"
 
@@ -38,21 +43,23 @@ constexpr int kL1Index    = kL0;   // L1 occupies [160, 256)
 // kHdcDim, kMaxTokens and the 2-tier capacities live in hdc_memory.h now.
 constexpr int kRingCap    = 512;   // spike ring entries kept for display
 constexpr int kDwCap      = 256;   // dW delta entries kept for display
-constexpr int kMaxMem     = 8;     // SNN memory slots
-constexpr int kAssemblyK  = 20;    // neurons that make up a memory assembly
+constexpr int kMaxMem     = 8;     // memory slots of a v3/v4 blob and of the snapshot
 constexpr int kGridN      = 64;    // weight grid is kGridN x kGridN
-constexpr int kPresSteps  = 24;    // timesteps used to present one vector
-constexpr int kLabelLen   = 160;   // bytes kept per memory label (UTF-8)
+constexpr int kLabelLen   = 160;   // label bytes in a v3/v4 memory (now kNetLabelLen)
 // v4 (0.6.8): the 16 int32 counters stay at the head for layout compatibility,
 // followed by four int64 counters {timestep, sequenceId, ltp, ltd}. A v3 blob
 // is still accepted and its 32-bit counters are recovered through uint32_t
 // (a negative wrap becomes the original positive count).
-constexpr int kVersion    = 4;     // 4 = SNN + LifeHD + reservoir + int64 counters
-constexpr int kLegacyVersion = 3;  // v3 blobs are migrated on load
+// v5 (0.8.0): the eight dense memories are gone and the event-driven network
+// ("NET1", only as long as what it holds) ends the blob. v3 and v4 blobs load and
+// everything they remember is taught to the new network once.
+constexpr int kVersion    = 5;     // 5 = event-driven memory network
+constexpr int kWideCounterVersion = 4;  // first version with the int64 counters
+constexpr int kLegacyVersion = 3;  // oldest blob that still loads
 constexpr int kSeedDefault = 42;
-// Upper bound of a serialized state blob (SNN ~70 KB + HDC 2-tier ~389 KB +
-// Stage 2 reservoir ~160 KB + block prefixes).
-constexpr size_t kSerializedCap = 1048576;
+// Upper bound of a serialized state blob (~600 KB fixed + at most ~680 KB of
+// memory network when all 1,024 memories and 65,535 synapses are in use).
+constexpr size_t kSerializedCap = 1572864;
 
 // ------------------------------------------------------------ buffer sections
 // Snapshot buffer: one ByteBuffer.allocateDirect(38432) owned by Kotlin.
@@ -87,9 +94,9 @@ constexpr int kDwTable            = 10336;  // 256 x {int16 pre, int16 post,
                                             //        int16 dW, int16 flags}
 constexpr int kDwStride           = 8;
 constexpr int kWeightGrid         = 12384;  // int16 x 64 x 64 (sampled w)
-constexpr int kMemorySignature    = 20576;  // 8 x uint32[8] (256-bit assembly)
-constexpr int kMemoryScore        = 20832;  // int32 x 8     last score per slot
-constexpr int kMemoryHdc          = 20864;  // int16 x 8 x 1024
+constexpr int kMemorySignature    = 20576;  // 8 x uint32[8] reserved, zero since v0.8.0
+constexpr int kMemoryScore        = 20832;  // int32 x 8     reserved, zero since v0.8.0
+constexpr int kMemoryHdc          = 20864;  // int16 x 8 x 1024 reserved, zero
 constexpr int kActivity           = 37248;  // int32 x 256   spikes since reset
 constexpr int kTelemetry          = 38272;  // int32 x 8
 constexpr int kTelGapSteps        = 38272;
@@ -175,7 +182,9 @@ struct DwEntry {
   int16_t flags;  // 1 = LTP, 2 = LTD
 };
 
-struct Memory {
+// One of the eight dense memories of a v3/v4 blob. Read once, when such a blob is
+// migrated; nothing writes it any more.
+struct LegacyMemory {
   int16_t  hdc[kHdcDim];          // signed accumulation of taught vectors
   int16_t  profile[kL1];          // L1 spike profile seen while teaching
   uint32_t signature[kNeurons / 32];
@@ -285,30 +294,27 @@ class Engine {
   void setStimulus(const char* utf8);
   void clearStimulus() { hasStimulus_ = false; }
 
-  // Teach one memory: present the text, run STDP, keep the L1 assembly.
-  // Returns the memory serial, or -1 when the memory could not be formed
-  // (learning disabled / empty input).
+  // Teach one memory in one shot. Teaching the same sentence again strengthens
+  // the memory it already has. Returns the memory serial (slot + 1), or -1 when
+  // nothing could be learned (learning disabled / nothing but punctuation).
   int teach(const char* utf8);
 
-  // Recall: present the cue, score every memory, return best score in ppm.
-  // Sets lastRecallSerial()/lastRecallScorePpm(). Does not change weights.
+  // Recall: fire the cue's inputs, return the best match in ppm. Sets
+  // lastRecallSerial() (-1 below net().thresholdPpm()) and lastRecallScorePpm().
+  // Read-only: no weight, counter or clock of the engine changes.
   int recall(const char* utf8);
+
+  // What the HDC store would have matched. For the gates and the Lab only.
+  int hdcProbe(const char* utf8);
 
   int lastRecallSerial() const { return lastRecallSerial_; }
   int lastRecallScorePpm() const { return lastRecallScore_; }
-  int memoryCount() const { return memCount_; }
-  const char* memoryLabel(int index) const;
-  int memoryScorePpm(int index) const { return memoryScore_[index]; }
+  int memoryCount() const { return net_.count(); }
+  const char* memoryLabel(int slot) const { return net_.label(slot); }
+  const AssocNet& net() const { return net_; }
+  int lastRecallEvents() const { return lastEvents_; }
   int lastSnnPpm() const { return lastSnnPpm_; }
   int lastHdcPpm() const { return lastHdcPpm_; }
-  // v0.7.7 — read-only L1 health probes (used by the 30+ teach regression gate
-  // and diagnostics; they never change state).
-  int32_t l1ActivationProfile(int j) const { return actProfile_[j]; }
-  int32_t l1CumulativeSpikes() const {
-    int32_t s = 0;
-    for (int j = 0; j < kL1; ++j) s += act_[kL1Index + j];
-    return s;
-  }
   static int tokenCount(const char* utf8);
 
   // ------------------------------------------- Stage 1: LifeHD 2-tier HDC
@@ -363,16 +369,12 @@ class Engine {
  private:
   void stepInternal(bool allowLearning);
   void stepReservoir();
-  void present(const int8_t* vec, bool learn, int reps, int32_t* counts);
   void applyStdp(int pre, int post, bool ltp);
   void homeostaticRenormalize();
-  void homeostaticExcitability(const int32_t* counts);
-  void rehabilitateL1();
   void recordDw(int pre, int post, int delta, bool ltp);
   void recordSpike(int neuron, int layer);
   void computeStimulusCurrent(const int8_t* vec);
-  void residualCounts(const int32_t* counts, int32_t* out) const;
-  void scoreMemories(const int8_t* vec, const int32_t* counts, int32_t* outPpm);
+  void migrate(const LegacyMemory* old, int count, int next);
 
   // --- state
   int32_t  v_[kNeurons];
@@ -381,16 +383,10 @@ class Engine {
   int32_t  pending_[kNeurons];       // drive accumulated for the next step
   int32_t  stimCurrent_[kL0];        // precomputed L0 drive for the stimulus
   int32_t  l1Bias_[kL1];             // intrinsic excitability of L1 neurons
-  int32_t  adaptRate_[kNeurons];     // long-run firing rate (Q12), baseline
-  int32_t  presBaseline_[kNeurons];  // baseline captured when a cue started
-  int      presSteps_;               // steps in the current presentation
-  int32_t  sumV_[kL1];               // V_mem accumulated over a presentation
-  int32_t  actProfile_[kL1];         // mean L1 activation of the last presentation
   int16_t  preTrace_[kNeurons];
   int16_t  postTrace_[kNeurons];
   int16_t  w_[kL0 * kL1];
   uint8_t  refractory_[kNeurons];
-  uint8_t  firedMask_[kNeurons];
   int32_t  act_[kNeurons];
 
   RingEntry ring_[kRingCap];
@@ -402,18 +398,15 @@ class Engine {
   int      dwHead_;
   int      dwCount_;
 
-  Memory   memories_[kMaxMem];
-  int      memCount_;
-  int      memNext_;
-  int32_t  memoryScore_[kMaxMem];
-  int32_t  snnPpm_[kMaxMem];
-  int32_t  hdcPpm_[kMaxMem];
+  // What remembers: the event-driven network (~1.2 MB, fixed).
+  AssocNet net_;
+  int      lastEvents_;
 
   // Stage 1: LifeHD-style Working + Long-Term HDC store (~389 KB, fixed).
   HdcMemory hdc_;
 
-  // Stage 2: LSM reservoir (~160 KB, fixed). Steps alongside the SNN and reads
-  // the same encoded hypervector; it never feeds back into Stage 0/1 state.
+  // Stage 2: LSM reservoir (~160 KB, fixed). Steps alongside the dense SNN and
+  // reads the same encoded hypervector; it never feeds back into other state.
   Reservoir reservoir_;
 
   int8_t   stimulus_[kHdcDim];

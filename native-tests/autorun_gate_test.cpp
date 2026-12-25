@@ -1,7 +1,7 @@
 // Synapse — Auto Run Stage 1 recall gate (standalone, no Android).
 //
 //   zig c++ -std=c++17 -O2 -o autorun_gate native-tests/autorun_gate_test.cpp
-//       app/src/main/cpp/snn_core.cpp app/src/main/cpp/hdc_memory.cpp
+//       app/src/main/cpp/snn_core.cpp app/src/main/cpp/assoc_net.cpp app/src/main/cpp/hdc_memory.cpp
 //       app/src/main/cpp/reservoir.cpp
 //   ./autorun_gate
 //
@@ -111,7 +111,7 @@ int main() {
   checkRange(beforeFalse, 0, 1, "false recalls before teaching");
 
   const std::set<int> taught = teachFixture(clean, c.taught);
-  checkRange((long)taught.size(), kRepeats, kRepeats, "three teaches formed three memories");
+  checkRange((long)taught.size(), 1, 1, "three teaches of one sentence strengthened one memory");
   check(clean.hdcWmUsed() == 0 && clean.hdcLtmUsed() == 1,
         "3rd teach promoted the HDC slot WM -> LTM");
 
@@ -156,7 +156,7 @@ int main() {
   checkRange(dirtyBefore, 0, 1, "false recalls after the Auto Run reset");
 
   const std::set<int> dirtyTaught = teachFixture(dirty, c.taught);
-  checkRange((long)dirtyTaught.size(), kRepeats, kRepeats, "dirty engine: three teaches");
+  checkRange((long)dirtyTaught.size(), 1, 1, "dirty engine: three teaches, one memory");
   const int dirtyAfter = countTaughtRecalls(dirty, cues, n, dirtyTaught);
   checkRange(dirtyAfter, 9, 10, "dirty engine: recall after teaching");
 
