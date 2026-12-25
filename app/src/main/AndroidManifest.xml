@@ -2,10 +2,12 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
     <!-- The core is C++ on the device, so no score, chat turn or learning step
-         touches the network. The one exception, since v0.6.1, is the model
-         download in Lab ①: one pinned file from Hugging Face, checksum-verified,
-         and only when the user presses the button. Nothing else in the app opens
-         a socket, and nothing about the user is sent with that request. -->
+         touches the network. Two things do, and both wait for the user:
+         the model download in Lab ① (since v0.6.1: one pinned file from Hugging
+         Face, checksum-verified, only when the button is pressed) and the study
+         room in Lab ⑤ (since v0.7.1: only once a server key is stored, then also
+         in the background; since v0.7.4 it posts a report of the item ids it
+         handled, with a short device id). Chat and memories are never sent. -->
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <!-- specialUse, not dataSync: Android 15+ caps dataSync foreground services at

@@ -3,8 +3,10 @@
 An offline spiking-memory experiment for Android: a C++17 SNN/HDC/LSM core, a raw
 profiler, and a chat screen that only ever shows numbers it actually computed.
 
-**SNN/HDC/LSM v0.4 · LifeHD 2-tier + reservoir · on-device teacher.** No network
-permission, no model download by the app, no fake replies. 256 LIF neurons (160 input / 96
+**SNN/HDC/LSM v0.4 · LifeHD 2-tier + reservoir · on-device teacher.** Every score,
+reply and learning step is computed on the phone, with no fake replies. The network is
+used for two things, both off until you start them: see
+[What goes online](#what-goes-online). 256 LIF neurons (160 input / 96
 assembly), 15,360 `int16` synapses with STDP, 1024-dim `int8` hyperdimensional
 text encoding, 8 SNN memory slots, a LifeHD-style associative store (64 Working +
 256 Long-Term slots, novelty detection, consolidation, LRU forgetting, 0 heap
@@ -38,7 +40,7 @@ Two destinations, and only two:
 - `Chat` — Coradian-style black home, left drawer for conversation history, honest
   `on-device teacher (no cloud)` badge; every reply prints the SNN score and the
   HDC tier the text landed in.
-- `Lab` — one scroll of four numbered cards:
+- `Lab` — one scroll of five numbered cards:
   1. **Auto Run & background learning** — the one-touch run (teach → recall →
      gates → order separation → bench → log) with live progress, a Copy button and
      `filesDir/auto_run.log`; the background auto-learning toggle (foreground
@@ -54,6 +56,29 @@ Two destinations, and only two:
      integrity counters, overflow test, log export, and the Kaya QA gates
      (Stage 0 + Stage 1 + Stage 2).
   4. **Two-phone sync** — `SYNSYNC1` export / import with the conflict preview.
+  5. **Study room** — the optional `Synapse 학습방` connection, off without a server key.
+
+## What goes online
+
+Chat turns, memories and the engine's state are never sent. The app holds the `INTERNET`
+permission for two things:
+
+- **Teacher model download.** Only when you press the button in `Lab`: one pinned file from
+  Hugging Face, checked against its SHA-256.
+- **Study room (`Synapse 학습방`).** Only after you enter a server key in `Lab`. From then on
+  the app reads the room at most every 5 minutes, also in the background and after a
+  restart, and learns the tagged items in it. After it has handled new items it posts a
+  report: a short device id, the app version, and the ids and scores of what it kept or
+  skipped. Clearing the key stops all of it.
+
+Things to know about the study room:
+
+- The key is sent in the address of the read request (over HTTPS), and it is stored
+  unencrypted in the app's private preferences.
+- Everyone who has the key can post under any name, the owner's included, and the app
+  learns an owner's item at once. Share the key only with people you trust.
+- The report is posted under the name `Stein`, because the server accepts only the names
+  it knows. It is recognised by its `[SYNAPSE-REPORT]` mark.
 
 ## Build
 
