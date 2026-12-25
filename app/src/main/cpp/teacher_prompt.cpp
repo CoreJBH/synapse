@@ -86,6 +86,27 @@ std::string build_prompt(const std::string & prompt,
     return out;
 }
 
+namespace {
+const char * const kAnswerStart = "<|im_start|>assistant\n";
+}  // namespace
+
+bool thinks_first(const std::string & architecture) {
+    return architecture.rfind("qwen3", 0) == 0;
+}
+
+std::string chat_turn(const std::string & text) {
+    return "<|im_start|>user\n" + text + "<|im_end|>\n" + kAnswerStart;
+}
+
+std::string skip_thinking(const std::string & prompt, bool thinks) {
+    const std::string start = kAnswerStart;
+    if (!thinks || prompt.size() < start.size() ||
+        prompt.compare(prompt.size() - start.size(), start.size(), start) != 0) {
+        return prompt;
+    }
+    return prompt + "<think>\n\n</think>\n\n";
+}
+
 std::string extract_verdict(const std::string & raw) {
     const std::size_t start = raw.find('{');
     if (start == std::string::npos) return {};

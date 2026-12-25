@@ -81,6 +81,10 @@ jobs:
           cp "$APK" synapse-mvp-debug.apk
           ls -l synapse-mvp-debug.apk
           sha256sum synapse-mvp-debug.apk
+          # One engine per processor generation: a phone picks one at run time.
+          for lib in synapse synapse_llama synapse_llama_dotprod synapse_llama_i8mm; do
+            unzip -l synapse-mvp-debug.apk | grep "lib/arm64-v8a/lib$lib.so"
+          done
 
       - name: Upload debug APK
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2

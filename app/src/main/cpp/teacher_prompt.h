@@ -69,6 +69,22 @@ std::string build_prompt(const std::string & prompt,
  */
 std::string extract_verdict(const std::string & raw);
 
+/**
+ * True for the model families that think before they answer unless told not to
+ * (`qwen3`, `qwen35`: Bonsai 2 is one). A thought would use up the whole answer.
+ */
+bool thinks_first(const std::string & architecture);
+
+/** `text` as the user's turn of a chat, followed by the start of the answer. */
+std::string chat_turn(const std::string & text);
+
+/**
+ * Tells a model that thinks first to answer at once: the empty thought its own chat
+ * template writes when thinking is off. Anything that does not end at the start of an
+ * answer is returned as it is.
+ */
+std::string skip_thinking(const std::string & prompt, bool thinks);
+
 }  // namespace teacher
 }  // namespace synapse
 

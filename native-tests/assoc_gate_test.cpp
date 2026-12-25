@@ -11,6 +11,7 @@
 //   [4] the newer of two answers wins, and only about the same thing
 //   [5] same input, same bits; saved, reloaded, damaged
 //   [6] no heap
+//   [7] a missed question can be learned without hurting the others, and forgotten
 //
 // The numbers quoted in HANDOFF 5v come from tools/recall_bench.sh, which uses a
 // public paraphrase corpus. This file is the small, self-contained guard.
@@ -251,6 +252,50 @@ int main() {
       gNet.recall(it.ask[0]);
     }
     checkRange(gNews - before, 0, 0, "allocations across init, teach and recall");
+  }
+
+  std::printf("\n[7] relearning a missed question, and forgetting\n");
+  {
+    gNet.init();
+    int slot[8];
+    for (int i = 0; i < 8; ++i) slot[i] = teach(gNet, kItems[i].fact);
+    const char* odd = "겨울철 난방비 줄이는 법 알려줘";  // shares nothing with any fact
+    // What the engine would answer: a memory only counts above the threshold.
+    auto found = [&](const char* q) {
+      const NetRecall r = gNet.recall(q);
+      return r.ppm >= gNet.thresholdPpm() ? r.slot : -1;
+    };
+    check(found(odd) < 0, "a question in entirely other words is missed");
+    int rounds = 0;
+    while (found(odd) != slot[6] && rounds < 8) {
+      if (gNet.reinforce(slot[6], odd) == 0) break;
+      ++rounds;
+    }
+    checkRange(rounds, 1, 4, "strengthening finds it, in rounds");
+    check(gNet.selfCheck(), "and the network is sound");
+    int lost = 0, invented = 0;
+    for (int i = 0; i < 8; ++i) lost += found(kItems[i].fact) != slot[i];
+    for (const char* q : kNeverTaught) invented += found(q) >= 0;
+    checkRange(lost, 0, 0, "every fact is still found by its own words");
+    checkRange(invented, 0, 0, "never-taught questions are still refused");
+    // It has a limit: asking the same thing for ever must stop changing anything.
+    int more = 0;
+    while (gNet.reinforce(slot[6], odd) > 0 && more < 100) ++more;
+    checkRange(more, 0, 20, "strengthening stops at its limit");
+    check(gNet.reinforce(-1, odd) == 0 && gNet.reinforce(kNetMemCap, odd) == 0 &&
+              gNet.reinforce(200, odd) == 0 && gNet.reinforce(slot[0], "?!") == 0,
+          "a memory that is not there, or an empty question, changes nothing");
+
+    const size_t n = gNet.serializedSize();
+    std::string blob(n, '\0');
+    size_t used = 0;
+    gNet.serialize(reinterpret_cast<uint8_t*>(&blob[0]), n);
+    check(gOther.deserialize(reinterpret_cast<const uint8_t*>(blob.data()), n, &used) &&
+              gOther.recall(odd).slot == slot[6],
+          "what was relearned survives saving");
+    const long before = gNews;
+    gNet.reinforce(slot[2], odd);
+    checkRange(gNews - before, 0, 0, "allocations in reinforce");
   }
 
   std::printf("\n=========================================================\n");

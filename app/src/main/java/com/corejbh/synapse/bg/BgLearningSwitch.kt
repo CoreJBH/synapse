@@ -22,6 +22,7 @@ object BgLearningSwitch {
     /** The app's existing prefs file; only the key below belongs to this switch. */
     const val PREFS = "synapse"
     const val KEY_ENABLED = "bg_learning_enabled"
+    const val KEY_AUTOMATIC = "bg_learning_automatic"
 
     private val _enabled = MutableStateFlow(false)
 
@@ -39,6 +40,16 @@ object BgLearningSwitch {
     fun setEnabled(context: Context, on: Boolean) {
         prefs(context).edit().putBoolean(KEY_ENABLED, on).apply()
         _enabled.value = on
+    }
+
+    /**
+     * May opening the app turn learning on by itself? Yes until the user turns learning
+     * off, with the Lab switch or the card's Pause; yes again once they turn it on.
+     */
+    fun isAutomatic(context: Context): Boolean = prefs(context).getBoolean(KEY_AUTOMATIC, true)
+
+    fun setAutomatic(context: Context, on: Boolean) {
+        prefs(context).edit().putBoolean(KEY_AUTOMATIC, on).apply()
     }
 
     private fun prefs(context: Context) =

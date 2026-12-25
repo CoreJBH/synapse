@@ -266,7 +266,7 @@
     <string name="teacher_note_importing">モデルをアプリにコピー中…</string>
 
     <!-- v0.6.1: アプリ内でモデルをダウンロード（公式ファイル1つ、チェックサム検証） -->
-    <string name="teacher_download">Qwen 0.5B をダウンロード (%1$s)</string>
+    <string name="teacher_download">Bonsai 2 2B をダウンロード (%1$s)</string>
     <string name="teacher_download_cancel">ダウンロードを中止</string>
     <string name="teacher_download_retry">ダウンロードを再試行</string>
     <string name="teacher_download_running">ダウンロード中… %1$d%% · %2$s / %3$s · 試行 %4$d/%5$d</string>
@@ -313,26 +313,18 @@
     <string name="bg_score_measuring">学習スコア測定中</string>
 
     <!-- v0.7.1: Synapse 学習ルーム (学習ルームプロトコル v1) -->
-    <string name="learning_room_title">Synapse 学習ルーム</string>
-    <string name="learning_room_sub">学習ルームの GRP·部屋·発言だけを読みます。[SYN-TEACH] タグの項目だけを学習し、[EVAL] と他の部屋は捨てます。サーバーキーはこの端末にだけ保存し、ログに残しません。</string>
-    <string name="learning_room_key">サーバーキー</string>
-    <string name="learning_room_key_hint">サーバーキーを貼り付け (マスク)</string>
-    <string name="learning_room_key_saved">保存済み · ••••••••</string>
-    <string name="learning_room_key_saved_len">保存済み (%1$d) · ••••••••</string>
-    <string name="learning_room_key_missing">未設定</string>
-    <string name="learning_room_key_state">キー</string>
-    <string name="learning_room_room_id">部屋 ID</string>
-    <string name="learning_room_room_hint">部屋 ID (既定 rmxtxmsjt34)</string>
-    <string name="learning_room_save">設定を保存</string>
-    <string name="learning_room_sync">学習ルームを同期</string>
-    <string name="learning_room_syncing">同期中…</string>
-    <string name="learning_room_last_sync">最終同期</string>
-    <string name="learning_room_learned">学習</string>
-    <string name="learning_room_skipped">スキップ</string>
-    <string name="learning_room_status">状態</string>
-    <string name="learning_room_never">なし</string>
-    <string name="learning_room_ok">正常</string>
-    <string name="learning_room_report_label">報告</string>
-    <string name="learning_room_report_pending">待機中</string>
-    <string name="learning_room_report_sent">送信済み (%1$s)</string>
+    <string name="self_quiz_title">自分で学習</string>
+    <string name="self_quiz_sub">スマホが休んでいる間に自分へ問題を出し、間違えたものだけ学び直します。充電中に最もよく学びます。</string>
+    <string name="self_quiz_memories">記憶</string>
+    <string name="self_quiz_asked">出した問題</string>
+    <string name="self_quiz_right">一度で正解した割合 (直近 %1$d 問)</string>
+    <string name="self_quiz_relearned">学び直した回数</string>
+    <string name="self_quiz_now">現在</string>
+    <string name="self_quiz_running">問題を解いています</string>
+    <string name="self_quiz_resting">休憩中</string>
+    <string name="self_quiz_last_learned">新しく学習: %1$s</string>
+    <string name="self_quiz_last_right">正解: %1$s</string>
+    <string name="self_quiz_last_missed">学び直し: %1$s → %2$s</string>
+    <string name="self_quiz_no_model">今はアプリ内蔵の問題だけを解きます。下でモデルを一度ダウンロードすると、教えたことも自分で問います。</string>
+    <string name="bg_quiz">正解率 %1$d%% · 学び直し %2$d 回</string>
 </resources>

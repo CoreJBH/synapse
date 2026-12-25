@@ -43,9 +43,12 @@
 namespace {
 
 using synapse::teacher::build_prompt;
+using synapse::teacher::chat_turn;
 using synapse::teacher::extract_verdict;
 using synapse::teacher::kAnswerMaxChars;
 using synapse::teacher::kGrammar;
+using synapse::teacher::skip_thinking;
+using synapse::teacher::thinks_first;
 
 std::string to_string(JNIEnv * env, jstring value) {
     if (value == nullptr) return {};
@@ -264,6 +267,8 @@ struct Session {
     const llama_vocab * vocab = nullptr;
     std::atomic<bool> busy{false};
     int32_t n_ctx = 0;
+    /** The model writes a thought first unless its answer is opened for it. */
+    bool thinks = false;
     /** Last generation's mean token log-probability; NaN when nothing was generated. */
     float last_mean_logprob = std::nanf("");
     float last_tokens = 0.f;
@@ -419,6 +424,7 @@ Java_com_corejbh_synapse_teacher_NativeLlama_nativeLoad(JNIEnv * env, jobject, j
         session->ctx = ctx;
         session->vocab = llama_model_get_vocab(model);
         session->n_ctx = static_cast<int32_t>(llama_n_ctx(ctx));
+        session->thinks = thinks_first(read_header(model_path).architecture);
         return static_cast<jlong>(reinterpret_cast<intptr_t>(session));
     } catch (const std::exception & e) {
         note_problem(std::string("native load failed: ") + e.what());
@@ -501,8 +507,10 @@ Java_com_corejbh_synapse_teacher_NativeLlama_nativeJudge(JNIEnv * env, jobject, 
 
     std::string output;
     try {
-        const std::string text = build_prompt(to_string(env, prompt), to_string(env, prediction),
-                                              to_string(env, reference));
+        const std::string text = skip_thinking(
+            chat_turn(build_prompt(to_string(env, prompt), to_string(env, prediction),
+                                   to_string(env, reference))),
+            session->thinks);
         const std::string grammar_text = to_string(env, grammar);
         const int max_new = max_tokens > 0 ? max_tokens : 96;
 
@@ -719,7 +727,7 @@ Java_com_corejbh_synapse_teacher_NativeLlama_nativeJudge(JNIEnv * env, jobject, 
  *
  * The prompt is built by the Kotlin side (`ChatReplyPrompt`, chatml-shaped for
  * Qwen) so this function only does what llama.cpp has to do: tokenize, prefill,
- * sample without a grammar, and stop. It is **non-blocking by construction**:
+ * sample, and stop. `grammar` is a GBNF, or empty for free text. It is **non-blocking by construction**:
  *
  *   - `session->busy` is a compare-and-swap; a judge already running returns
  *     "" at once (`ENGINE_BUSY`) instead of waiting for tens of seconds;
@@ -735,7 +743,8 @@ JNIEXPORT jstring JNICALL
 Java_com_corejbh_synapse_teacher_NativeLlama_nativeReply(JNIEnv * env, jobject, jlong handle,
                                                        jstring prompt, jint max_tokens,
                                                        jfloat temperature, jfloat top_p,
-                                                       jint timeout_ms, jfloatArray stats) {
+                                                       jint timeout_ms, jstring grammar,
+                                                       jfloatArray stats) {
     auto write_stats = [&](float tokens, float ms) {
         if (stats == nullptr) return;
         if (env->GetArrayLength(stats) < 5) return;
@@ -758,8 +767,9 @@ Java_com_corejbh_synapse_teacher_NativeLlama_nativeReply(JNIEnv * env, jobject, 
     } busy_guard{session};
 
     try {
-        const std::string text = to_string(env, prompt);
+        const std::string text = skip_thinking(to_string(env, prompt), session->thinks);
         if (text.empty()) return to_jstring(env, "");
+        const std::string grammar_text = to_string(env, grammar);
         const int max_new = max_tokens > 0 ? max_tokens : 48;
         const int64_t budget_ms = timeout_ms > 0 ? timeout_ms : 1200;
         constexpr std::size_t kReplyMaxChars = 512;
@@ -809,14 +819,25 @@ Java_com_corejbh_synapse_teacher_NativeLlama_nativeReply(JNIEnv * env, jobject, 
         llama_sampler * chain = llama_sampler_chain_init(sparams);
         struct ChainGuard {
             llama_sampler * chain;
+            llama_sampler * rules;
             ~ChainGuard() {
                 if (chain != nullptr) llama_sampler_free(chain);
+                if (rules != nullptr) llama_sampler_free(rules);
             }
-        } chain_guard{chain};
+        } chain_guard{chain, nullptr};
         if (chain == nullptr) {
             note_problem("SAMPLER_INIT_FAILED");
             return to_jstring(env, "");
         }
+        if (!grammar_text.empty()) {
+            chain_guard.rules =
+                llama_sampler_init_grammar(session->vocab, grammar_text.c_str(), "root");
+            if (chain_guard.rules == nullptr) {
+                note_problem("GRAMMAR_INVALID");
+                return to_jstring(env, "");
+            }
+        }
+        llama_sampler * const rules = chain_guard.rules;
         llama_sampler_chain_add(chain, llama_sampler_init_penalties(
             llama_vocab_n_tokens(session->vocab), 64, 1.05f, 0.0f, 0.0f));
         llama_sampler_chain_add(chain, llama_sampler_init_top_k(40));
@@ -846,6 +867,18 @@ Java_com_corejbh_synapse_teacher_NativeLlama_nativeReply(JNIEnv * env, jobject, 
                 candidates[static_cast<size_t>(i)] = llama_token_data{i, logits[i], 0.0f};
             }
             llama_token_data_array cur_p = {candidates.data(), candidates.size(), -1, false};
+            if (rules != nullptr) {
+                llama_sampler_apply(rules, &cur_p);
+                size_t allowed = 0;
+                for (size_t i = 0; i < cur_p.size; ++i) {
+                    if (std::isfinite(cur_p.data[i].logit)) cur_p.data[allowed++] = cur_p.data[i];
+                }
+                cur_p.size = allowed;
+                if (allowed == 0) {
+                    note_problem("GRAMMAR_ALLOWED_NOTHING");
+                    break;
+                }
+            }
             llama_sampler_apply(chain, &cur_p);
             if (cur_p.selected < 0 || static_cast<size_t>(cur_p.selected) >= cur_p.size) {
                 note_problem("SAMPLER_SELECTED_NOTHING");
@@ -853,6 +886,7 @@ Java_com_corejbh_synapse_teacher_NativeLlama_nativeReply(JNIEnv * env, jobject, 
             }
             llama_token id = cur_p.data[cur_p.selected].id;
             llama_sampler_accept(chain, id);
+            if (rules != nullptr) llama_sampler_accept(rules, id);
             if (llama_vocab_is_eog(session->vocab, id)) break;
             ++generated_count;
 

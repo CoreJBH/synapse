@@ -3850,6 +3850,142 @@ static int repack_q8_0_to_q8_0_4_bl(struct ggml_tensor *       t,
     return 0;
 }
 
+// From Coradian: Q2_0 (ternary models such as Bonsai) for phones with i8mm. Not in upstream
+// llama.cpp v1.1.1, where these weights are multiplied one row and one token at a time.
+//
+// Four rows are kept together. One 16-byte vector holds 32 weights of two of them: byte i
+// belongs to weight i%8 of row i/8, and its bit pairs, lowest first, to the groups of eight
+// weights 0..7, 8..15, 16..23 and 24..31. A shift and a mask then give what smmla takes.
+#if defined(__aarch64__) && defined(__ARM_NEON) && defined(__ARM_FEATURE_DOTPROD) && defined(__ARM_FEATURE_MATMUL_INT8)
+#define CORADIAN_Q2_0_I8MM
+#include <arm_neon.h>
+
+struct block_q2_0x4 {
+    ggml_half d[4];
+    uint8_t   qs[QK2_0];
+};
+static_assert(sizeof(block_q2_0x4) == 4 * sizeof(block_q2_0), "wrong q2_0x4 block size/padding");
+
+static int repack_q2_0_to_q2_0_4_bl(struct ggml_tensor * t, const void * GGML_RESTRICT data, size_t data_size) {
+    GGML_ASSERT(t->type == GGML_TYPE_Q2_0);
+
+    block_q2_0x4 *     dst     = (block_q2_0x4 *) t->data;
+    const block_q2_0 * src     = (const block_q2_0 *) data;
+    const int64_t      nrow    = ggml_nrows(t);
+    const int64_t      nblocks = t->ne[0] / QK2_0;
+
+    GGML_ASSERT(data_size == nrow * nblocks * sizeof(block_q2_0));
+
+    if (t->ne[1] % 4 != 0) {
+        return -1;
+    }
+
+    for (int64_t b = 0; b < nrow; b += 4, src += 4 * nblocks) {
+        for (int64_t x = 0; x < nblocks; x++) {
+            block_q2_0x4 out;
+            memset(out.qs, 0, sizeof(out.qs));
+            for (int row = 0; row < 4; row++) {
+                const block_q2_0 & in = src[x + row * nblocks];
+                out.d[row] = in.d;
+                for (int j = 0; j < QK2_0; j++) {
+                    const uint8_t q    = (in.qs[j / 4] >> (2 * (j % 4))) & 3;
+                    const int     part = 2 * (j / 32) + row / 2;
+                    out.qs[16 * part + 8 * (row % 2) + j % 8] |= q << (2 * ((j % 32) / 8));
+                }
+            }
+            *dst++ = out;
+        }
+    }
+    return 0;
+}
+
+// The four groups of eight weights in `v`, as -1, 0, 1 (and 2, which the format allows).
+static inline int8x16x4_t unpack_q2_0x2(uint8x16_t v) {
+    const uint8x16_t mask = vdupq_n_u8(3);
+    const int8x16_t  one  = vdupq_n_s8(1);
+    int8x16x4_t w;
+    w.val[0] = vsubq_s8(vreinterpretq_s8_u8(vandq_u8(v, mask)), one);
+    w.val[1] = vsubq_s8(vreinterpretq_s8_u8(vandq_u8(vshrq_n_u8(v, 2), mask)), one);
+    w.val[2] = vsubq_s8(vreinterpretq_s8_u8(vandq_u8(vshrq_n_u8(v, 4), mask)), one);
+    w.val[3] = vsubq_s8(vreinterpretq_s8_u8(vshrq_n_u8(v, 6)), one);
+    return w;
+}
+
+static void gemv_q2_0_4x8_q8_0(int n, float * GGML_RESTRICT s, const void * GGML_RESTRICT vx, const void * GGML_RESTRICT vy, int nc) {
+    const int nb = n / QK2_0;
+
+    for (int c = 0; c < nc; c += 4) {
+        const block_q2_0x4 * b   = (const block_q2_0x4 *) vx + (c / 4) * nb;
+        const block_q8_0 *   a   = (const block_q8_0 *) vy;
+        float32x4_t          acc = vdupq_n_f32(0);
+
+        for (int l = 0; l < nb; l++) {
+            float32x4_t sum = vdupq_n_f32(0);
+            for (int k = 0; k < 2; k++, a++) {
+                const int8x16x4_t w01 = unpack_q2_0x2(vld1q_u8(b[l].qs + 32 * k));
+                const int8x16x4_t w23 = unpack_q2_0x2(vld1q_u8(b[l].qs + 32 * k + 16));
+                int32x4_t r01 = vdupq_n_s32(0);
+                int32x4_t r23 = vdupq_n_s32(0);
+                for (int g = 0; g < 4; g++) {
+                    const int8x16_t q = vreinterpretq_s8_s64(vld1q_dup_s64((const int64_t *) (a->qs + 8 * g)));
+                    r01 = vdotq_s32(r01, w01.val[g], q);
+                    r23 = vdotq_s32(r23, w23.val[g], q);
+                }
+                sum = vfmaq_n_f32(sum, vcvtq_f32_s32(vpaddq_s32(r01, r23)), GGML_CPU_FP16_TO_FP32(a->d));
+            }
+            acc = vfmaq_f32(acc, sum, vcvt_f32_f16(vld1_f16((const float16_t *) b[l].d)));
+        }
+        vst1q_f32(s + c, acc);
+    }
+}
+
+static void gemm_q2_0_4x8_q8_0(int n, float * GGML_RESTRICT s, size_t bs, const void * GGML_RESTRICT vx, const void * GGML_RESTRICT vy, int nr, int nc) {
+    const int nb = n / QK2_0;
+
+    for (int y = 0; y < nr; y += 4) {
+        for (int c = 0; c < nc; c += 4) {
+            const block_q2_0x4 * b = (const block_q2_0x4 *) vx + (c / 4) * nb;
+            const block_q8_0x4 * a = (const block_q8_0x4 *) vy + (y / 4) * 2 * nb;
+            // One vector per token: its result for the four rows.
+            float32x4_t acc[4] = { vdupq_n_f32(0), vdupq_n_f32(0), vdupq_n_f32(0), vdupq_n_f32(0) };
+
+            for (int l = 0; l < nb; l++) {
+                const float32x4_t bd = vcvt_f32_f16(vld1_f16((const float16_t *) b[l].d));
+                for (int k = 0; k < 2; k++, a++) {
+                    const int8x16x4_t w01 = unpack_q2_0x2(vld1q_u8(b[l].qs + 32 * k));
+                    const int8x16x4_t w23 = unpack_q2_0x2(vld1q_u8(b[l].qs + 32 * k + 16));
+                    // smmla(tokens, rows) gives t0r0 t0r1 t1r0 t1r1.
+                    int32x4_t t01r01 = vdupq_n_s32(0), t01r23 = vdupq_n_s32(0);
+                    int32x4_t t23r01 = vdupq_n_s32(0), t23r23 = vdupq_n_s32(0);
+                    for (int g = 0; g < 4; g++) {
+                        const int8x16_t t01 = vld1q_s8(a->qs + 32 * g);
+                        const int8x16_t t23 = vld1q_s8(a->qs + 32 * g + 16);
+                        t01r01 = vmmlaq_s32(t01r01, t01, w01.val[g]);
+                        t01r23 = vmmlaq_s32(t01r23, t01, w23.val[g]);
+                        t23r01 = vmmlaq_s32(t23r01, t23, w01.val[g]);
+                        t23r23 = vmmlaq_s32(t23r23, t23, w23.val[g]);
+                    }
+                    const float32x4_t ad = vcvt_f32_f16(vld1_f16((const float16_t *) a->d));
+                    const int32x4_t t[4] = {
+                        vreinterpretq_s32_s64(vtrn1q_s64(vreinterpretq_s64_s32(t01r01), vreinterpretq_s64_s32(t01r23))),
+                        vreinterpretq_s32_s64(vtrn2q_s64(vreinterpretq_s64_s32(t01r01), vreinterpretq_s64_s32(t01r23))),
+                        vreinterpretq_s32_s64(vtrn1q_s64(vreinterpretq_s64_s32(t23r01), vreinterpretq_s64_s32(t23r23))),
+                        vreinterpretq_s32_s64(vtrn2q_s64(vreinterpretq_s64_s32(t23r01), vreinterpretq_s64_s32(t23r23))),
+                    };
+                    acc[0] = vfmaq_f32(acc[0], vcvtq_f32_s32(t[0]), vmulq_laneq_f32(bd, ad, 0));
+                    acc[1] = vfmaq_f32(acc[1], vcvtq_f32_s32(t[1]), vmulq_laneq_f32(bd, ad, 1));
+                    acc[2] = vfmaq_f32(acc[2], vcvtq_f32_s32(t[2]), vmulq_laneq_f32(bd, ad, 2));
+                    acc[3] = vfmaq_f32(acc[3], vcvtq_f32_s32(t[3]), vmulq_laneq_f32(bd, ad, 3));
+                }
+            }
+            for (int m = 0; m < 4; m++) {
+                vst1q_f32(s + (y + m) * bs + c, acc[m]);
+            }
+        }
+    }
+}
+#endif
+
 static int repack_q1_0_to_q1_0_4_bl(struct ggml_tensor *       t,
                                     int                        interleave_block,
                                     const void * GGML_RESTRICT data,
@@ -4238,6 +4374,12 @@ template <typename BLOC_TYPE, int64_t INTER_SIZE, int64_t NB_COLS>
 int repack(struct ggml_tensor *, const void *, size_t);
 
 // TODO: generalise.
+#if defined(CORADIAN_Q2_0_I8MM)
+template <> int repack<block_q2_0, 8, 4>(struct ggml_tensor * t, const void * data, size_t data_size) {
+    return repack_q2_0_to_q2_0_4_bl(t, data, data_size);
+}
+#endif
+
 template <> int repack<block_q1_0, 4, 4>(struct ggml_tensor * t, const void * data, size_t data_size) {
     return repack_q1_0_to_q1_0_4_bl(t, 4, data, data_size);
 }
@@ -4340,6 +4482,12 @@ template <> int repack<block_q2_K, 1, 16>(struct ggml_tensor * t, const void * d
 // gemv
 template <typename BLOC_TYPE, int64_t INTER_SIZE, int64_t NB_COLS, ggml_type PARAM_TYPE>
 void gemv(int, float *, size_t, const void *, const void *, int, int);
+
+#if defined(CORADIAN_Q2_0_I8MM)
+template <> void gemv<block_q2_0, 8, 4, GGML_TYPE_Q8_0>(int n, float * s, size_t, const void * vx, const void * vy, int, int nc) {
+    gemv_q2_0_4x8_q8_0(n, s, vx, vy, nc);
+}
+#endif
 
 template <> void gemv<block_q1_0, 4, 4, GGML_TYPE_Q8_0>(int n, float * s, size_t bs, const void * vx, const void * vy, int nr, int nc) {
     ggml_gemv_q1_0_4x4_q8_0(n, s, bs, vx, vy, nr, nc);
@@ -4445,6 +4593,12 @@ template <> void gemv<block_q2_K, 1, 16, GGML_TYPE_Q8_K>(int n, float * s, size_
 // gemm
 template <typename BLOC_TYPE, int64_t INTER_SIZE, int64_t NB_COLS, ggml_type PARAM_TYPE>
 void gemm(int, float *, size_t, const void *, const void *, int, int);
+
+#if defined(CORADIAN_Q2_0_I8MM)
+template <> void gemm<block_q2_0, 8, 4, GGML_TYPE_Q8_0>(int n, float * s, size_t bs, const void * vx, const void * vy, int nr, int nc) {
+    gemm_q2_0_4x8_q8_0(n, s, bs, vx, vy, nr, nc);
+}
+#endif
 
 template <> void gemm<block_q1_0, 4, 4, GGML_TYPE_Q8_0>(int n, float * s, size_t bs, const void * vx, const void * vy, int nr, int nc) {
     ggml_gemm_q1_0_4x4_q8_0(n, s, bs, vx, vy, nr, nc);
@@ -4931,6 +5085,13 @@ static const ggml::cpu::tensor_traits * ggml_repack_get_optimal_repack_type(cons
     // instance for Q1_0
     static const ggml::cpu::repack::tensor_traits<block_q1_0, 4, 4, GGML_TYPE_Q8_0> q1_0_4x4_q8_0;
     static const ggml::cpu::repack::tensor_traits<block_q1_0, 8, 4, GGML_TYPE_Q8_0> q1_0_4x8_q8_0;
+
+#if defined(CORADIAN_Q2_0_I8MM)
+    static const ggml::cpu::repack::tensor_traits<block_q2_0, 8, 4, GGML_TYPE_Q8_0> q2_0_4x8_q8_0;
+    if (cur->type == GGML_TYPE_Q2_0) {
+        return ggml_cpu_has_matmul_int8() && cur->ne[1] % 4 == 0 ? &q2_0_4x8_q8_0 : nullptr;
+    }
+#endif
 
     // instance for Q4
     static const ggml::cpu::repack::tensor_traits<block_q4_0, 4, 4, GGML_TYPE_Q8_0> q4_0_4x4_q8_0;

@@ -266,7 +266,7 @@
     <string name="teacher_note_importing">copying the model into the app…</string>
 
     <!-- v0.6.1: the model downloaded in the app (one published file, checksum-verified) -->
-    <string name="teacher_download">Download Qwen 0.5B (%1$s)</string>
+    <string name="teacher_download">Download Bonsai 2 2B (%1$s)</string>
     <string name="teacher_download_cancel">Cancel download</string>
     <string name="teacher_download_retry">Retry download</string>
     <string name="teacher_download_running">downloading… %1$d%% · %2$s / %3$s · attempt %4$d/%5$d</string>
@@ -312,27 +312,18 @@
     <string name="bg_score">Learning Score %1$d</string>
     <string name="bg_score_measuring">Learning Score measuring</string>
 
-    <!-- v0.7.1: Synapse study room (learning room protocol v1) -->
-    <string name="learning_room_title">Synapse study room</string>
-    <string name="learning_room_sub">Reads only GRP·room·발언 from the study room. Only tagged [SYN-TEACH] items are learned; [EVAL] and other rooms are dropped. The server key is stored on this phone only and never logged.</string>
-    <string name="learning_room_key">server key</string>
-    <string name="learning_room_key_hint">paste the server key (masked)</string>
-    <string name="learning_room_key_saved">saved · ••••••••</string>
-    <string name="learning_room_key_saved_len">saved (%1$d) · ••••••••</string>
-    <string name="learning_room_key_missing">not set</string>
-    <string name="learning_room_key_state">key</string>
-    <string name="learning_room_room_id">room ID</string>
-    <string name="learning_room_room_hint">room ID (default rmxtxmsjt34)</string>
-    <string name="learning_room_save">save settings</string>
-    <string name="learning_room_sync">Sync study room</string>
-    <string name="learning_room_syncing">syncing…</string>
-    <string name="learning_room_last_sync">last sync</string>
-    <string name="learning_room_learned">learned</string>
-    <string name="learning_room_skipped">skipped</string>
-    <string name="learning_room_status">status</string>
-    <string name="learning_room_never">never</string>
-    <string name="learning_room_ok">ok</string>
-    <string name="learning_room_report_label">report</string>
-    <string name="learning_room_report_pending">pending</string>
-    <string name="learning_room_report_sent">sent (%1$s)</string>
+    <string name="self_quiz_title">Learning by itself</string>
+    <string name="self_quiz_sub">While the phone rests it asks itself questions and relearns only what it missed. Best on the charger.</string>
+    <string name="self_quiz_memories">memories</string>
+    <string name="self_quiz_asked">questions asked</string>
+    <string name="self_quiz_right">right at the first try (last %1$d)</string>
+    <string name="self_quiz_relearned">relearned</string>
+    <string name="self_quiz_now">now</string>
+    <string name="self_quiz_running">asking itself</string>
+    <string name="self_quiz_resting">resting</string>
+    <string name="self_quiz_last_learned">New: %1$s</string>
+    <string name="self_quiz_last_right">Got it: %1$s</string>
+    <string name="self_quiz_last_missed">Relearned: %1$s → %2$s</string>
+    <string name="self_quiz_no_model">Only the built-in questions for now. Download the model below once and it also asks about what you told it.</string>
+    <string name="bg_quiz">recall %1$d%% · %2$d relearned</string>
 </resources>

@@ -1,6 +1,7 @@
 package com.corejbh.synapse.core
 
 import com.corejbh.synapse.teacher.FallbackTeacher
+import com.corejbh.synapse.teacher.CpuProfile
 import com.corejbh.synapse.teacher.LlamaRuntime
 import com.corejbh.synapse.teacher.LlamaTeacher
 import com.corejbh.synapse.teacher.TeacherEngineState
@@ -154,6 +155,7 @@ class LlamaTeacherTest {
             temperature: Float,
             topP: Float,
             timeoutMs: Int,
+            grammar: String,
             stats: FloatArray,
         ): String {
             replyCalls++
@@ -269,13 +271,12 @@ class LlamaTeacherTest {
      * should not pay.
      */
     @Test
-    fun theTeacherAsksForFourThreadsASmallContextAndNinetySixTokens() {
+    fun theTeacherAsksForASmallContextAndNinetySixTokens() {
         // v0.6.6 — [device-20261219-0220] measured a 96,138 ms judge on a phone
         // where cores-1 put 6–7 threads across big and little cores with a 2048
-        // context and 128 tokens. The teacher now loads like Coradian: 4 threads,
-        // 512 context, 96 tokens max (the grammar closes the object before that and
+        // context and 128 tokens. The teacher loads small: a few fast cores (see
+        // CpuProfileTest), 512 context, 96 tokens max (the grammar closes the object before that and
         // the JNI loop stops there).
-        assertEquals(4, LlamaTeacher.DEFAULT_THREADS)
         assertEquals(512, LlamaTeacher.DEFAULT_CONTEXT_SIZE)
         assertEquals(96, LlamaTeacher.DEFAULT_MAX_TOKENS)
 
@@ -287,7 +288,7 @@ class LlamaTeacherTest {
         assertEquals(1, result.judged)
         assertEquals(1, runtime.loads)
         assertEquals("context size handed to llama_load", 512, runtime.lastContextSize)
-        assertEquals("thread count handed to llama_load", 4, runtime.lastThreads)
+        assertEquals("thread count handed to llama_load", CpuProfile.threads, runtime.lastThreads)
         assertEquals("max tokens handed to the judge", 96, runtime.lastMaxTokens)
     }
 
@@ -520,7 +521,7 @@ class LlamaTeacherTest {
         assertEquals(1, status.telemetry.batches)
         assertEquals(1, status.telemetry.calls)
         assertTrue(status.telemetry.line().contains("p50"))
-        assertTrue(status.engineState.contains("qwen") || status.engineState.contains("rule-based"))
+        assertTrue(status.engineState.contains("on-device-model") || status.engineState.contains("rule-based"))
     }
 
     @Test

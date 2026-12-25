@@ -153,6 +153,20 @@ void answer_extraction() {
           synapse::teacher::extract_verdict(clean + "\n{}") == clean);
 }
 
+void answers_without_thinking() {
+    using namespace synapse::teacher;
+    check("the families that think first", thinks_first("qwen35") && thinks_first("qwen3"));
+    check("and the ones that do not", !thinks_first("qwen2") && !thinks_first("llama") && !thinks_first(""));
+    const std::string turn = chat_turn("안녕");
+    check("a chat turn carries the text and opens the answer",
+          turn == "<|im_start|>user\n안녕<|im_end|>\n<|im_start|>assistant\n");
+    check("a thinking model gets its empty thought", skip_thinking(turn, true) == turn + "<think>\n\n</think>\n\n");
+    check("another model gets the turn as it is", skip_thinking(turn, false) == turn);
+    check("a prompt that is not a chat is left alone", skip_thinking("plain", true) == "plain");
+    const std::string once = skip_thinking(turn, true);
+    check("never twice", skip_thinking(once, true) == once);
+}
+
 }  // namespace
 
 int main(int argc, char ** argv) {
@@ -162,6 +176,7 @@ int main(int argc, char ** argv) {
     grammar_is_the_parser_schema();
     prompt_shape();
     answer_extraction();
+    answers_without_thinking();
     std::printf("\n");
     if (g_failures == 0) {
         std::printf("teacher prompt gate PASSED\n");

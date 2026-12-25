@@ -176,6 +176,22 @@ Java_com_corejbh_synapse_core_SynapseNative_nativeHdcMatchLabel(JNIEnv* env, job
   return env->NewStringUTF(engine()->hdcMatchLabel());
 }
 
+JNIEXPORT jint JNICALL
+Java_com_corejbh_synapse_core_SynapseNative_nativeReinforce(JNIEnv* env, jobject, jint serial,
+                                                            jstring cue) {
+  const std::string s = toStd(env, cue);
+  const int changed = engine()->reinforce(serial, s.c_str());
+  writeSnapshot();
+  return changed;
+}
+
+JNIEXPORT jboolean JNICALL
+Java_com_corejbh_synapse_core_SynapseNative_nativeForget(JNIEnv*, jobject, jint serial) {
+  const bool gone = engine()->forget(serial);
+  writeSnapshot();
+  return gone ? JNI_TRUE : JNI_FALSE;
+}
+
 JNIEXPORT jintArray JNICALL
 Java_com_corejbh_synapse_core_SynapseNative_nativeNetStats(JNIEnv* env, jobject) {
   const synapse::AssocNet& n = engine()->net();
