@@ -42,7 +42,7 @@ interface LlamaRuntime {
 
     /**
      * v0.6.8 — one short free-form reply for Chat. Returns "" when busy or out
-     * of time. A default keeps older test fakes source-compatible; the phone
+     * of time. [grammar] is a GBNF, or "" for free text. A default keeps older test fakes source-compatible; the phone
      * overrides it with [NativeLlama.reply].
      */
     fun reply(
@@ -52,6 +52,7 @@ interface LlamaRuntime {
         temperature: Float,
         topP: Float,
         timeoutMs: Int,
+        grammar: String,
         stats: FloatArray,
     ): String = ""
 }
@@ -91,9 +92,10 @@ object JniLlamaRuntime : LlamaRuntime {
         temperature: Float,
         topP: Float,
         timeoutMs: Int,
+        grammar: String,
         stats: FloatArray,
     ): String = NativeLlama.reply(
-        handle, prompt, maxTokens, temperature, topP, timeoutMs, stats,
+        handle, prompt, maxTokens, temperature, topP, timeoutMs, grammar, stats,
     )
 }
 

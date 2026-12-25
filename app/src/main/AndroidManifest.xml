@@ -1,13 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
-    <!-- The core is C++ on the device, so no score, chat turn or learning step
-         touches the network. Two things do, and both wait for the user:
-         the model download in Lab ① (since v0.6.1: one pinned file from Hugging
-         Face, checksum-verified, only when the button is pressed) and the study
-         room in Lab ⑤ (since v0.7.1: only once a server key is stored, then also
-         in the background; since v0.7.4 it posts a report of the item ids it
-         handled, with a short device id). Chat and memories are never sent. -->
+    <!-- One thing goes online, and only when its button is pressed: the download of
+         one pinned model file from Hugging Face, checked against its SHA-256.
+         Nothing about the user is sent, and learning itself never needs a network. -->
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <!-- specialUse, not dataSync: Android 15+ caps dataSync foreground services at
@@ -21,11 +17,6 @@
          sleep otherwise stalls the loop in a pocket; the lock is released at once on
          guard Cooldown, user pause/stop, onTimeout, onDestroy and the loop's finally. -->
     <uses-permission android:name="android.permission.WAKE_LOCK" />
-    <!-- v0.7.4: the persisted 15-minute JobScheduler job (LearningRoomSyncJobService)
-         survives a reboot; setPersisted(true) requires this permission. It only
-         reads the study room (GET) and posts the app's own [SYNAPSE-REPORT] when
-         new items were handled. -->
-    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
 
     <application
         android:name=".SynapseApplication"
@@ -61,13 +52,6 @@
                 android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
                 android:value="On-device SNN/HDC continuous background learning with thermal and battery guard" />
         </service>
-
-        <!-- v0.7.4 — OS 15-minute periodic synced job (JobScheduler). Bound only by
-             the system through the signature-level BIND_JOB_SERVICE permission. -->
-        <service
-            android:name=".bg.LearningRoomSyncJobService"
-            android:exported="true"
-            android:permission="android.permission.BIND_JOB_SERVICE" />
     </application>
 
 </manifest>

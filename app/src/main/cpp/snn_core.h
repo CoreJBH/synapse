@@ -310,6 +310,12 @@ class Engine {
   int lastRecallSerial() const { return lastRecallSerial_; }
   int lastRecallScorePpm() const { return lastRecallScore_; }
   int memoryCount() const { return net_.count(); }
+  // Strengthen memory `serial` for a question that should have found it. Returns the
+  // number of synapses changed; 0 when learning is off or there is no such memory.
+  int reinforce(int serial, const char* cue);
+  // Let one memory go, for good. The HDC yardstick keeps its copy.
+  bool forget(int serial);
+
   const char* memoryLabel(int slot) const { return net_.label(slot); }
   const AssocNet& net() const { return net_; }
   int lastRecallEvents() const { return lastEvents_; }

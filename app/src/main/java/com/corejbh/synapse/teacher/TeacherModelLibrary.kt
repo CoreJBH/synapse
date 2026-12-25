@@ -63,23 +63,18 @@ class TeacherModelLibrary(
     /**
      * The model the teacher should use.
      *
-     * Preference: the configured path, then a file whose name looks like Qwen
-     * 0.5B (`qwen…0.5b`, `qwen2.5-0.5b-instruct-q4_k_m.gguf`), then the first
-     * `.gguf` by name. A wrong-but-valid GGUF still runs — the engine reads its
+     * Preference: the configured path, then the model this version downloads, then the
+     * first `.gguf` by name. A wrong-but-valid GGUF still runs — the engine reads its
      * architecture, and the Lab prints which one it got.
      */
     fun resolve(): File? {
         configured()?.let { return it }
         val all = files()
         if (all.isEmpty()) return null
-        val preferred = all.firstOrNull { file ->
-            val n = file.name.lowercase(Locale.ROOT)
-            n.contains("qwen") && (n.contains("0.5b") || n.contains("0_5b") || n.contains("0.5-b"))
-        }
-        return preferred ?: all.first()
+        return all.firstOrNull { BonsaiModel.writes(it) } ?: all.first()
     }
 
-    /** `qwen2.5-0.5b-instruct-q4_k_m.gguf` → the file, for the Lab line. */
+    /** The name of the file in use, for the Lab line. */
     fun displayName(): String = resolve()?.name ?: ""
 
     /**

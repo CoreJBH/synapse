@@ -322,6 +322,12 @@ class SynapseCore(private val store: StateStore? = null) : RecallProbe {
     fun clearStimulus() = SynapseNative.nativeClearStimulus()
     override fun teach(text: String): Int = SynapseNative.nativeTeach(text)
     override fun recall(text: String): Int = SynapseNative.nativeRecall(text)
+
+    /** Strengthen memory [serial] for a question it missed; the number of synapses changed. */
+    fun reinforce(serial: Int, cue: String): Int = SynapseNative.nativeReinforce(serial, cue)
+
+    /** Let one memory go for good. */
+    fun forget(serial: Int): Boolean = SynapseNative.nativeForget(serial)
     fun lastSnnPpm(): Int = SynapseNative.nativeLastSnnPpm()
     fun lastHdcPpm(): Int = SynapseNative.nativeLastHdcPpm()
     override fun lastSerial(): Int = SynapseNative.nativeLastRecallSerial()

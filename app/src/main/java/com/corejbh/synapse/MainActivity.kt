@@ -17,6 +17,7 @@ import androidx.core.content.ContextCompat
 import com.corejbh.synapse.bg.BgLearningService
 import com.corejbh.synapse.bg.BgLearningSwitch
 import com.corejbh.synapse.bg.NotificationStatus
+import com.corejbh.synapse.core.BgProgressBoard
 import com.corejbh.synapse.core.ChatStore
 import com.corejbh.synapse.core.NotificationAccess
 import com.corejbh.synapse.core.NotificationGate
@@ -25,6 +26,7 @@ import com.corejbh.synapse.ui.SplashHost
 import com.corejbh.synapse.ui.SynapseApp
 import com.corejbh.synapse.ui.SynapseBlack
 import com.corejbh.synapse.ui.SynapseTheme
+import com.corejbh.synapse.ui.setBackgroundLearning
 
 class MainActivity : ComponentActivity() {
 
@@ -33,6 +35,9 @@ class MainActivity : ComponentActivity() {
 
     /** True between launching the dialog and its result, so a second tap cannot stack dialogs. */
     private var permissionDialogUp = false
+
+    /** Learning is started once per activity, so a user who says no is not asked in a loop. */
+    private var triedLearning = false
 
     /** What to do once the user answers the dialog (`null` when no dialog is up). */
     private var pendingResult: ((Boolean) -> Unit)? = null
@@ -124,6 +129,25 @@ class MainActivity : ComponentActivity() {
             NotificationStatus.access.value == NotificationAccess.GRANTED
         ) {
             repostCard()
+        }
+    }
+
+    /**
+     * Opening the app is all it takes: learning starts by itself unless the user turned it
+     * off. The first time, that means the notification dialog comes up once, because the
+     * card that shows the service needs it. Blocked notifications are left alone here; the
+     * Lab row says what to do.
+     */
+    override fun onStart() {
+        super.onStart()
+        if (triedLearning || AppExit.isExit(intent)) return
+        triedLearning = true
+        NotificationStatus.refresh(this, this)
+        if (BgLearningSwitch.isAutomatic(this) &&
+            NotificationStatus.access.value != NotificationAccess.BLOCKED &&
+            !BgProgressBoard.state.value.learning
+        ) {
+            setBackgroundLearning(this, true, ::askForNotifications)
         }
     }
 

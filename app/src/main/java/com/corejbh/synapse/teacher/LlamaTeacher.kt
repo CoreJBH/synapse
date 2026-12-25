@@ -10,8 +10,8 @@ import java.io.File
 import java.util.concurrent.locks.ReentrantLock
 
 /**
- * The on-device teacher: Qwen 0.5B (a `.gguf` on the phone) judged through
- * llama.cpp, under the five-field GBNF grammar.
+ * The on-device model (a `.gguf` on the phone: Ternary Bonsai 2 2B since 0.9.0) run
+ * through llama.cpp, under the five-field GBNF grammar.
  *
  * Three properties matter more than the model:
  *
@@ -37,13 +37,13 @@ class LlamaTeacher(
     private val modelFile: () -> File?,
     private val health: TeacherHealth = TeacherHealth(),
     private val contextSize: Int = DEFAULT_CONTEXT_SIZE,
-    private val threads: Int = DEFAULT_THREADS,
+    private val threads: Int = CpuProfile.threads,
     private val maxTokens: Int = DEFAULT_MAX_TOKENS,
     private val temperature: Float = 0.3f,
     private val topP: Float = 0.95f,
 ) : TeacherEngine, ChatReplyModel {
 
-    override val name: String = "qwen-gguf"
+    override val name: String = "on-device-model"
 
     /**
      * v0.6.8 — two locks, so a Chat reply can never wait on a teacher judge:
@@ -183,6 +183,7 @@ class LlamaTeacher(
                     temperature = temperature,
                     topP = topP,
                     timeoutMs = timeoutMs,
+                    grammar = "",
                     stats = stats,
                 )
             }.getOrElse { t ->
@@ -191,6 +192,26 @@ class LlamaTeacher(
                 health.noteAnswer("reply failed: ${t.javaClass.simpleName}")
                 ""
             }
+        } finally {
+            generationGate.unlock()
+        }
+    }
+
+    /**
+     * One short text for the self-quiz, or null when the model could not write it.
+     *
+     * Unlike [tryReply] this loads the model when it has to and waits its turn, because
+     * nobody is waiting for the answer. Worker threads only.
+     */
+    fun write(prompt: String, grammar: String, maxTokens: Int, temperature: Float): String? {
+        generationGate.lock()
+        try {
+            val file = modelFile() ?: return null
+            if (!file.isFile || !runtime.available) return null
+            val session = synchronized(stateLock) { ensureLoadedLocked(file) } ?: return null
+            return runCatching {
+                runtime.reply(session, prompt, maxTokens, temperature, 0.8f, WRITE_TIMEOUT_MS, grammar, FloatArray(5))
+            }.getOrNull()?.takeIf { it.isNotBlank() }
         } finally {
             generationGate.unlock()
         }
@@ -280,18 +301,6 @@ class LlamaTeacher(
 
     companion object {
         /**
-         * v0.6.6 — four threads, not `cores - 1`.
-         *
-         * `[device-20261219-0220]` measured a 96,138 ms judge on a phone where
-         * `cores - 1` put 6–7 threads across every big and little core: a big
-         * core waits on the slowest little core for every matrix multiply, so
-         * adding threads made each token slower. Coradian (the app this engine
-         * comes from) runs its local model on 4 threads; the same cap is used
-         * here.
-         */
-        const val DEFAULT_THREADS = 4
-
-        /**
          * v0.6.6 — 512 tokens of context, was 2048.
          *
          * The teacher prompt is a short instruction plus three lines clipped to
@@ -304,12 +313,15 @@ class LlamaTeacher(
 
         /**
          * v0.6.6 — 96 tokens (was 128). The grammar closes the object before
-         * that, and `llama_jni.cpp` now stops the moment it does; this is only
+         * that, and `llama-jni/llama_jni.cpp` now stops the moment it does; this is only
          * the runaway bound.
          */
         const val DEFAULT_MAX_TOKENS = 96
 
         const val DEFAULT_BATCH = 256
+
+        /** A phone that needs longer than this for one question is too slow or too busy. */
+        const val WRITE_TIMEOUT_MS = 60_000
 
         /** Marker strings [LlamaRuntime.inspect] returns instead of an architecture. */
         val MARKERS = setOf(

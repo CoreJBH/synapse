@@ -527,6 +527,7 @@ fun setBackgroundLearning(
     val access = NotificationStatus.read(context, context as? Activity)
     when (BgTogglePolicy.decide(turnOn = on, access = access)) {
         ToggleAction.STOP -> {
+            BgLearningSwitch.setAutomatic(context, false)
             BgLearningSwitch.setEnabled(context, false)
             runCatching { context.startService(BgLearningService.intent(context, BgLearningService.ACTION_STOP)) }
         }
@@ -552,6 +553,7 @@ fun setBackgroundLearning(
 
 /** Start the service and persist the switch as on. */
 private fun startLearning(context: Context) {
+    BgLearningSwitch.setAutomatic(context, true)
     BgLearningSwitch.setEnabled(context, true)
     val started = runCatching {
         startForegroundService(context, BgLearningService.intent(context, BgLearningService.ACTION_START))

@@ -30,6 +30,12 @@ object SynapseNative {
 
     /** Memory network: memories, cap, synapses, cap, inputs, cap, events of the last recall, threshold ppm, forgotten. */
     external fun nativeNetStats(): IntArray
+
+    /** Strengthens memory [serial] for a question it missed; synapses changed, 0 = nothing to do. */
+    external fun nativeReinforce(serial: Int, cue: String): Int
+
+    /** Lets one memory go for good. */
+    external fun nativeForget(serial: Int): Boolean
     external fun nativeVectorPathNeon(): Int
     external fun nativeDotKernel(): String
     external fun nativeSerialize(): ByteArray?

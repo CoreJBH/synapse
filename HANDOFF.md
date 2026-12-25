@@ -41,17 +41,16 @@ The core is **offline by construction**: no score, no chat turn and no learning
 step reads or writes the network, and every number shown is one the C++ core
 computed on the device.
 
-Since v0.6.0 there **is** a language model, and it is local: an optional Qwen 0.5B
-`.gguf` the user puts on the phone is judged through llama.cpp on the CPU
-(§2i). With no model on the phone the deterministic rule-based teacher runs
-exactly as before — the badge says `on-device teacher (no cloud)` instead of
-`No LLM`, because that claim is no longer true.
+There is an optional language model, and it is local: Ternary Bonsai 2 2B through
+llama.cpp on the CPU (§5w; until 0.8.0 it was a Qwen 0.5B, §2i). It writes quiz
+questions and judges; with no model on the phone the deterministic rule-based teacher
+runs, and only the shipped questions are asked.
 
-Since v0.6.1 the app can also **fetch that one model itself** (§2j): Lab ① has a
-`Download Qwen 0.5B (469 MB)` button that pulls one pinned file from Hugging
-Face, verifies its SHA-256 and only then lets it become a model. That is the
-single reason `android.permission.INTERNET` is now in the manifest — no other
-code path opens a socket, and nothing about the user is sent with the request.
+Lab ① has the button that fetches that one pinned file from Hugging Face, verifies its
+SHA-256 and only then lets it become a model (§2j). That is the single reason
+`android.permission.INTERNET` is in the manifest: no other code path opens a socket
+(the study room of 0.7 and 0.8 is gone), and nothing about the user is sent with the
+request.
 
 ### Debug signing — one fixed key (v0.4.1-sync and later)
 
@@ -3054,6 +3053,92 @@ no longer read as `…합니까` (a question).
 **Battery drain and temperature were not measured**: this was built without a phone.
 The PC numbers show how much less is computed, not how many milliamps that is. Compare
 one night of `bg_learn.log` (`battTempC=`, `level=`) with one from 0.7.7.
+
+## 5w. v0.9.0 — it learns by itself, and the study room is gone (0.9.0)
+
+The owner asked for on-device AI that automates the learning, no more `학습방 동기화`, and
+nothing to do but leave the app running. §5o-§5u (the study room) are history: none of
+that code is left.
+
+### ① Why asking, and not repeating
+
+Teaching a memory its own sentence again changes nothing it is asked for. Asking it in other
+words, and strengthening only a miss, does. ParaKQC, test half, 6 held-out questions per
+fact, after 0 to 3 quiz questions per fact:
+
+| facts | before | 1 | 2 | 3 | invents, before → after |
+| --- | --- | --- | --- | --- | --- |
+| 32 | 93.5 % | 95.2 % | 96.4 % | 97.8 % | 4.0 → 4.0 % |
+| 128 | 74.3 % | 82.9 % | 86.5 % | 90.1 % | 4.4 → 6.8 % |
+| 250 | 64.4 % | 72.7 % | 79.1 % | 83.6 % | 4.8 → 6.4 % |
+
+**The quiz questions here were written by people.** A model's will be worse; how much is
+unmeasured. Reproduce with `recall_bench --quiz K` (`tools/recall_bench.sh`).
+
+- `AssocNet::reinforce(slot, cue)`: the cue's inputs that already reach the memory gain
+  `kNetWeightStep`, up to `kNetWeightMax`; missing ones grow at `kNetWeightNew`, except into
+  an input near habituation. `Engine::forget(serial)` drops one memory.
+- "Barely" (score < 1.25 × threshold) counts as a miss.
+
+### ② The loop — `core/SelfQuiz.kt` (Android-free), `SelfQuizRunner.kt`
+
+One step: take the due memory asked least → a question → recall → *right*: leave it 1, 3, 7,
+21, 60 days; *missed*: `reinforce`, then ask its earlier questions, and those of the memory
+that answered instead, again. If any of them broke, the snapshot is put back. Next question
+after an hour. A newer sentence about the same subject that answers is not a miss.
+
+- **Questions**: a shipped fact brings two or three. For the rest the model writes one
+  (`questionPrompt`), `usableQuestion` refuses anything that is not a question about that
+  sentence in its script, and the model must then say `예` that the sentence answers it. 12
+  refusals in a row rest the model for six hours.
+- **New facts**: only `assets/facts_ko.tsv`, 109 sentences in our own words (capitals,
+  element symbols, planets, SI units, one ocean), sources in its header. 30 a day, only
+  while there are fewer than 700 memories, and never about a subject the memory already has
+  something on, so a user's sentence is not displaced. The model never supplies a fact.
+  On the PC, 208 of the pack's 305 questions are answered right after teaching, 300 after
+  one round.
+- **When**: BURST only, asked again before every question. On the charger, runs of 30 while
+  something is due; on battery 6 an hour. The model is unloaded after a run on battery or
+  when nothing is due. One at a time with the teacher drain. The model is called outside
+  `CoreWorker`, so Chat never waits for it; a Chat turn in that time gets the recall reply
+  instead of the model's sentence.
+- **Record**: `files/self_quiz.tsv`; one `event=quiz` line per run in `bg_learn.log`; Lab ①;
+  the card says `정답률 82% · 다시 배움 14회` once something was asked.
+
+### ③ Nothing to press
+
+`MainActivity.onStart` turns background learning on once per launch while
+`BgLearningSwitch.isAutomatic`. The Lab switch and the card's Pause clear that, turning it on
+sets it, Exit leaves it alone. The first launch asks for the notification permission; if it is
+blocked nothing starts and the Lab row says why. Learning does not start after a reboot until
+the app is opened (`RECEIVE_BOOT_COMPLETED` went with the study room).
+
+### ④ The model — Ternary Bonsai 2 2B
+
+`prism-ml/Ternary-Bonsai-2-2B-gguf`, `Ternary-Bonsai-2-2B-Q2_0.gguf`, 546,689,504 bytes,
+pinned to a commit and a SHA-256 (`BonsaiModel`), Apache 2.0. Architecture `qwen35`, so
+prompts are ChatML with an empty thought (`skip_thinking`). An older Qwen 0.5B file stays
+where it is and still judges, but `BonsaiModel.writes` keeps it from writing questions.
+
+The engine is its own CMake project, `cpp/llama-jni/`, built three times (base, dot product,
+i8mm), and `CpuProfile` picks one at run time, as in Coradian. The i8mm kernel for this
+model's Q2_0 blocks is Coradian's; under qemu it agrees with the plain one to 2.0e-7. At most
+three threads.
+
+### ⑤ What the first start removes — `LeftBehind`
+
+The study room's server key and room id (blanked from the prefs), `learning_room.json`, job
+4105, and the five example sentences the old loop taught, unless the user said one of them.
+
+### Owed on the phone
+
+**The model has not been run.** Not measured: whether its Korean questions are any good, its
+speed, heat and battery cost. Look at `event=quiz` lines (`right=`, `undone=`), `battTempC=`
+and `level=` over one night on the charger and one off it.
+
+Known limit: the network matches characters, so a question about something not in memory
+but worded like the pack comes close to an answer ("제논 원소 기호가 뭐야?" scores 401,582
+against a threshold of 404,263). Some of those will get through with a wrong element.
 
 ---
 

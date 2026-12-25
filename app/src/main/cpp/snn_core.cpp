@@ -479,6 +479,25 @@ int Engine::teach(const char* utf8) {
   return slot + 1;
 }
 
+int Engine::reinforce(int serial, const char* cue) {
+  if (!learningEnabled_) return 0;
+  const int changed = net_.reinforce(serial - 1, cue);
+  if (changed == 0) return 0;
+  ++learnOps_;
+  ltp_ = satAdd64(ltp_, changed);
+  timestep_ = satAdd64(timestep_, changed);
+  seqId_ = satAdd64(seqId_, changed);
+  return changed;
+}
+
+bool Engine::forget(int serial) {
+  if (!net_.occupied(serial - 1)) return false;
+  net_.forget(serial - 1);
+  timestep_ = satAdd64(timestep_, 1);
+  seqId_ = satAdd64(seqId_, 1);
+  return true;
+}
+
 int Engine::recall(const char* utf8) {
   const NetRecall r = net_.recall(utf8);
   ++recallOps_;

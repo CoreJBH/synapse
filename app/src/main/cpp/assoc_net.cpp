@@ -320,8 +320,8 @@ int AssocNet::teach(const char* utf8, int32_t* grown, int32_t* depressed) {
     forget(pickVictim());
     ++forgotten_;
   }
-  if (inputUsed_ + sp.count > kNetInputCap - kNetInputCap / 8) rebuildInputs();
-  while (inputUsed_ + sp.count > kNetInputCap - kNetInputCap / 8) {
+  if (inputsCrowded(sp.count)) rebuildInputs();
+  while (inputsCrowded(sp.count)) {
     forget(pickVictim());
     ++forgotten_;
     rebuildInputs();
@@ -342,6 +342,35 @@ int AssocNet::teach(const char* utf8, int32_t* grown, int32_t* depressed) {
     if (grown) ++*grown;
   }
   return slot;
+}
+
+int AssocNet::reinforce(int slot, const char* cue) {
+  if (!occupied(slot) || !cue) return 0;
+  NetSpikes sp;
+  spikesOf(cue, sp);
+  if (inputsCrowded(sp.count)) rebuildInputs();
+  if (sp.count == 0 || inputsCrowded(sp.count)) return 0;
+  int changed = 0;
+  for (int i = 0; i < sp.count; ++i) {
+    const int input = addInput(sp.key[i]);
+    const int32_t gain = gains().g[in_[input].fan];
+    int s = in_[input].head;
+    while (s && syn_[s].mem != slot) s = syn_[s].nextOut;
+    if (s) {
+      const int64_t w = syn_[s].w;
+      const int64_t to = w + kNetWeightStep < kNetWeightMax ? w + kNetWeightStep : kNetWeightMax;
+      if (to == w) continue;
+      mem_[slot].norm2 += (to * to - w * w) * gain;
+      syn_[s].w = (uint16_t)to;
+      ++changed;
+    } else if (in_[input].fan < kNetHabituate) {
+      // An input that already drives this many memories would fall silent.
+      if (!connect(input, slot, kNetWeightNew)) break;
+      ++changed;
+    }
+  }
+  if (changed > 0) ++clock_;
+  return changed;
 }
 
 NetRecall AssocNet::recall(const char* utf8) const {

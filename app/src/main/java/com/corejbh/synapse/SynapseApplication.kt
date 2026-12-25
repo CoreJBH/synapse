@@ -6,19 +6,20 @@ import com.corejbh.synapse.core.ChatStore
 import com.corejbh.synapse.core.CoreWorker
 import com.corejbh.synapse.core.DeviceIds
 import com.corejbh.synapse.core.EvalFact
+import com.corejbh.synapse.core.FactPack
 import com.corejbh.synapse.core.FileStateStore
-import com.corejbh.synapse.core.HttpLearningRoomFetcher
-import com.corejbh.synapse.core.HttpLearningRoomPoster
-import com.corejbh.synapse.core.LearningRoomManager
-import com.corejbh.synapse.core.LearningRoomStore
-import com.corejbh.synapse.core.LearningRoomSyncer
 import com.corejbh.synapse.core.LearningScoreManager
 import com.corejbh.synapse.core.LearningScoreStore
+import com.corejbh.synapse.core.LeftBehind
 import com.corejbh.synapse.core.LlamaBlindGrader
 import com.corejbh.synapse.core.PrefsKV
+import com.corejbh.synapse.core.QuizStore
+import com.corejbh.synapse.core.QuizWriter
+import com.corejbh.synapse.core.SelfQuiz
+import com.corejbh.synapse.core.SelfQuizBoard
 import com.corejbh.synapse.core.SynapseCore
 import com.corejbh.synapse.core.SynapseEvalProbeCore
-import com.corejbh.synapse.core.SynapseLearningRoomEngine
+import com.corejbh.synapse.core.SynapseQuizCore
 import com.corejbh.synapse.core.SynapseTeacherCore
 import com.corejbh.synapse.core.ConfidenceCalibrator
 import com.corejbh.synapse.core.TeacherBridge
@@ -28,7 +29,7 @@ import com.corejbh.synapse.core.ThermalSample
 import com.corejbh.synapse.core.chatReplyStrings
 import com.corejbh.synapse.core.chatSendStrings
 import com.corejbh.synapse.core.chatTurnRunner
-import com.corejbh.synapse.bg.LearningRoomSyncJob
+import com.corejbh.synapse.teacher.BonsaiModel
 import com.corejbh.synapse.teacher.FallbackTeacher
 import com.corejbh.synapse.teacher.JniLlamaRuntime
 import com.corejbh.synapse.teacher.LlamaTeacher
@@ -130,19 +131,15 @@ class SynapseApplication : Application() {
     lateinit var learningScore: LearningScoreManager
         private set
 
-    /**
-     * v0.7.1 — `Synapse 학습방` (`GRP·rmxtxmsjt34`) connection: the server key
-     * lives only in the app-private prefs (entered through Lab), the cursor and
-     * learned ids in `learning_room.json`. Manual from Lab; v0.7.4: automatic from
-     * BgLearningService and the 15-minute OS JobScheduler job every 5 minutes
-     * (screen on/off and charging no longer matter), with backoff after a failure.
-     */
-    lateinit var learningRoom: LearningRoomManager
+    /** Asks its own memories questions and relearns what it missed (0.9.0). */
+    lateinit var selfQuiz: SelfQuiz
         private set
 
-    private val scoreScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    /** The model that writes those questions, or null while the phone has none that can. */
+    fun quizWriter(): QuizWriter? =
+        if (BonsaiModel.writes(teacherModels.resolve())) QuizWriter(teacherEngine::write) else null
 
-    private val roomScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val scoreScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     private val chatScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
@@ -154,7 +151,7 @@ class SynapseApplication : Application() {
         worker = CoreWorker(core)
         deviceIds = DeviceIds(kv)
 
-        // The on-device teacher: Qwen 0.5B (a GGUF in files/models) judged through
+        // The on-device model: Bonsai 2 2B (a GGUF in files/models), run through
         // Synapse's own llama.cpp, with the deterministic teacher as the fallback
         // when there is no model, the engine is missing, or a load fails.
         teacherModels = TeacherModelLibrary(applicationContext, kv)
@@ -206,35 +203,19 @@ class SynapseApplication : Application() {
             runCatching { learningScore.maybeRunBaseline() }
         }
 
-        // v0.7.1 — Synapse 학습방: atomic cursor + id ledger in
-        // learning_room.json; the engine adapter teaches inside one CoreWorker
-        // section per item; the server key is never a constant and never logged.
-        val roomStore = LearningRoomStore(File(filesDir, "learning_room.json"))
-        learningRoom = LearningRoomManager(
-            kv = kv,
-            store = roomStore,
-            syncer = LearningRoomSyncer(
-                store = roomStore,
-                engine = SynapseLearningRoomEngine(worker, teacher),
-            ),
-            fetcher = HttpLearningRoomFetcher(),
-            scope = roomScope,
-            // v0.7.5 — the closed-loop `[SYNAPSE-REPORT]` POST (who Stein, pending
-            // until accepted) and the short per-install device id it carries.
-            poster = HttpLearningRoomPoster(),
-            deviceShortId = { DeviceIds.shortId(deviceIds.deviceId()) },
-            // v0.7.4 — a stored key registers the 15-minute OS JobScheduler job;
-            // clearing the key cancels it.
-            onKeyStateChanged = { has ->
-                if (has) LearningRoomSyncJob.schedule(this) else LearningRoomSyncJob.cancel(this)
-            },
+        // 0.9.0 — learning by itself: the shipped facts, the questions and the relearning.
+        // The service decides when; without a model only the shipped questions are asked.
+        selfQuiz = SelfQuiz(
+            store = QuizStore(File(filesDir, "self_quiz.tsv")),
+            pack = runCatching {
+                FactPack.parse(assets.open(FactPack.ASSET).bufferedReader().use { it.readText() })
+            }.getOrDefault(emptyList()),
+            section = { block -> worker.withCore { block(SynapseQuizCore(it, teacher)) } },
+            onStats = SelfQuizBoard::stats,
         )
-        // v0.7.4 — app start: register the OS 15-minute job when a key is stored,
-        // and offer one background sync right away so new room posts are collected
-        // even with BgLearningService off (the 5-minute/backoff schedule still applies).
-        if (learningRoom.hasKey) {
-            LearningRoomSyncJob.schedule(this)
-            runCatching { learningRoom.maybeBackgroundSync(charging = false, idle = false) }
+        scoreScope.launch {
+            LeftBehind.removeStudyRoom(applicationContext)
+            runCatching { worker.withCore { LeftBehind.forgetExamples(applicationContext, it, teacher) } }
         }
 
         // v0.6.9: Chat sends run on the application scope and write to ChatStore
@@ -251,7 +232,6 @@ class SynapseApplication : Application() {
 
     override fun onTerminate() {
         scoreScope.cancel()
-        roomScope.cancel()
         super.onTerminate()
     }
 

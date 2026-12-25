@@ -7,7 +7,7 @@ import com.corejbh.synapse.teacher.DownloadTransport
 import com.corejbh.synapse.teacher.LlamaRuntime
 import com.corejbh.synapse.teacher.LlamaTeacher
 import com.corejbh.synapse.teacher.ModelArtifact
-import com.corejbh.synapse.teacher.QwenModel
+import com.corejbh.synapse.teacher.BonsaiModel
 import com.corejbh.synapse.teacher.Sha256
 import com.corejbh.synapse.teacher.TeacherEngineState
 import com.corejbh.synapse.teacher.TeacherHealth
@@ -478,28 +478,28 @@ class TeacherModelDownloadTest {
         }
     }
 
-    // ----------------------------------------------- ⑥ the published Qwen file
+    // --------------------------------------------- ⑥ the published Bonsai file
 
     @Test
-    fun theQwenArtifactIsThePublishedFile() {
-        val artifact = QwenModel.artifact
-        assertEquals("qwen2.5-0.5b-instruct-q4_k_m.gguf", artifact.fileName)
-        assertEquals("qwen2.5-0.5b-instruct-q4_k_m.gguf.part", artifact.partName)
-        assertEquals(491_400_032L, artifact.sizeBytes)
+    fun theBonsaiArtifactIsThePublishedFile() {
+        val artifact = BonsaiModel.artifact
+        assertEquals("Ternary-Bonsai-2-2B-Q2_0.gguf", artifact.fileName)
+        assertEquals(546_689_504L, artifact.sizeBytes)
+        assertEquals("c2893fa6f951daee8b7263d5f49b455e57989ef56417a22125b03566dc560650", artifact.sha256)
         assertEquals(
-            "74a4da8c9fdbcd15bd1f6d01d621410d31c6fc00986f5eb687824e7b93d7a9db",
-            artifact.sha256,
+            "pinned to the commit the digest describes",
+            "https://huggingface.co/prism-ml/Ternary-Bonsai-2-2B-gguf/resolve/" +
+                "683f7be2629342a50987627b40881e54761a2430/Ternary-Bonsai-2-2B-Q2_0.gguf",
+            artifact.url,
         )
-        assertEquals(64, artifact.sha256.length)
-        assertTrue(artifact.sha256.all { it in "0123456789abcdef" })
-        assertTrue(
-            artifact.url.startsWith(
-                "https://huggingface.co/Qwen/Qwen2.5-0.5B-Instruct-GGUF/resolve/"
-            )
-        )
-        assertTrue("the URL is pinned to the commit the digest describes", artifact.url.contains(QwenModel.REVISION))
-        assertTrue(artifact.url.endsWith("/qwen2.5-0.5b-instruct-q4_k_m.gguf"))
-        assertEquals("469 MB", artifact.sizeLabel)
+        assertEquals("521 MB", artifact.sizeLabel)
+    }
+
+    @Test
+    fun onlyBonsaiIsTrustedToWriteQuestions() {
+        assertTrue(BonsaiModel.writes(File("/m/Ternary-Bonsai-2-2B-Q2_0.gguf")))
+        assertFalse(BonsaiModel.writes(File("/m/qwen2.5-0.5b-instruct-q4_k_m.gguf")))
+        assertFalse(BonsaiModel.writes(null))
     }
 
     @Test

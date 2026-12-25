@@ -1,9 +1,9 @@
 package com.corejbh.synapse.teacher
 
 /**
- * The one JNI class of `libsynapse_llama.so`.
+ * The one JNI class of `libsynapse_llama*.so`.
  *
- * Names match `app/src/main/cpp/llama_jni.cpp` exactly
+ * Names match `app/src/main/cpp/llama-jni/llama_jni.cpp` exactly
  * (`Java_com_corejbh_synapse_teacher_NativeLlama_*`). The library is Synapse's
  * own copy of Coradian's llama.cpp v1.1.1 engine, built into its own `.so` so a
  * phone without a model never loads it.
@@ -14,12 +14,21 @@ package com.corejbh.synapse.teacher
  */
 object NativeLlama {
 
-    val loaded: Boolean = try {
-        System.loadLibrary("synapse_llama")
-        true
-    } catch (t: Throwable) {
-        false
+    /**
+     * The build of the engine this phone runs, or null when none could be loaded. The
+     * best one its processor supports is tried first, and exactly one is loaded: they
+     * export the same names.
+     */
+    val engine: CpuProfile.Engine? = CpuProfile.engines.firstOrNull { build ->
+        try {
+            System.loadLibrary(build.library)
+            true
+        } catch (t: Throwable) {
+            false
+        }
     }
+
+    val loaded: Boolean get() = engine != null
 
     fun backendInit() {
         if (loaded) nativeBackendInit()
@@ -60,7 +69,7 @@ object NativeLlama {
     }
 
     /**
-     * v0.6.8 — one short free-form reply for Chat (no grammar). `stats` receives
+     * v0.6.8 — one short free-form reply for Chat (no grammar unless [grammar] holds one). `stats` receives
      * `[generatedTokens, NaN, elapsedMs, NaN, 0]`. Returns "" when the session is
      * busy with a judge (`ENGINE_BUSY`), times out (`REPLY_TIMEOUT`) or fails.
      */
@@ -71,9 +80,10 @@ object NativeLlama {
         temperature: Float,
         topP: Float,
         timeoutMs: Int,
+        grammar: String,
         stats: FloatArray,
     ): String = if (loaded) {
-        nativeReply(handle, prompt, maxTokens, temperature, topP, timeoutMs, stats)
+        nativeReply(handle, prompt, maxTokens, temperature, topP, timeoutMs, grammar, stats)
     } else {
         ""
     }
@@ -102,6 +112,7 @@ object NativeLlama {
         temperature: Float,
         topP: Float,
         timeoutMs: Int,
+        grammar: String,
         stats: FloatArray,
     ): String
 }

@@ -20,30 +20,18 @@ import java.security.MessageDigest
  * The model the Lab's download button fetches, published by the model's own
  * repository.
  *
- * Exactly one file is fetched, and it is the one the engine was built against:
- * Qwen2.5-0.5B-Instruct, Q4_K_M quantisation, from Hugging Face's official
- * `Qwen` organisation. Nothing is searched, ranked or chosen at runtime — a
- * download that could fetch any repository would be a way to put arbitrary
- * weights on the phone, and the Lab's job is to put *this* model there without a
- * browser.
+ * Exactly one file is fetched: Ternary Bonsai 2 2B in the one format the vendored
+ * llama.cpp runs (Q2_0). Nothing is searched, ranked or chosen at runtime — a download
+ * that could fetch any repository would be a way to put arbitrary weights on the phone.
  *
- * The three numbers are not guesses. On 2026-12-18 they were read from the
- * repository itself and then re-measured from the bytes:
- *
- *  * `sizeBytes` — `siblings[].size` in
- *    `https://huggingface.co/api/models/Qwen/Qwen2.5-0.5B-Instruct-GGUF?blobs=true`
- *    and the `x-linked-size` header of the `resolve` URL: **491,400,032**.
- *  * `sha256` — the `x-linked-etag` header of the same URL (Hugging Face serves
- *    an LFS file's SHA-256 there), and the digest of the whole file downloaded
- *    once and hashed locally: **74a4da8c…d7a9db**. The two agree.
- *  * `revision` — `x-repo-commit` at the same moment, pinned into [url] so the
- *    bytes behind this checksum cannot change under it (a `main` URL would move
- *    when the repository is updated, and then the SHA-256 would refuse a file
- *    that is in fact the model's current one).
+ * Read on 2026-12-25 from the repository of its makers, prism-ml: the file's Git LFS
+ * pointer gives the size and the SHA-256, and their `SHA256SUMS` gives the same digest.
+ * The URL is pinned to that commit, so a re-upload cannot change what the checksum
+ * describes. Apache 2.0, made from Qwen3.5-2B.
  *
  * `TeacherModelDownloadTest` asserts the shape of these constants, so a typo in
  * a 64-character digest is a test failure rather than a phone that downloads
- * 491 MB and discards it.
+ * 547 MB and discards it.
  */
 data class ModelArtifact(
     /** Name the file takes in `files/models` — the name Coradian's shop uses too. */
@@ -60,29 +48,27 @@ data class ModelArtifact(
     /** `<name>.part` — the temporary file the bytes land in first. */
     val partName: String get() = "$fileName.part"
 
-    /** `469 MB`, for a button label. */
+    /** `521 MB`, for a button label. */
     val sizeLabel: String get() = describeBytes(sizeBytes)
 }
 
 /** The one published model the Lab can fetch. */
-object QwenModel {
+object BonsaiModel {
 
-    const val REPO = "Qwen/Qwen2.5-0.5B-Instruct-GGUF"
-    const val REVISION = "9217f5db79a29953eb74d5343926648285ec7e67"
-    const val FILE_NAME = "qwen2.5-0.5b-instruct-q4_k_m.gguf"
+    const val REPO = "prism-ml/Ternary-Bonsai-2-2B-gguf"
+    const val REVISION = "683f7be2629342a50987627b40881e54761a2430"
+    const val FILE_NAME = "Ternary-Bonsai-2-2B-Q2_0.gguf"
 
-    /**
-     * Measured on 2026-12-18 — see [ModelArtifact]'s note. Pinned to [REVISION],
-     * so a re-upload on `main` cannot silently change what this checksum
-     * describes.
-     */
     val artifact: ModelArtifact = ModelArtifact(
         fileName = FILE_NAME,
         url = "https://huggingface.co/$REPO/resolve/$REVISION/$FILE_NAME",
-        sizeBytes = 491_400_032L,
-        sha256 = "74a4da8c9fdbcd15bd1f6d01d621410d31c6fc00986f5eb687824e7b93d7a9db",
+        sizeBytes = 546_689_504L,
+        sha256 = "c2893fa6f951daee8b7263d5f49b455e57989ef56417a22125b03566dc560650",
         revision = REVISION,
     )
+
+    /** Can this file write questions? The 0.5B model of older versions cannot be trusted to. */
+    fun writes(file: File?): Boolean = file != null && file.name.contains("bonsai", ignoreCase = true)
 }
 
 /** `491_400_032` → `469 MB`; whole megabytes for a bar, a tenth for gigabytes. */
@@ -129,7 +115,7 @@ interface DownloadConnection {
 class UrlTransport(
     private val connectTimeoutMs: Int = 20_000,
     private val readTimeoutMs: Int = 60_000,
-    private val userAgent: String = "Synapse/0.6.1 (on-device model download)",
+    private val userAgent: String = "Synapse/0.9.0 (on-device model download)",
 ) : DownloadTransport {
 
     override fun open(url: String): DownloadConnection {
@@ -277,14 +263,14 @@ sealed interface DownloadState {
 // ------------------------------------------------------------------ downloader
 
 /**
- * Downloads [QwenModel.artifact] into the app's model folder, the way Coradian's
+ * Downloads [BonsaiModel.artifact] into the app's model folder, the way Coradian's
  * shop does — with the one thing the shop left out: the checksum.
  *
  * The order is the point of the class, and every step is a test:
  *
  *  1. **Already there?** A file with the model's name, its exact length *and* its
  *     SHA-256 is adopted without a request (`reused = true`), so pressing the
- *     button twice does not fetch 469 MB again.
+ *     button twice does not fetch 521 MB again.
  *  2. **Room on the phone?** [availableSpace] is asked before the first byte; a
  *     download that cannot fit is refused with [DownloadErrorKind.DISK] instead
  *     of filling the phone.
@@ -326,7 +312,7 @@ class TeacherModelDownloader(
 
     @Suppress("TooGenericExceptionCaught")
     suspend fun download(
-        artifact: ModelArtifact = QwenModel.artifact,
+        artifact: ModelArtifact = BonsaiModel.artifact,
         onState: (DownloadState) -> Unit = {},
     ): DownloadState = withContext(Dispatchers.IO) {
         synchronized(lock) {

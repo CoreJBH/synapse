@@ -888,7 +888,7 @@ class LearningScoreTest {
         assertTrue(src.contains("withScore(detail)"))
         assertTrue(src.contains("LearningScoreBoard.observer = scoreObserver"))
         assertTrue(src.contains("LearningScoreBoard.observer === scoreObserver"))
-        assertTrue(src.contains("private fun refreshCardScore()"))
+        assertTrue(src.contains("private fun refreshCard()"))
         assertTrue(src.contains("learningScore.afterWakeSleepCycle("))
         assertTrue(src.contains("charging = sample.charging"))
         assertTrue(src.contains("idle = !sample.screenOn"))
@@ -925,10 +925,10 @@ class LearningScoreTest {
     }
 
     @Test
-    fun versionIsBumpedTo080() {
+    fun versionIsBumpedTo090() {
         val gradle = File("build.gradle.kts").readText()
-        assertTrue(gradle.contains("versionCode = 31"))
-        assertTrue(gradle.contains("versionName = \"0.8.0\""))
+        assertTrue(gradle.contains("versionCode = 32"))
+        assertTrue(gradle.contains("versionName = \"0.9.0\""))
     }
 
     @Test

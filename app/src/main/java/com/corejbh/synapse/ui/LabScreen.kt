@@ -9,7 +9,6 @@ import android.os.PowerManager
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -28,7 +27,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Text
@@ -42,12 +40,9 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
-import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.corejbh.synapse.AutoRunHost
@@ -59,20 +54,20 @@ import com.corejbh.synapse.core.EngineMutations
 import com.corejbh.synapse.core.FileStateStore
 import com.corejbh.synapse.core.Fixtures
 import com.corejbh.synapse.core.GateResult
-import com.corejbh.synapse.core.LearningRoomBoard
-import com.corejbh.synapse.core.LearningRoomManager
 import com.corejbh.synapse.core.LearningScoreBoard
 import com.corejbh.synapse.core.LearningScoreFormat
 import com.corejbh.synapse.core.LearningScoreManager
 import com.corejbh.synapse.core.LearningScoreSchema
 import com.corejbh.synapse.core.LearningSubScore
+import com.corejbh.synapse.core.QuizStep
+import com.corejbh.synapse.core.SelfQuizBoard
 import com.corejbh.synapse.core.SynapseCore
 import com.corejbh.synapse.core.TeacherBridge
 import com.corejbh.synapse.core.TeacherLiveStatus
 import com.corejbh.synapse.core.formatTempC
 import com.corejbh.synapse.teacher.DownloadErrorKind
 import com.corejbh.synapse.teacher.DownloadState
-import com.corejbh.synapse.teacher.QwenModel
+import com.corejbh.synapse.teacher.BonsaiModel
 import com.corejbh.synapse.teacher.TeacherEngineState
 import com.corejbh.synapse.teacher.describeBytes
 import kotlinx.coroutines.Dispatchers
@@ -98,13 +93,14 @@ private class BenchUi {
 }
 
 /**
- * The one Lab screen: four numbered cards on a single scroll.
+ * The one Lab screen: five numbered cards on a single scroll.
  *
- *  ① Auto Run & background learning
- *  ② Brain state summary (raw registers behind the expand row)
- *  ③ Bench & gates (the old Bench tab and the old Lab tab merged — one of each
+ *  ① Learning by itself: the self-quiz numbers, and the model that writes questions
+ *  ② Auto Run & background learning
+ *  ③ Brain state summary (raw registers behind the expand row)
+ *  ④ Bench & gates (the old Bench tab and the old Lab tab merged — one of each
  *     control, no duplicates)
- *  ④ Two-phone sync (SYNSYNC1)
+ *  ⑤ Two-phone sync (SYNSYNC1)
  *
  * Brain, Bench and Auto Run are no longer destinations of their own.
  */
@@ -115,7 +111,6 @@ fun LabScreen(
     autoRun: AutoRunHost,
     teacher: TeacherBridge,
     learningScore: LearningScoreManager,
-    learningRoom: LearningRoomManager,
     deviceId: String,
     onAutoRun: () -> Unit,
     onOpenDrawer: () -> Unit,
@@ -280,9 +275,20 @@ fun LabScreen(
                 LearningScoreCard(manager = learningScore)
             }
 
-            // ---------------------------------------------- ① Auto Run + BGL
+            // ------------------------------------------ ① Learning by itself
             LabCard(
                 index = "01",
+                title = stringResource(R.string.self_quiz_title),
+                subtitle = stringResource(R.string.self_quiz_sub),
+            ) {
+                SelfQuizPanel(core = core, pulse = pulse)
+                Spacer(Modifier.height(14.dp))
+                TeacherBlock(teacher = teacher, worker = worker, pulse = pulse)
+            }
+
+            // ---------------------------------------------- ② Auto Run + BGL
+            LabCard(
+                index = "02",
                 title = stringResource(R.string.lab_card_auto_run),
                 subtitle = stringResource(R.string.auto_run_subtitle),
             ) {
@@ -297,13 +303,11 @@ fun LabScreen(
                     ),
                     onRequestNotifications = onRequestNotifications,
                 )
-                Spacer(Modifier.height(14.dp))
-                TeacherBlock(teacher = teacher, worker = worker, pulse = pulse)
             }
 
-            // ------------------------------------------------- ② Brain state
+            // ------------------------------------------------- ③ Brain state
             LabCard(
-                index = "02",
+                index = "03",
                 title = stringResource(R.string.lab_card_brain),
                 subtitle = stringResource(R.string.lab_card_brain_sub),
             ) {
@@ -317,9 +321,9 @@ fun LabScreen(
                 )
             }
 
-            // ---------------------------------------------- ③ Bench & gates
+            // ---------------------------------------------- ④ Bench & gates
             LabCard(
-                index = "03",
+                index = "04",
                 title = stringResource(R.string.lab_card_bench),
                 subtitle = stringResource(R.string.lab_card_bench_sub),
             ) {
@@ -629,7 +633,7 @@ fun LabScreen(
 
             // ------------------------------------------------------ ④ Sync
             LabCard(
-                index = "04",
+                index = "05",
                 title = stringResource(R.string.sync_title),
                 // The sync block prints the device id and its own one-line
                 // explanation, so the card header keeps only the title.
@@ -642,15 +646,6 @@ fun LabScreen(
                     deviceId = deviceId,
                     fileStore = store,
                 )
-            }
-
-            // ------------------------------------------------ ⑤ 학습방
-            LabCard(
-                index = "05",
-                title = stringResource(R.string.learning_room_title),
-                subtitle = stringResource(R.string.learning_room_sub),
-            ) {
-                LearningRoomCard(manager = learningRoom)
             }
 
             Spacer(Modifier.height(24.dp))
@@ -751,128 +746,6 @@ private fun LearningScoreCard(manager: LearningScoreManager) {
     }
 }
 
-@Composable
-private fun LearningRoomCard(manager: LearningRoomManager) {
-    val scope = rememberCoroutineScope()
-    val ui by LearningRoomBoard.state.collectAsState()
-    // The key field is write-only: it is never prefilled from the stored value,
-    // masked while typed, and cleared after Save. Only `hasKey` is shown.
-    var keyInput by remember { mutableStateOf("") }
-    var roomInput by remember { mutableStateOf(ui.roomId) }
-    LaunchedEffect(ui.roomId) {
-        if (roomInput.isBlank()) roomInput = ui.roomId
-    }
-
-    SectionLabel(stringResource(R.string.learning_room_key))
-    Box(
-        Modifier
-            .fillMaxWidth()
-            .border(1.dp, SynapseCyanDim, RoundedCornerShape(8.dp))
-            .padding(horizontal = 10.dp, vertical = 8.dp),
-    ) {
-        if (keyInput.isEmpty()) {
-            Text(
-                stringResource(R.string.learning_room_key_hint),
-                color = SynapseMuted,
-                fontSize = 11.sp,
-            )
-        }
-        BasicTextField(
-            value = keyInput,
-            onValueChange = { keyInput = it },
-            singleLine = true,
-            visualTransformation = PasswordVisualTransformation(),
-            textStyle = TextStyle(color = SynapseText, fontSize = 12.sp, fontFamily = FontFamily.Monospace),
-            cursorBrush = SolidColor(SynapseCyan),
-            modifier = Modifier.fillMaxWidth(),
-        )
-    }
-    KeyValueRow(
-        stringResource(R.string.learning_room_key_state),
-        if (ui.hasKey) stringResource(R.string.learning_room_key_saved_len, ui.keyLength)
-        else stringResource(R.string.learning_room_key_missing),
-        !ui.hasKey,
-    )
-
-    Spacer(Modifier.height(8.dp))
-    SectionLabel(stringResource(R.string.learning_room_room_id))
-    Box(
-        Modifier
-            .fillMaxWidth()
-            .border(1.dp, SynapseCyanDim, RoundedCornerShape(8.dp))
-            .padding(horizontal = 10.dp, vertical = 8.dp),
-    ) {
-        if (roomInput.isEmpty()) {
-            Text(
-                stringResource(R.string.learning_room_room_hint),
-                color = SynapseMuted,
-                fontSize = 11.sp,
-            )
-        }
-        BasicTextField(
-            value = roomInput,
-            onValueChange = { roomInput = it },
-            singleLine = true,
-            textStyle = TextStyle(color = SynapseText, fontSize = 12.sp, fontFamily = FontFamily.Monospace),
-            cursorBrush = SolidColor(SynapseCyan),
-            modifier = Modifier.fillMaxWidth(),
-        )
-    }
-
-    Spacer(Modifier.height(10.dp))
-    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        LabButton(stringResource(R.string.learning_room_save)) {
-            if (keyInput.isNotBlank()) {
-                manager.saveServerKey(keyInput)
-                keyInput = ""
-            }
-            if (roomInput.isNotBlank()) manager.saveRoomId(roomInput)
-        }
-        LabButton(
-            if (ui.syncing) stringResource(R.string.learning_room_syncing)
-            else stringResource(R.string.learning_room_sync),
-            enabled = !ui.syncing,
-        ) {
-            scope.launch { manager.syncNow() }
-        }
-    }
-
-    Spacer(Modifier.height(8.dp))
-    KeyValueRow(stringResource(R.string.learning_room_room_id), ui.roomId)
-    KeyValueRow(
-        stringResource(R.string.learning_room_last_sync),
-        if (ui.lastAttemptAtMs <= 0L) stringResource(R.string.learning_room_never)
-        else formatClock(ui.lastAttemptAtMs),
-    )
-    KeyValueRow(
-        stringResource(R.string.learning_room_learned),
-        "${ui.lastLearned} · total ${ui.totalLearned}",
-    )
-    KeyValueRow(stringResource(R.string.learning_room_skipped), "${ui.lastSkipped}")
-    KeyValueRow(
-        stringResource(R.string.learning_room_status),
-        if (ui.lastError.isEmpty()) stringResource(R.string.learning_room_ok) else ui.lastError,
-        ui.lastError.isNotEmpty(),
-    )
-    // v0.7.5 — the [SYNAPSE-REPORT] POST state: pending (+ last error), sent at
-    // HH:mm, or the last error; the report body is persisted until the POST is
-    // accepted so a failed one shows `대기 중 · <error>` and retries next sync.
-    val reportValue = when {
-        ui.hasPendingReport -> listOfNotNull(
-            stringResource(R.string.learning_room_report_pending),
-            ui.lastReportError.takeIf { it.isNotEmpty() },
-        ).joinToString(" · ")
-        ui.lastReportError.isNotEmpty() -> ui.lastReportError
-        ui.lastReportAtMs > 0L -> stringResource(R.string.learning_room_report_sent, formatClock(ui.lastReportAtMs))
-        else -> stringResource(R.string.learning_room_never)
-    }
-    KeyValueRow(
-        stringResource(R.string.learning_room_report_label),
-        reportValue,
-        ui.hasPendingReport || ui.lastReportError.isNotEmpty(),
-    )
-}
-
 /** Local HH:mm for a record timestamp (records are wall-clock ms). */
 private fun formatClock(ms: Long): String {
     if (ms <= 0L) return "—"
@@ -913,7 +786,7 @@ private fun TeacherBlock(teacher: TeacherBridge, worker: CoreWorker, pulse: Int)
         // v0.6.3 ANR fix: never read teacher state on the main thread. status() is
         // lock-free now (it reads an atomic snapshot), but the refresh also touches
         // the store/queue/telemetry locks for an instant — on Dispatchers.Default
-        // the frame loop stays clear even while a Qwen judge runs in the background.
+        // the frame loop stays clear even while the model judges in the background.
         val label = withContext(Dispatchers.Default) {
             live.refresh()
             app.teacherHealth.label()
@@ -955,7 +828,7 @@ private fun TeacherBlock(teacher: TeacherBridge, worker: CoreWorker, pulse: Int)
      * Kaya QA (v0.6.2): a model on the phone is not a teacher that *runs*.
      *
      * `TeacherMemoryStore.enabled` defaults to `false` (kept that way for the unit
-     * tests), so a phone that downloaded 469 MB or imported a `.gguf` still queued
+     * tests), so a phone that downloaded 521 MB or imported a `.gguf` still queued
      * nothing: `pending 0`, no latency, no applied — which is exactly the frozen
      * picture JBH reported, only for a different reason. Reaching a model is the
      * user asking for it to be used, so the switch goes on here — in the one place
@@ -974,7 +847,7 @@ private fun TeacherBlock(teacher: TeacherBridge, worker: CoreWorker, pulse: Int)
      * the engine controls cannot start a second writer; the downloader reports
      * each state into `download` (it runs on `Dispatchers.IO`, and Compose state
      * accepts a write from that thread); and the engine load after a completed
-     * download happens here, on IO, because it mmaps 469 MB — on the UI thread it
+     * download happens here, on IO, because it mmaps 521 MB — on the UI thread it
      * would be a frozen screen for seconds.
      */
     fun startDownload() {
@@ -988,7 +861,7 @@ private fun TeacherBlock(teacher: TeacherBridge, worker: CoreWorker, pulse: Int)
         busy = true
         downloadJob = scope.launch {
             try {
-                val outcome = app.teacherDownloads.download(QwenModel.artifact) { state ->
+                val outcome = app.teacherDownloads.download(BonsaiModel.artifact) { state ->
                     download = state
                 }
                 download = outcome
@@ -1020,7 +893,7 @@ private fun TeacherBlock(teacher: TeacherBridge, worker: CoreWorker, pulse: Int)
     // system picker is the only way in that needs no storage permission: the one
     // file the user chooses is copied into files/models, verified as GGUF, and
     // becomes the model the next case loads.
-    // The copy itself is 400–500 MB of weights, so it runs on Dispatchers.IO:
+    // The copy itself is about 500 MB of weights, so it runs on Dispatchers.IO:
     // on the main thread the write alone would stall the frame loop long enough
     // for an ANR. Only the result is handled back on the UI thread, where the
     // `busy` flag keeps the button disabled for the whole copy.
@@ -1103,7 +976,7 @@ private fun TeacherBlock(teacher: TeacherBridge, worker: CoreWorker, pulse: Int)
             download is DownloadState.Failed ->
                 LabButton(stringResource(R.string.teacher_download_retry), !busy) { startDownload() }
             else -> LabButton(
-                stringResource(R.string.teacher_download, QwenModel.artifact.sizeLabel),
+                stringResource(R.string.teacher_download, BonsaiModel.artifact.sizeLabel),
                 !busy,
             ) { startDownload() }
         }
@@ -1238,6 +1111,50 @@ private fun TeacherBlock(teacher: TeacherBridge, worker: CoreWorker, pulse: Int)
             fontSize = 10.sp,
             fontFamily = FontFamily.Monospace,
             modifier = Modifier.padding(top = 8.dp),
+        )
+    }
+}
+
+/** How learning by itself is going: counts of what really happened, no forecast. */
+@Composable
+private fun SelfQuizPanel(core: SynapseCore, pulse: Int) {
+    val app = LocalContext.current.applicationContext as SynapseApplication
+    val ui by SelfQuizBoard.state.collectAsState()
+    var memories by remember { mutableStateOf(0) }
+    var model by remember { mutableStateOf<Boolean?>(null) }
+    LaunchedEffect(pulse) {
+        withContext(Dispatchers.Default) {
+            memories = core.netStats().memories
+            model = app.quizWriter() != null
+        }
+    }
+    val s = ui.stats
+    KeyValueRow(stringResource(R.string.self_quiz_memories), "$memories")
+    KeyValueRow(stringResource(R.string.self_quiz_asked), "${s.asked}")
+    KeyValueRow(
+        stringResource(R.string.self_quiz_right, s.recent.length),
+        s.rightPercent?.let { "$it%" } ?: "—",
+    )
+    KeyValueRow(stringResource(R.string.self_quiz_relearned), "${s.relearned}")
+    KeyValueRow(
+        stringResource(R.string.self_quiz_now),
+        stringResource(if (ui.running) R.string.self_quiz_running else R.string.self_quiz_resting),
+    )
+    val last = when (val step = ui.last) {
+        is QuizStep.Learned -> stringResource(R.string.self_quiz_last_learned, step.fact)
+        is QuizStep.Right -> stringResource(R.string.self_quiz_last_right, step.question)
+        is QuizStep.Relearned -> stringResource(R.string.self_quiz_last_missed, step.question, step.memory)
+        else -> ""
+    }
+    if (last.isNotEmpty()) {
+        Text(last, color = SynapseCyan, fontSize = 11.sp, modifier = Modifier.padding(top = 6.dp))
+    }
+    if (model == false) {
+        Text(
+            stringResource(R.string.self_quiz_no_model),
+            color = SynapseWarn,
+            fontSize = 11.sp,
+            modifier = Modifier.padding(top = 6.dp),
         )
     }
 }

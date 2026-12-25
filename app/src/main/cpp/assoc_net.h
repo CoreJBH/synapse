@@ -39,6 +39,9 @@ constexpr int kNetMaxChars  = 160;    // code points read from one text
 constexpr int kNetMaxFeat   = 4 * kNetMaxChars;
 constexpr int kNetHabituate = 128;    // fan-out past which an input stops transmitting
 constexpr int kNetWeightOne = 64;     // weight of a synapse made by one teach
+constexpr int kNetWeightNew = 32;     // weight of a synapse made by a missed question
+constexpr int kNetWeightStep = 16;    // what a missed question adds to one that exists
+constexpr int kNetWeightMax = 128;
 
 // One text turned into the set of input neurons it makes fire.
 struct NetSpikes {
@@ -72,6 +75,11 @@ class AssocNet {
   // accidental match gets. Fitted on the dev half of the paraphrase benchmark so
   // that about 1 in 20 questions about something never taught gets through.
   int32_t thresholdPpm() const;
+
+  // Learn from a missed question: the inputs of `cue` that should have found this
+  // memory get a synapse to it, or a stronger one. The sentence itself, its age and
+  // its hits stay as they were. Returns how many synapses changed.
+  int reinforce(int slot, const char* cue);
 
   void forget(int slot);
 
@@ -120,6 +128,9 @@ class AssocNet {
 
   int  findInput(uint32_t key) const;  // -1 = never seen
   int  addInput(uint32_t key);
+  bool inputsCrowded(int more) const {
+    return inputUsed_ + more > kNetInputCap - kNetInputCap / 8;
+  }
   void setFan(int input, int fan);
   bool connect(int input, int slot, int w);
   int  pickVictim() const;

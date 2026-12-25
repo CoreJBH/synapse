@@ -37,11 +37,12 @@ import com.corejbh.synapse.core.GuardDecision
 import com.corejbh.synapse.core.GuardMode
 import com.corejbh.synapse.core.GuardStateMachine
 import com.corejbh.synapse.core.LearningCommandPlan
-import com.corejbh.synapse.core.LearningRoomManager
 import com.corejbh.synapse.core.LearningScoreBoard
 import com.corejbh.synapse.core.LearningScoreFormat
 import com.corejbh.synapse.core.LearningScoreManager
 import com.corejbh.synapse.core.NotificationPalette
+import com.corejbh.synapse.core.SelfQuizBoard
+import com.corejbh.synapse.core.SelfQuizRunner
 import com.corejbh.synapse.core.SynapseCore
 import com.corejbh.synapse.core.ThermalSample
 import com.corejbh.synapse.core.WakeLockPolicy
@@ -74,10 +75,10 @@ import java.io.File
  *
  * A look costs one thermal sample and one hash of the engine state. The state is
  * written only when that hash moved, and the CPU is let go to sleep between looks
- * unless the teacher is judging. Until 0.8.0 a cycle spent 100-400 ms stepping the
+ * unless the model is at work. Until 0.8.0 a cycle spent 100-400 ms stepping the
  * network with nothing to learn, taught the same five example sentences for ever
  * and wrote ~600 KB every fifth cycle; HANDOFF 5v has what that did to the user's
- * own memories.
+ * own memories. Since 0.9.0 the learning itself is [SelfQuizRunner]'s, in BURST only.
  *
  * The one-line notification shows Idle / Learning / Cooldown. Who is allowed to
  * say what in that card is [BgLearningController]'s decision, and the two
@@ -114,7 +115,7 @@ import java.io.File
  *
  * **v0.6.3 — the wake lock.** A phone in a pocket deep-sleeps within seconds and
  * freezes this loop with it, so while there is work under way (a cycle, or a
- * teacher drain that outlives it) the service holds a `PARTIAL_WAKE_LOCK` named
+ * teacher drain or a quiz that outlives it) the service holds a `PARTIAL_WAKE_LOCK` named
  * `Synapse:BgLearning` through [BgWakeLockLease]. Between cycles with nothing to do
  * it is released (0.8.0): a sleeping phone is the point. It is also released in the same
  * cycle the guard returns Cooldown (thermal / battery), on a user pause or stop,
@@ -194,6 +195,13 @@ class BgLearningService : Service() {
      */
     private lateinit var teacherDrain: BgTeacherDrain
 
+    /** 0.9.0 — the self-quiz, on its own job for the same reason. */
+    private lateinit var selfQuiz: SelfQuizRunner
+
+    /** The guard's newest answer, for the quiz to read before every question. */
+    @Volatile
+    private var guardNow: Pair<GuardMode, Boolean> = GuardMode.PAUSE to false
+
     /**
      * v0.6.6 — the thermal hold last published for the teacher drain (`"THROTTLE"`
      * / `"PAUSE"` / `""`). Loop thread only; kept so one transition writes one
@@ -211,13 +219,6 @@ class BgLearningService : Service() {
      */
     private lateinit var learningScore: LearningScoreManager
 
-    /**
-     * v0.7.1 — `Synapse 학습방` background sync: offered at the end of a
-     * Wake-Sleep cycle on its own job (`LearningRoomManager.maybeBackgroundSync`
-     * decides: 5-minute minimum since v0.7.4, no idle/charging gate, exponential backoff).
-     */
-    private lateinit var learningRoom: LearningRoomManager
-
     /** Last card line, so a committed evaluation can repaint the card immediately. */
     @Volatile
     private var lastCardState: String = ""
@@ -225,7 +226,7 @@ class BgLearningService : Service() {
     private var lastCardDetail: String = ""
 
     /** Registered on [LearningScoreBoard]; fires after every committed evaluation. */
-    private val scoreObserver: () -> Unit = { mainHandler.post { refreshCardScore() } }
+    private val scoreObserver: () -> Unit = { mainHandler.post { refreshCard() } }
 
     /** The newest `onStartCommand` session (generation + startId), swapped as one reference. */
     @Volatile
@@ -263,15 +264,26 @@ class BgLearningService : Service() {
                 )
             },
         )
+        selfQuiz = SelfQuizRunner(
+            scope = scope,
+            quiz = app.selfQuiz,
+            writer = app::quizWriter,
+            // Half a gigabyte is not kept in memory for a question an hour from now.
+            unload = { if (!teacherDrain.active) app.teacherEngine.close() },
+            guard = { guardNow },
+            onRunEnd = { questions ->
+                if (questions > 0) logQuiz(app, questions)
+                mainHandler.post { refreshCard() }
+            },
+        )
         learningScore = app.learningScore
-        learningRoom = app.learningRoom
         // v0.7.0 — repaint the card the moment an evaluation (manual, baseline
         // or auto) commits, so `학습 점수 142` replaces `측정 중` at once.
         LearningScoreBoard.observer = scoreObserver
     }
 
     /** Repaint the foreground card with the latest Learning Score, if it is ours. */
-    private fun refreshCardScore() {
+    private fun refreshCard() {
         if (!foreground || runHost) return
         val state = lastCardState
         if (state.isEmpty()) return
@@ -281,12 +293,26 @@ class BgLearningService : Service() {
         }
     }
 
+    /** One line per quiz run in `bg_learn.log`: how much was asked and how it went. */
+    private fun logQuiz(app: SynapseApplication, questions: Int) {
+        val sample = runCatching { SynapseApplication.sampleThermal(this) }
+            .getOrElse { ThermalSample(-1, Float.NaN, -1) }
+        val s = SelfQuizBoard.state.value.stats
+        appendLog(
+            app.worker, sample, GuardDecision(guardNow.first, 0, ""), "quiz",
+            "run=$questions asked=${s.asked} right=${s.rightPercent ?: -1}% relearned=${s.relearned} undone=${s.undone}",
+        )
+    }
+
     /** `학습 점수 142 · every 30 s · #7` — or `학습 점수 측정 중 · …`. */
     private fun withScore(detail: String): String {
         val record = LearningScoreBoard.state.value.latest
         val score = if (record != null) getString(R.string.bg_score, record.composite)
         else getString(R.string.bg_score_measuring)
-        return LearningScoreFormat.notificationDetail(score, detail)
+        val quiz = SelfQuizBoard.state.value.stats
+        val right = quiz.rightPercent ?: return LearningScoreFormat.notificationDetail(score, detail)
+        // What was learned is the news; the pace of the loop is for the Lab.
+        return getString(R.string.bg_quiz, right, quiz.relearned)
     }
 
     /**
@@ -386,6 +412,9 @@ class BgLearningService : Service() {
             ACTION_RUN -> return hostRun()
             ACTION_RUN_END -> return endRun(opened)
         }
+        // Pause on the card is the user's no: opening the app will not turn it on again.
+        // Exit is not, so it goes through ACTION_STOP and is not remembered.
+        if (intent?.action == ACTION_PAUSE) BgLearningSwitch.setAutomatic(this, false)
         val command = when (intent?.action) {
             ACTION_START -> BgCommand.START
             ACTION_PAUSE -> BgCommand.PAUSE
@@ -509,6 +538,7 @@ class BgLearningService : Service() {
         val app = SynapseApplication.of(this@BgLearningService)
         val sample = SynapseApplication.sampleThermal(this@BgLearningService)
         val decision = machine.update(sample)
+        guardNow = decision.mode to sample.charging
         val step = controller.onGuard(decision.mode)
 
         // A pause / stop that landed while this cycle was sampling the phone has
@@ -588,8 +618,8 @@ class BgLearningService : Service() {
                 }
                 runCycle(app.worker, decision)
                 // Nothing left to compute: let the CPU sleep through the rest. A
-                // drain that is still judging keeps the lock until the next cycle.
-                if (!teacherDrain.active) releaseWakeLock()
+                // drain or a quiz that is still going keeps the lock until the next cycle.
+                if (!teacherDrain.active && !selfQuiz.active) releaseWakeLock()
                 delay(decision.restMs)
             }
         }
@@ -689,6 +719,7 @@ class BgLearningService : Service() {
         // (user Pause/Stop, onTimeout, onDestroy, or an Auto Run taking the card)
         // and clear the draining indicator right away.
         if (::teacherDrain.isInitialized) teacherDrain.cancel()
+        if (::selfQuiz.isInitialized) selfQuiz.cancel()
         // v0.6.3: immediate release on every caller of stopLoop — user pause/stop
         // (stopForUser), onTimeout (handleTimeout), onDestroy, and the Auto Run host
         // taking the service. Idempotent with the loop's own `finally`.
@@ -820,6 +851,10 @@ class BgLearningService : Service() {
         if (!runHost && !stopping && ::teacherDrain.isInitialized) {
             teacherDrain.afterCycle(decision, finishedCycle) { stopping || runHost }
         }
+        // 0.9.0 — learn by being asked. One at a time with the drain: both want the model.
+        if (!runHost && !stopping && !teacherDrain.active) {
+            selfQuiz.afterCycle(decision.mode, sample.charging) { stopping || runHost }
+        }
         // v0.7.0 — the Wake-Sleep cycle end: offer the auto-eval. The schedule
         // (charging + idle + state hash changed, max 2/day) lives in
         // LearningScoreScheduler and is pure; a no-op returns at once.
@@ -830,19 +865,6 @@ class BgLearningService : Service() {
                     charging = sample.charging,
                     idle = !sample.screenOn,
                     stateHash = stateHashNow,
-                )
-            }
-        }
-        // v0.7.1 — the Wake-Sleep cycle end also offers the Synapse 학습방 sync.
-        // v0.7.4: no idle/charging gate any more — with a key it runs at most once
-        // every 5 minutes (exponential backoff after a failure), with the screen on
-        // or off. The sync runs on its own IO job, so a slow GET never holds the
-        // learning loop.
-        if (!runHost && !stopping && ::learningRoom.isInitialized) {
-            runCatching {
-                learningRoom.maybeBackgroundSync(
-                    charging = sample.charging,
-                    idle = !sample.screenOn,
                 )
             }
         }
