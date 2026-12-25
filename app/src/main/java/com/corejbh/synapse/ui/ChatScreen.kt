@@ -37,6 +37,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.corejbh.synapse.R
+import com.corejbh.synapse.core.BufferLayout
 import com.corejbh.synapse.core.ChatMessage
 import com.corejbh.synapse.core.ChatSendCoordinator
 import com.corejbh.synapse.core.ChatStore
