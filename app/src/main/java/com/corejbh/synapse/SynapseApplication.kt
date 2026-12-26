@@ -33,6 +33,8 @@ import com.corejbh.synapse.teacher.BonsaiModel
 import com.corejbh.synapse.teacher.FallbackTeacher
 import com.corejbh.synapse.teacher.JniLlamaRuntime
 import com.corejbh.synapse.teacher.LlamaTeacher
+import com.corejbh.synapse.teacher.LoadAttempts
+import com.corejbh.synapse.teacher.ModelFetch
 import com.corejbh.synapse.teacher.TeacherEngineState
 import com.corejbh.synapse.teacher.TeacherHealth
 import com.corejbh.synapse.teacher.TeacherModelDownloader
@@ -41,6 +43,10 @@ import android.os.Debug
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
+import android.net.NetworkRequest
 import android.os.BatteryManager
 import android.os.Build
 import android.os.PowerManager
@@ -101,6 +107,10 @@ class SynapseApplication : Application() {
     lateinit var teacherDownloads: TeacherModelDownloader
         private set
 
+    /** The model download, alive on every screen and across a fold (0.9.1). */
+    lateinit var modelFetch: ModelFetch
+        private set
+
     lateinit var teacherHealth: TeacherHealth
         private set
 
@@ -137,7 +147,7 @@ class SynapseApplication : Application() {
 
     /** The model that writes those questions, or null while the phone has none that can. */
     fun quizWriter(): QuizWriter? =
-        if (BonsaiModel.writes(teacherModels.resolve())) QuizWriter(teacherEngine::write) else null
+        if (teacherEngine.usable && BonsaiModel.writes(teacherModels.resolve())) QuizWriter(teacherEngine::write) else null
 
     private val scoreScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
@@ -162,6 +172,7 @@ class SynapseApplication : Application() {
             runtime = JniLlamaRuntime,
             modelFile = { teacherModels.resolve() },
             health = teacherHealth,
+            attempts = LoadAttempts(File(filesDir, "model_loading.mark")),
         )
         teacherEngine = llama
         val telemetry = teacherTelemetry
@@ -183,6 +194,21 @@ class SynapseApplication : Application() {
             health = teacherHealth,
             logLine = { record -> TeacherLog.append(filesDir, System.currentTimeMillis(), record) },
         )
+        modelFetch = ModelFetch(
+            scope = scoreScope,
+            downloader = teacherDownloads,
+            onWifiNow = ::onWifiNow,
+            kv = kv,
+            holdAwake = ::holdAwake,
+            onReady = { file ->
+                teacherModels.configure(file.absolutePath)
+                // Load it once now: the screen then says that it works, or why it does not.
+                reloadTeacherModel(warmUp = true)
+                teacher.teacherEnabled = true
+            },
+        )
+        scoreScope.launch { teacherEngine.refreshHealth() }
+        watchWifi()
         autoRun = AutoRunHost(this)
 
         // v0.7.0 — Learning Score: atomic learning_score.json, the engine probe
@@ -246,13 +272,54 @@ class SynapseApplication : Application() {
      *   worker thread.
      */
     fun reloadTeacherModel(warmUp: Boolean = false): TeacherEngineState {
-        teacherEngine.close()
-        teacherHealth.markMissing("model freed — the next case loads it again")
+        teacherEngine.forgetFailure()
         if (!warmUp) return teacherHealth.state
         return teacherEngine.preload()
     }
 
+    /** The user asked to try a file again that did not load. */
+    fun retryModel() {
+        scoreScope.launch { reloadTeacherModel(warmUp = true) }
+    }
+
+    // --------------------------------------------------- the download's surroundings
+
+    private val connectivity: ConnectivityManager?
+        get() = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+
+    /** Wi-Fi, or anything else the phone does not count as mobile data. */
+    fun onWifiNow(): Boolean = runCatching {
+        connectivity?.let { it.getNetworkCapabilities(it.activeNetwork) }
+            ?.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED) == true
+    }.getOrDefault(false)
+
+    private fun watchWifi() {
+        val wifi = NetworkRequest.Builder()
+            .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+            .addCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED)
+            .build()
+        runCatching {
+            connectivity?.registerNetworkCallback(wifi, object : ConnectivityManager.NetworkCallback() {
+                override fun onAvailable(network: Network) = modelFetch.onWifi()
+            })
+        }
+    }
+
+    private val downloadLock by lazy {
+        (getSystemService(Context.POWER_SERVICE) as? PowerManager)
+            ?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "Synapse:ModelDownload")
+            ?.apply { setReferenceCounted(false) }
+    }
+
+    /** With the screen off the phone would sleep in the middle of the file. */
+    private fun holdAwake(on: Boolean) {
+        runCatching { if (on) downloadLock?.acquire(DOWNLOAD_LOCK_MS) else downloadLock?.release() }
+    }
+
     companion object {
+        /** Long enough for a slow line, short enough that a stuck transfer lets go. */
+        private const val DOWNLOAD_LOCK_MS = 60 * 60_000L
+
         fun of(context: Context): SynapseApplication =
             context.applicationContext as SynapseApplication
 

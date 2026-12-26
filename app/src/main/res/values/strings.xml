@@ -123,12 +123,12 @@
     <string name="auto_run_stopped">stopped by you — the engine went back to your saved state</string>
     <string name="bg_exit">Exit</string>
     <string name="bg_exit_note">Stops the run and background learning, then closes Synapse.</string>
-    <string name="bg_cycles">cycles %1$d · last %2$s ago · %3$s</string>
+    <string name="bg_cycles">phone checks %1$d · last %2$s ago · %3$s</string>
     <string name="bg_cycle_error">%1$d cycle(s) failed · last: %2$s</string>
     <string name="bg_wake_error">wake lock: %1$d failure(s) · last: %2$s</string>
     <string name="bg_drain_paused">teacher drain paused · %1$s (learning continues)</string>
     <string name="bg_draining">teacher drain running · learning continues</string>
-    <string name="bg_cycles_none">cycles %1$d · no cycle finished yet · %2$s</string>
+    <string name="bg_cycles_none">phone checks %1$d · none finished yet · %2$s</string>
     <string name="bg_title">Background auto-learning</string>
     <string name="bg_toggle_on">on</string>
     <string name="bg_toggle_off">off</string>
@@ -269,12 +269,6 @@
     <string name="teacher_download">Download Bonsai 2 2B (%1$s)</string>
     <string name="teacher_download_cancel">Cancel download</string>
     <string name="teacher_download_retry">Retry download</string>
-    <string name="teacher_download_running">downloading… %1$d%% · %2$s / %3$s · attempt %4$d/%5$d</string>
-    <string name="teacher_download_retrying">connection dropped — retrying (%2$d/%3$d): %1$s</string>
-    <string name="teacher_download_verifying">verifying SHA-256…</string>
-    <string name="teacher_download_done">model ready — %1$s (%2$s)</string>
-    <string name="teacher_download_already">already on the phone — %1$s (%2$s)</string>
-    <string name="teacher_download_cancelled">download cancelled — the partial file was removed</string>
     <string name="teacher_download_failed_http">download failed — the server answered %1$d</string>
     <string name="teacher_download_failed_page">download failed — the server sent a page, not a model</string>
     <string name="teacher_download_failed_network">download failed — network error (%1$s)</string>
@@ -284,7 +278,6 @@
     <string name="teacher_download_failed_size">download failed — size mismatch (%1$s, expected %2$s)</string>
     <string name="teacher_download_failed_disk">download failed — not enough storage (needs %1$s)</string>
     <string name="teacher_download_busy">a download is already running</string>
-    <string name="teacher_note_load_failed">downloaded, but the engine refused the file — %1$s</string>
 
     <!-- v0.7.0: uncapped Learning Score (iq6-20261219) -->
     <string name="learning_score_title">Learning Score</string>
@@ -320,10 +313,36 @@
     <string name="self_quiz_relearned">relearned</string>
     <string name="self_quiz_now">now</string>
     <string name="self_quiz_running">asking itself</string>
-    <string name="self_quiz_resting">resting</string>
+    <string name="self_quiz_resting">Ready, waiting for the next question</string>
     <string name="self_quiz_last_learned">New: %1$s</string>
     <string name="self_quiz_last_right">Got it: %1$s</string>
     <string name="self_quiz_last_missed">Relearned: %1$s → %2$s</string>
-    <string name="self_quiz_no_model">Only the built-in questions for now. Download the model below once and it also asks about what you told it.</string>
     <string name="bg_quiz">recall %1$d%% · %2$d relearned</string>
+    <string name="not_yet">nothing yet</string>
+    <string name="model_missing">No AI on this phone yet. Synapse can only ask the built-in questions.</string>
+    <string name="model_waiting_wifi">The AI download starts by itself on the next Wi-Fi.</string>
+    <string name="model_downloading">Downloading the AI: %1$d%%. You can leave this screen.</string>
+    <string name="model_checking">Downloaded. Checking that the file is complete.</string>
+    <string name="model_loading">AI: loading</string>
+    <string name="model_resting">AI: on the phone, loads when a question needs it</string>
+    <string name="model_in_use">AI: in use</string>
+    <string name="model_load_failed">The AI is on the phone but could not be loaded: %1$s</string>
+    <string name="model_error_crashed">the app closed while loading it, twice in a row</string>
+    <string name="model_error_damaged">the file is damaged</string>
+    <string name="model_error_engine">this version of the app cannot run it on this phone</string>
+    <string name="model_error_memory">not enough free memory</string>
+    <string name="model_try_again">Try loading again</string>
+    <string name="model_check_file">Check the file</string>
+    <string name="model_use_mobile">Use mobile data</string>
+    <string name="model_ask_title">Download the AI?</string>
+    <string name="model_ask_wifi">Bonsai 2 2B, %1$s, once. It writes the questions Synapse asks itself. Downloads over Wi-Fi only.</string>
+    <string name="model_ask_no_wifi">Bonsai 2 2B, %1$s, once. This phone is not on Wi-Fi now. It can start by itself when Wi-Fi is back.</string>
+    <string name="model_ask_yes">Download</string>
+    <string name="model_ask_later_wifi">On the next Wi-Fi</string>
+    <string name="model_ask_mobile">Now, on mobile data</string>
+    <string name="model_ask_no">Not now</string>
+    <string name="self_quiz_hold_hot">Waiting: the phone is hot</string>
+    <string name="self_quiz_hold_warm">Waiting until the battery is below 37 °C</string>
+    <string name="self_quiz_hold_battery">Waiting: battery is low</string>
+    <string name="self_quiz_hold_in_hand">Waiting until the screen is off or it charges</string>
 </resources>

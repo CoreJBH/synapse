@@ -62,7 +62,13 @@ class AutoRunTest {
         recallUnrelated: Int = 0,
         orderSeparated: Int = 10,
         p95: Long = 1500,
+        teachAccepted: Int = 3,
+        memories: Int = 1,
+        failedSteps: List<String> = emptyList(),
     ) = AutoRunReport(
+        teachAccepted = teachAccepted,
+        memories = memories,
+        failedSteps = failedSteps,
         appId = "com.corejbh.synapse",
         versionName = "0.3.0-stage2",
         versionCode = 3,
@@ -186,9 +192,8 @@ class AutoRunTest {
     // ------------------------------------------------ Stage 1 recall accounting
 
     /**
-     * A stand-in for the native engine: teaching the same text three times creates
-     * serials 1, 2, 3 (it really does — one SNN memory per presentation), and a cue
-     * may come back as any of them.
+     * A stand-in for the native engine up to 0.7.7: teaching the same text three times
+     * creates serials 1, 2, 3, and a cue may come back as any of them.
      */
     private class FakeCore(
         private val trainedAnswer: (taught: List<Int>) -> Int,
@@ -227,7 +232,7 @@ class AutoRunTest {
     @Test
     fun deviceTieOnTheFirstTaughtSerialIsTenOfTenNotZero() {
         val core = FakeCore(trainedAnswer = { it.first() })
-        val taught = AutoRunRecall.teachFixture(core, Fixtures.TAUGHT)
+        val taught = AutoRunRecall.teachFixture(core, Fixtures.TAUGHT).serials
         assertEquals(setOf(1, 2, 3), taught)
         assertEquals(10, AutoRunRecall.taughtRecalls(core, tenCues, taught))
 
@@ -239,11 +244,52 @@ class AutoRunTest {
         assertEquals(0, oldRule)
     }
 
+    /**
+     * The first run of 0.9.0 on a phone: the network keeps one memory of a sentence it
+     * hears three times, and the old rule called that "no memory formed (1/3)".
+     */
+    @Test
+    fun threePresentationsInOneMemoryIsALearnedFixture() {
+        val merging = object : RecallProbe {
+            override fun teach(text: String) = 1
+            override fun recall(text: String) = 0
+            override fun lastSerial() = 1
+        }
+        val taught = AutoRunRecall.teachFixture(merging, Fixtures.TAUGHT)
+        assertEquals(setOf(1), taught.serials)
+        assertEquals(3, taught.accepted)
+        assertEquals(AutoRunStep.State.DONE, teachStepState(taught.accepted, memories = 1))
+        assertEquals(AutoRunStep.State.FAILED, teachStepState(2, memories = 1))
+        assertEquals(AutoRunStep.State.FAILED, teachStepState(3, memories = 0))
+    }
+
+    /** A cross on any step and a PASS underneath must be impossible. */
+    @Test
+    fun anyFailedStepFailsTheRun() {
+        val gates = GateResult.from(gateArray())
+        assertFalse(report(gates, teachAccepted = 1).pass)
+        for (label in listOf("1. teach", "2. recall", "3. native QA gates", "5. bench", "6. restore engine state")) {
+            val r = report(gates, failedSteps = listOf(label))
+            assertFalse(label, r.pass)
+            val log = formatAutoRunLog(r)
+            assertTrue(log.contains("failed           $label"))
+            assertTrue(log.trimEnd().endsWith("RESULT: FAIL"))
+        }
+    }
+
+    /** The limit the log shows is the network's, not the comparison store's. */
+    @Test
+    fun theLogTellsTheMemoriesFromTheYardstick() {
+        val log = formatAutoRunLog(report(GateResult.from(gateArray())))
+        assertTrue(log.contains("memories         1/1024"))
+        assertTrue(log.contains("LTM 1/256   for comparison"))
+    }
+
     /** On the host the same ties break the other way (serial 3): still 10/10. */
     @Test
     fun hostTieOnTheThirdTaughtSerialIsTenOfTen() {
         val core = FakeCore(trainedAnswer = { it.last() })
-        val taught = AutoRunRecall.teachFixture(core, Fixtures.TAUGHT)
+        val taught = AutoRunRecall.teachFixture(core, Fixtures.TAUGHT).serials
         assertEquals(10, AutoRunRecall.taughtRecalls(core, tenCues, taught))
     }
 
@@ -268,7 +314,7 @@ class AutoRunTest {
     @Test
     fun unrelatedCueThatMatchesIsAFalseRecall() {
         val core = FakeCore(trainedAnswer = { it.first() })
-        val taught = AutoRunRecall.teachFixture(core, Fixtures.TAUGHT)
+        val taught = AutoRunRecall.teachFixture(core, Fixtures.TAUGHT).serials
         assertEquals(10, AutoRunRecall.taughtRecalls(core, AutoRunRunner.unrelatedCues, taught))
     }
 
@@ -325,7 +371,7 @@ class AutoRunTest {
     fun learningOffFormsNoMemoryAndTheRunFails() {
         val core = FakeCore(trainedAnswer = { it.first() })
         core.learningOn = false
-        val taught = AutoRunRecall.teachFixture(core, Fixtures.TAUGHT)
+        val taught = AutoRunRecall.teachFixture(core, Fixtures.TAUGHT).serials
         assertTrue(taught.isEmpty())
         assertEquals(0, AutoRunRecall.taughtRecalls(core, tenCues, taught))
         val r = report(GateResult.from(gateArray()), recallAfter = 0)

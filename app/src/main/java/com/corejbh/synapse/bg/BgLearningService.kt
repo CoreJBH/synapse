@@ -248,6 +248,7 @@ class BgLearningService : Service() {
             scope = scope,
             pending = { app.teacher.pendingCount() },
             teacherEnabled = { app.teacher.teacherEnabled },
+            usesModel = { app.teacherModels.resolve() != null && app.teacherEngine.usable },
             drain = { abort -> app.teacher.drain(WakeSleep.BATCH, abort) },
             onDraining = { active ->
                 // Both surfaces: the Lab row / Auto Run panel read the board, the

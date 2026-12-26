@@ -28,7 +28,6 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -64,14 +63,9 @@ import com.corejbh.synapse.core.SelfQuizBoard
 import com.corejbh.synapse.core.SynapseCore
 import com.corejbh.synapse.core.TeacherBridge
 import com.corejbh.synapse.core.TeacherLiveStatus
+import com.corejbh.synapse.core.ThermalSample
 import com.corejbh.synapse.core.formatTempC
-import com.corejbh.synapse.teacher.DownloadErrorKind
-import com.corejbh.synapse.teacher.DownloadState
-import com.corejbh.synapse.teacher.BonsaiModel
-import com.corejbh.synapse.teacher.TeacherEngineState
-import com.corejbh.synapse.teacher.describeBytes
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -281,7 +275,9 @@ fun LabScreen(
                 title = stringResource(R.string.self_quiz_title),
                 subtitle = stringResource(R.string.self_quiz_sub),
             ) {
-                SelfQuizPanel(core = core, pulse = pulse)
+                ModelPanel()
+                Spacer(Modifier.height(10.dp))
+                SelfQuizPanel(core = core, pulse = pulse, sample = sample)
                 Spacer(Modifier.height(14.dp))
                 TeacherBlock(teacher = teacher, worker = worker, pulse = pulse)
             }
@@ -298,7 +294,7 @@ fun LabScreen(
                     environment = stringResource(
                         R.string.auto_run_env,
                         sample.thermalName,
-                        "${formatTempC(sample.batteryTempC)} °C",
+                        if (sample.batteryTempC.isNaN()) "—" else "${formatTempC(sample.batteryTempC)} °C",
                         sample.batteryLevelPct,
                     ),
                     onRequestNotifications = onRequestNotifications,
@@ -344,7 +340,8 @@ fun LabScreen(
                 )
                 KeyValueRow(
                     stringResource(R.string.bench_battery),
-                    "${formatTempC(bench.batteryStart)} → ${formatTempC(bench.batteryEnd)}",
+                    if (bench.batteryStart.isNaN()) "—"
+                    else "${formatTempC(bench.batteryStart)} → ${formatTempC(bench.batteryEnd)}",
                 )
                 KeyValueRow(
                     stringResource(R.string.bench_throttle),
@@ -792,6 +789,8 @@ private fun TeacherBlock(teacher: TeacherBridge, worker: CoreWorker, pulse: Int)
             app.teacherHealth.label()
         }
         engineState = label
+        // A finished download switches the teacher on from outside this screen.
+        enabled = teacher.teacherEnabled
     }
     val drainTemplate = stringResource(R.string.teacher_note_drain)
     val offNote = stringResource(R.string.teacher_note_off)
@@ -800,29 +799,6 @@ private fun TeacherBlock(teacher: TeacherBridge, worker: CoreWorker, pulse: Int)
     val refusedNote = stringResource(R.string.teacher_note_refused)
     val importFailed = stringResource(R.string.teacher_note_import_failed)
     val importingNote = stringResource(R.string.teacher_note_importing)
-
-    // v0.6.1: the model arrives from the app itself, once. The download state is
-    // remembered here so the progress bar, the retry button and the sentence
-    // under it all read one object, and `downloadJob` is kept so Cancel can
-    // reach the coroutine that is writing the `.part` file.
-    var download by remember { mutableStateOf<DownloadState>(DownloadState.Idle) }
-    var downloadJob by remember { mutableStateOf<Job?>(null) }
-    val downloadRunning = stringResource(R.string.teacher_download_running)
-    val downloadRetrying = stringResource(R.string.teacher_download_retrying)
-    val downloadVerifying = stringResource(R.string.teacher_download_verifying)
-    val downloadDone = stringResource(R.string.teacher_download_done)
-    val downloadAlready = stringResource(R.string.teacher_download_already)
-    val downloadCancelled = stringResource(R.string.teacher_download_cancelled)
-    val downloadHttp = stringResource(R.string.teacher_download_failed_http)
-    val downloadPage = stringResource(R.string.teacher_download_failed_page)
-    val downloadNetwork = stringResource(R.string.teacher_download_failed_network)
-    val downloadShort = stringResource(R.string.teacher_download_failed_short)
-    val downloadNotGguf = stringResource(R.string.teacher_download_failed_not_gguf)
-    val downloadSha = stringResource(R.string.teacher_download_failed_sha)
-    val downloadSize = stringResource(R.string.teacher_download_failed_size)
-    val downloadDisk = stringResource(R.string.teacher_download_failed_disk)
-    val downloadBusy = stringResource(R.string.teacher_download_busy)
-    val loadFailedNote = stringResource(R.string.teacher_note_load_failed)
 
     /**
      * Kaya QA (v0.6.2): a model on the phone is not a teacher that *runs*.
@@ -840,58 +816,9 @@ private fun TeacherBlock(teacher: TeacherBridge, worker: CoreWorker, pulse: Int)
         live.refresh()
     }
 
-    /**
-     * The download, from the button to `MODEL_READY`.
-     *
-     * Three things are deliberate: `busy` is set for the whole run so Import and
-     * the engine controls cannot start a second writer; the downloader reports
-     * each state into `download` (it runs on `Dispatchers.IO`, and Compose state
-     * accepts a write from that thread); and the engine load after a completed
-     * download happens here, on IO, because it mmaps 521 MB — on the UI thread it
-     * would be a frozen screen for seconds.
-     */
-    fun startDownload() {
-        if (busy) return
-        val current = download
-        if (current is DownloadState.Running || current is DownloadState.Verifying ||
-            current is DownloadState.Retrying
-        ) {
-            return
-        }
-        busy = true
-        downloadJob = scope.launch {
-            try {
-                val outcome = app.teacherDownloads.download(BonsaiModel.artifact) { state ->
-                    download = state
-                }
-                download = outcome
-                if (outcome is DownloadState.Ready) {
-                    val engine = withContext(Dispatchers.IO) {
-                        app.teacherModels.configure(outcome.file.absolutePath)
-                        app.reloadTeacherModel(warmUp = true)
-                    }
-                    engineState = app.teacherHealth.label()
-                    // Kaya QA: the model arrived, so the teacher is switched on
-                    // here instead of waiting for a second, separate tap.
-                    enableTeacher()
-                    // The sentence under the bar already says the model is ready;
-                    // the note is only for the case where it is on disk but the
-                    // engine refused it (a truncated file from a bug, not a user
-                    // error), which the download line cannot say.
-                    if (engine != TeacherEngineState.MODEL_READY) {
-                        note = loadFailedNote.format(engineState)
-                    }
-                }
-            } finally {
-                // Cancellation lands here too: the button must come back.
-                busy = false
-            }
-        }
-    }
-
-    // Stage B follow-up: the model comes from the phone, not from the APK. The
-    // system picker is the only way in that needs no storage permission: the one
-    // file the user chooses is copied into files/models, verified as GGUF, and
+    // The model arrives through [ModelPanel]. This is the other way in, for a file
+    // that is already on the phone. The system picker needs no storage permission: the
+    // one file the user chooses is copied into files/models, verified as GGUF, and
     // becomes the model the next case loads.
     // The copy itself is about 500 MB of weights, so it runs on Dispatchers.IO:
     // on the main thread the write alone would stall the frame loop long enough
@@ -912,7 +839,7 @@ private fun TeacherBlock(teacher: TeacherBridge, worker: CoreWorker, pulse: Int)
             }
             imported.fold(
                 { file ->
-                    app.reloadTeacherModel()
+                    withContext(Dispatchers.IO) { app.reloadTeacherModel() }
                     engineState = app.teacherHealth.label()
                     // Kaya QA: an imported `.gguf` is a teacher the user asked for.
                     enableTeacher()
@@ -924,39 +851,6 @@ private fun TeacherBlock(teacher: TeacherBridge, worker: CoreWorker, pulse: Int)
         }
     }
 
-    val downloadText: String = when (val d = download) {
-        is DownloadState.Idle -> ""
-        is DownloadState.Running -> downloadRunning.format(
-            d.percent, d.bytesLabel, d.totalLabel, d.attempt, d.attempts,
-        )
-        is DownloadState.Verifying -> downloadVerifying
-        is DownloadState.Retrying ->
-            downloadRetrying.format(d.error.detail.ifEmpty { d.error.kind.name }, d.attempt, d.attempts)
-        is DownloadState.Ready ->
-            (if (d.reused) downloadAlready else downloadDone).format(d.file.name, describeBytes(d.bytes))
-        is DownloadState.Cancelled -> downloadCancelled
-        is DownloadState.Failed -> when (d.error.kind) {
-            DownloadErrorKind.HTTP -> if (d.error.detail.startsWith("text/") ||
-                d.error.detail.startsWith("application/")
-            ) downloadPage else downloadHttp.format(d.error.code)
-            DownloadErrorKind.NETWORK -> downloadNetwork.format(d.error.detail.ifEmpty { "I/O" })
-            DownloadErrorKind.SHORT ->
-                downloadShort.format(describeBytes(d.error.actual), describeBytes(d.error.expected))
-            DownloadErrorKind.NOT_GGUF -> downloadNotGguf
-            DownloadErrorKind.SHA_MISMATCH -> downloadSha
-            DownloadErrorKind.SIZE_MISMATCH ->
-                downloadSize.format(describeBytes(d.error.actual), describeBytes(d.error.expected))
-            DownloadErrorKind.DISK -> downloadDisk.format(describeBytes(d.error.expected))
-            DownloadErrorKind.BUSY -> downloadBusy
-        }
-    }
-    // The bar and the cancel button are live only while bytes are moving; the
-    // retry button replaces the download button after a failure.
-    val downloadActive = download is DownloadState.Running ||
-        download is DownloadState.Verifying || download is DownloadState.Retrying
-    val downloadFraction = (download as? DownloadState.Running)?.fraction
-        ?: if (download is DownloadState.Verifying) 1f else null
-
     SectionLabel(stringResource(R.string.teacher_title))
     Text(
         stringResource(R.string.teacher_sub),
@@ -965,42 +859,6 @@ private fun TeacherBlock(teacher: TeacherBridge, worker: CoreWorker, pulse: Int)
         modifier = Modifier.padding(bottom = 8.dp),
     )
 
-    // The model, in the app: one button, the published size on it, and the
-    // checksum verified before the file is allowed to become a model. Import
-    // stays as the manual way in for a .gguf that is already on the phone.
-    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        when {
-            downloadActive -> LabButton(stringResource(R.string.teacher_download_cancel)) {
-                downloadJob?.cancel()
-            }
-            download is DownloadState.Failed ->
-                LabButton(stringResource(R.string.teacher_download_retry), !busy) { startDownload() }
-            else -> LabButton(
-                stringResource(R.string.teacher_download, BonsaiModel.artifact.sizeLabel),
-                !busy,
-            ) { startDownload() }
-        }
-    }
-    if (downloadFraction != null) {
-        Spacer(Modifier.height(8.dp))
-        LinearProgressIndicator(
-            progress = { downloadFraction },
-            modifier = Modifier.fillMaxWidth().height(6.dp),
-            color = SynapseCyan,
-            trackColor = SynapsePanel,
-        )
-    }
-    if (downloadText.isNotEmpty()) {
-        Text(
-            downloadText,
-            color = if (download is DownloadState.Failed) SynapseBad else SynapseCyan,
-            fontSize = 10.sp,
-            fontFamily = FontFamily.Monospace,
-            modifier = Modifier.padding(top = 6.dp),
-        )
-    }
-
-    Spacer(Modifier.height(8.dp))
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         LabButton(if (enabled) stringResource(R.string.teacher_on) else stringResource(R.string.teacher_off)) {
             enabled = !enabled
@@ -1032,9 +890,12 @@ private fun TeacherBlock(teacher: TeacherBridge, worker: CoreWorker, pulse: Int)
             importPicker.launch(arrayOf("application/octet-stream", "*/*"))
         }
         LabButton(stringResource(R.string.teacher_reload), !busy) {
-            app.reloadTeacherModel()
-            engineState = app.teacherHealth.label()
-            note = ""
+            scope.launch {
+                // Waits for an answer that is being written, so not on this thread.
+                withContext(Dispatchers.IO) { app.teacherEngine.close() }
+                engineState = app.teacherHealth.label()
+                note = ""
+            }
         }
         LabButton(stringResource(R.string.teacher_metrics_reset), !busy) {
             app.teacherTelemetry.reset()
@@ -1091,17 +952,24 @@ private fun TeacherBlock(teacher: TeacherBridge, worker: CoreWorker, pulse: Int)
     // The three measurements from the brief, each as a number: latency, the
     // malformed rate, and the 0.65 quarantine rate, then thermal and memory.
     val t = status.telemetry
-    KeyValueRow(stringResource(R.string.teacher_latency), "p50 ${t.p50Ms} · p95 ${t.p95Ms} ms (max ${t.maxMs})")
+    // Nothing was judged yet: say that, not a row of zeros and "nan".
+    val none = stringResource(R.string.not_yet)
+    KeyValueRow(
+        stringResource(R.string.teacher_latency),
+        if (t.calls == 0) none else "p50 ${t.p50Ms} · p95 ${t.p95Ms} ms (max ${t.maxMs})",
+    )
     KeyValueRow(stringResource(R.string.teacher_malformed), "${t.malformed}/${t.calls} (${ppmPct(t.malformedPpm)})")
     KeyValueRow(stringResource(R.string.teacher_gate), "${t.gateQuarantined}/${t.gateChecked} (${ppmPct(t.gateQuarantinePpm)})")
     KeyValueRow(stringResource(R.string.teacher_confidence), "${ppm2(t.meanRawPpm)} → ${ppm2(t.meanCalibratedPpm)}")
     KeyValueRow(
         stringResource(R.string.teacher_thermal),
-        "${t.thermalBeforeName} ${formatTempC(t.thermalBeforeC)} → ${t.thermalAfterName} ${formatTempC(t.thermalAfterC)} °C (max ${formatTempC(t.thermalMaxC)})",
+        if (t.thermalBeforeC.isNaN() && t.thermalAfterC.isNaN()) none
+        else "${t.thermalBeforeName} ${formatTempC(t.thermalBeforeC)} → ${t.thermalAfterName} ${formatTempC(t.thermalAfterC)} °C (max ${formatTempC(t.thermalMaxC)})",
     )
     KeyValueRow(
         stringResource(R.string.teacher_memory),
-        "${t.memBeforeBytes / (1024 * 1024)} → ${t.memAfterBytes / (1024 * 1024)} MB",
+        if (t.memBeforeBytes == 0L && t.memAfterBytes == 0L) none
+        else "${t.memBeforeBytes / (1024 * 1024)} → ${t.memAfterBytes / (1024 * 1024)} MB",
     )
 
     if (note.isNotEmpty()) {
@@ -1117,15 +985,12 @@ private fun TeacherBlock(teacher: TeacherBridge, worker: CoreWorker, pulse: Int)
 
 /** How learning by itself is going: counts of what really happened, no forecast. */
 @Composable
-private fun SelfQuizPanel(core: SynapseCore, pulse: Int) {
-    val app = LocalContext.current.applicationContext as SynapseApplication
+private fun SelfQuizPanel(core: SynapseCore, pulse: Int, sample: ThermalSample) {
     val ui by SelfQuizBoard.state.collectAsState()
     var memories by remember { mutableStateOf(0) }
-    var model by remember { mutableStateOf<Boolean?>(null) }
     LaunchedEffect(pulse) {
         withContext(Dispatchers.Default) {
             memories = core.netStats().memories
-            model = app.quizWriter() != null
         }
     }
     val s = ui.stats
@@ -1138,7 +1003,7 @@ private fun SelfQuizPanel(core: SynapseCore, pulse: Int) {
     KeyValueRow(stringResource(R.string.self_quiz_relearned), "${s.relearned}")
     KeyValueRow(
         stringResource(R.string.self_quiz_now),
-        stringResource(if (ui.running) R.string.self_quiz_running else R.string.self_quiz_resting),
+        quizNowText(ui, sample),
     )
     val last = when (val step = ui.last) {
         is QuizStep.Learned -> stringResource(R.string.self_quiz_last_learned, step.fact)
@@ -1148,14 +1013,6 @@ private fun SelfQuizPanel(core: SynapseCore, pulse: Int) {
     }
     if (last.isNotEmpty()) {
         Text(last, color = SynapseCyan, fontSize = 11.sp, modifier = Modifier.padding(top = 6.dp))
-    }
-    if (model == false) {
-        Text(
-            stringResource(R.string.self_quiz_no_model),
-            color = SynapseWarn,
-            fontSize = 11.sp,
-            modifier = Modifier.padding(top = 6.dp),
-        )
     }
 }
 

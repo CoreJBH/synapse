@@ -2,6 +2,7 @@ package com.corejbh.synapse.teacher
 
 import android.content.Context
 import android.net.Uri
+import android.provider.OpenableColumns
 import com.corejbh.synapse.core.KVStore
 import java.io.File
 import java.io.FileOutputStream
@@ -88,7 +89,7 @@ class TeacherModelLibrary(
     @Throws(IOException::class)
     fun importFrom(uri: Uri, displayName: String? = null): File {
         val resolver = context.contentResolver
-        val rawName = displayName?.takeIf { it.isNotBlank() }
+        val rawName = (displayName ?: nameOf(uri))?.takeIf { it.isNotBlank() }
             ?: uri.lastPathSegment?.substringAfterLast('/')
             ?: "model.gguf"
         val safeName = rawName.replace(Regex("[^A-Za-z0-9._-]"), "_").ifBlank { "model.gguf" }
@@ -114,6 +115,13 @@ class TeacherModelLibrary(
             if (part.exists()) part.delete()
         }
     }
+
+    /** The name the file picker shows; the address alone often ends in a bare number. */
+    private fun nameOf(uri: Uri): String? = runCatching {
+        context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { row ->
+            if (row.moveToFirst()) row.getString(0) else null
+        }
+    }.getOrNull()
 
     /** First four bytes `GGUF`, checked in Kotlin so it works before the engine loads. */
     private fun hasGgufMagic(file: File): Boolean {

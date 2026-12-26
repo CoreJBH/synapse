@@ -5,6 +5,8 @@
          one pinned model file from Hugging Face, checked against its SHA-256.
          Nothing about the user is sent, and learning itself never needs a network. -->
     <uses-permission android:name="android.permission.INTERNET" />
+    <!-- To tell Wi-Fi from mobile data before that download starts. -->
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <!-- specialUse, not dataSync: Android 15+ caps dataSync foreground services at
          a hard 6 hours per 24 h, which killed background learning while the phone
