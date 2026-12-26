@@ -487,6 +487,19 @@ object QuizSchedule {
         return nowMs - lastRunAtMs >= gap || nowMs < lastRunAtMs
     }
 
+    /** Why no question is being asked right now, for the screen; null when nothing holds it. */
+    enum class Hold { HOT, LOW_BATTERY, IN_HAND, WARM }
+
+    fun hold(s: ThermalSample): Hold? = when {
+        ThermalGuard.decide(s).mode == GuardMode.BURST -> null
+        s.batteryLevelPct in 0 until ThermalGuard.PAUSE_BATTERY_PCT -> Hold.LOW_BATTERY
+        s.thermalStatus >= ThermalGuard.THERMAL_MODERATE || s.batteryTempC >= ThermalGuard.THROTTLE_TEMP_C -> Hold.HOT
+        !s.charging && s.screenOn -> Hold.IN_HAND
+        !s.charging && s.batteryLevelPct < ThermalGuard.BURST_BATTERY_PCT -> Hold.LOW_BATTERY
+        // 37 °C and up, or a phone that does not say how warm it is.
+        else -> Hold.WARM
+    }
+
     /** Asked again before every question, so a warm or unplugged phone stops at once. */
     fun mayGoOn(mode: GuardMode): Boolean = mode == GuardMode.BURST
 }

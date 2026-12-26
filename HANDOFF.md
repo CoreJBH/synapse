@@ -3140,6 +3140,39 @@ Known limit: the network matches characters, so a question about something not i
 but worded like the pack comes close to an answer ("제논 원소 기호가 뭐야?" scores 401,582
 against a threshold of 404,263). Some of those will get through with a wrong element.
 
+## 5x. v0.9.1 — what the first run of 0.9.0 on a phone showed
+
+A Galaxy Z Flip 6 (SM-F741N) at 40.7 °C, thermal MODERATE, screen on, not charging.
+
+| on the screen | what it was | now |
+| --- | --- | --- |
+| `rule-based-device (no model on the phone)`, model downloaded | `TeacherHealth` began as `MODEL_MISSING` and went back to it after `모델 해제`; only a load moved it, and a hot phone never got to one | `MODEL_IDLE` / `MODEL_LOADING`; `refreshHealth()` reads the folder at start |
+| a download that vanished | it ran on the Lab composition: another tab or a fold cancelled it and deleted the `.part` | `ModelFetch` on the application scope, with a wake lock |
+| `1. teach` failed, `no memory formed (1/3)` | the check wanted three serials from three presentations; since 0.8.0 the network keeps one memory of one sentence. It had learned: 10/10 after, 10/10 reloaded | `teachStepState`: all accepted, and a memory is there |
+| `RESULT: PASS` under a red cross | step 1 was not part of `AutoRunReport.pass` | any failed step fails the run (`failedSteps`) |
+| `LTM 1/256` | the HDC yardstick's size, which never answers | the log has `memories 1/1024` and names the yardstick as one |
+| `nan → nan °C`, zeros | nothing had been judged yet | `아직 없음` |
+| `사이클 2회` with the screen on | looks at the phone (a temperature and a hash), no quiz: that is BURST only | called `폰 상태 확인`; the row says what the quiz waits for |
+
+Found on the way:
+
+- The teacher drain ran the model in NORMAL too, every sixth look, so it could load a phone
+  in a hand. With a model it now waits for BURST like the quiz (`usesModel`).
+- Auto Run said `user state untouched` without looking, and saved whatever was in the engine.
+  It now saves only after the user's state came back.
+- A file brought in through the picker could get a name without "bonsai" and was then never
+  used for questions. The picker's own name is kept, and the exact size counts too.
+- A load that takes the process down leaves `files/model_loading.mark`. After two in a row it is
+  not tried again until the user asks.
+
+`ModelStatus` is the one answer every screen draws (`ModelPanel`): none, waiting for Wi-Fi,
+downloading, checking, on the phone, loading, in use, could not be loaded (why), download
+failed (why).
+
+**Not known from the screenshot:** whether the file was really there. In 0.9.0 the button checks
+that: a file that is there is hashed and used, not fetched. Whether Bonsai loads and runs on
+that phone, and where its heat came from, is still unmeasured.
+
 ---
 
 ## 3. JNI (`core/SynapseNative.kt` ↔ `jni_bridge.cpp`)

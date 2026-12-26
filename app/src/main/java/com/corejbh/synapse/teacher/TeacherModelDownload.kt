@@ -68,7 +68,9 @@ object BonsaiModel {
     )
 
     /** Can this file write questions? The 0.5B model of older versions cannot be trusted to. */
-    fun writes(file: File?): Boolean = file != null && file.name.contains("bonsai", ignoreCase = true)
+    fun writes(file: File?): Boolean = file != null &&
+        // A copy brought in through the file picker can have any name.
+        (file.name.contains("bonsai", ignoreCase = true) || file.length() == artifact.sizeBytes)
 }
 
 /** `491_400_032` → `469 MB`; whole megabytes for a bar, a tenth for gigabytes. */
@@ -207,6 +209,9 @@ enum class DownloadErrorKind {
 
     /** A download (or an import) was already running. */
     BUSY,
+
+    /** The phone is not on Wi-Fi, and mobile data was not allowed for this. */
+    NO_WIFI,
 }
 
 /**
@@ -229,6 +234,9 @@ data class DownloadError(
 sealed interface DownloadState {
 
     data object Idle : DownloadState
+
+    /** Asked for, and starts by itself on the next Wi-Fi. */
+    data object WaitingForWifi : DownloadState
 
     data class Running(
         val fileName: String,
@@ -313,6 +321,8 @@ class TeacherModelDownloader(
     @Suppress("TooGenericExceptionCaught")
     suspend fun download(
         artifact: ModelArtifact = BonsaiModel.artifact,
+        /** Asked before every attempt: a retry must not quietly move to mobile data. */
+        mayConnect: () -> Boolean = { true },
         onState: (DownloadState) -> Unit = {},
     ): DownloadState = withContext(Dispatchers.IO) {
         synchronized(lock) {
@@ -326,7 +336,7 @@ class TeacherModelDownloader(
             active = true
         }
         try {
-            downloadLocked(artifact, onState)
+            downloadLocked(artifact, mayConnect, onState)
         } finally {
             synchronized(lock) { active = false }
         }
@@ -334,6 +344,7 @@ class TeacherModelDownloader(
 
     private suspend fun downloadLocked(
         artifact: ModelArtifact,
+        mayConnect: () -> Boolean,
         onState: (DownloadState) -> Unit,
     ): DownloadState {
         val dir = directory().apply { if (!exists()) mkdirs() }
@@ -367,6 +378,10 @@ class TeacherModelDownloader(
         var last: DownloadError? = null
         for (attempt in 1..attempts) {
             currentCoroutineContext().ensureActive()
+            if (!mayConnect()) {
+                last = DownloadError(DownloadErrorKind.NO_WIFI)
+                break
+            }
             try {
                 return fetchOnce(artifact, target, attempt, onState)
             } catch (cancelled: CancellationException) {

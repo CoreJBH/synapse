@@ -123,12 +123,12 @@
     <string name="auto_run_stopped">停止しました — エンジンは保存した状態に戻しました</string>
     <string name="bg_exit">終了</string>
     <string name="bg_exit_note">実行とバックグラウンド学習を止めて Synapse を閉じます。</string>
-    <string name="bg_cycles">サイクル %1$d 回 · 最終 %2$s 前 · %3$s</string>
+    <string name="bg_cycles">端末の確認 %1$d 回 · 最終 %2$s 前 · %3$s</string>
     <string name="bg_cycle_error">サイクル %1$d 回失敗 · 最新: %2$s</string>
     <string name="bg_wake_error">ウェイクロック %1$d 回失敗 · 最新: %2$s</string>
     <string name="bg_drain_paused">教師ドレイン一時停止 · %1$s (学習は継続)</string>
     <string name="bg_draining">教師ドレイン実行中 · 学習は継続</string>
-    <string name="bg_cycles_none">サイクル %1$d 回 · まだ完了したサイクルなし · %2$s</string>
+    <string name="bg_cycles_none">端末の確認 %1$d 回 · まだ完了なし · %2$s</string>
     <string name="bg_title">バックグラウンド自動学習</string>
     <string name="bg_toggle_on">オン</string>
     <string name="bg_toggle_off">オフ</string>
@@ -269,12 +269,6 @@
     <string name="teacher_download">Bonsai 2 2B をダウンロード (%1$s)</string>
     <string name="teacher_download_cancel">ダウンロードを中止</string>
     <string name="teacher_download_retry">ダウンロードを再試行</string>
-    <string name="teacher_download_running">ダウンロード中… %1$d%% · %2$s / %3$s · 試行 %4$d/%5$d</string>
-    <string name="teacher_download_retrying">接続が切れたため再試行します (%2$d/%3$d): %1$s</string>
-    <string name="teacher_download_verifying">SHA-256 を検証中…</string>
-    <string name="teacher_download_done">モデル準備完了 — %1$s (%2$s)</string>
-    <string name="teacher_download_already">すでに端末にあります — %1$s (%2$s)</string>
-    <string name="teacher_download_cancelled">ダウンロード中止 — 一時ファイルを削除しました</string>
     <string name="teacher_download_failed_http">ダウンロード失敗 — サーバー応答 %1$d</string>
     <string name="teacher_download_failed_page">ダウンロード失敗 — モデルではなくウェブページが返りました</string>
     <string name="teacher_download_failed_network">ダウンロード失敗 — ネットワークエラー (%1$s)</string>
@@ -284,7 +278,6 @@
     <string name="teacher_download_failed_size">ダウンロード失敗 — サイズが一致しません (%1$s、期待値 %2$s)</string>
     <string name="teacher_download_failed_disk">ダウンロード失敗 — 空き容量が足りません（必要 %1$s）</string>
     <string name="teacher_download_busy">すでにダウンロード中です</string>
-    <string name="teacher_note_load_failed">ダウンロードは完了しましたが、エンジンがファイルを拒否しました — %1$s</string>
 
     <!-- v0.7.0: 上限なしの学習スコア (iq6-20261219) -->
     <string name="learning_score_title">学習スコア</string>
@@ -321,10 +314,36 @@
     <string name="self_quiz_relearned">学び直した回数</string>
     <string name="self_quiz_now">現在</string>
     <string name="self_quiz_running">問題を解いています</string>
-    <string name="self_quiz_resting">休憩中</string>
+    <string name="self_quiz_resting">準備完了、次の問題を待っています</string>
     <string name="self_quiz_last_learned">新しく学習: %1$s</string>
     <string name="self_quiz_last_right">正解: %1$s</string>
     <string name="self_quiz_last_missed">学び直し: %1$s → %2$s</string>
-    <string name="self_quiz_no_model">今はアプリ内蔵の問題だけを解きます。下でモデルを一度ダウンロードすると、教えたことも自分で問います。</string>
     <string name="bg_quiz">正解率 %1$d%% · 学び直し %2$d 回</string>
+    <string name="not_yet">まだなし</string>
+    <string name="model_missing">このスマホにはまだ AI がありません。今は内蔵の問題だけを解きます。</string>
+    <string name="model_waiting_wifi">Wi-Fi につながると AI を自動でダウンロードします。</string>
+    <string name="model_downloading">AI をダウンロード中: %1$d%%。ほかの画面に移っても大丈夫です。</string>
+    <string name="model_checking">ダウンロード完了。ファイルを確認しています。</string>
+    <string name="model_loading">AI: 読み込み中</string>
+    <string name="model_resting">AI: スマホにあり、必要なときに読み込みます</string>
+    <string name="model_in_use">AI: 使用中</string>
+    <string name="model_load_failed">AI はありますが読み込めませんでした: %1$s</string>
+    <string name="model_error_crashed">読み込み中にアプリが二回続けて終了しました</string>
+    <string name="model_error_damaged">ファイルが壊れています</string>
+    <string name="model_error_engine">このバージョンではこのスマホで動かせません</string>
+    <string name="model_error_memory">空きメモリが足りません</string>
+    <string name="model_try_again">もう一度読み込む</string>
+    <string name="model_check_file">ファイルを確認</string>
+    <string name="model_use_mobile">モバイルデータを使う</string>
+    <string name="model_ask_title">AI をダウンロードしますか？</string>
+    <string name="model_ask_wifi">Bonsai 2 2B、%1$s、一度だけです。シナプスが自分で解く問題を作ります。Wi-Fi でのみダウンロードします。</string>
+    <string name="model_ask_no_wifi">Bonsai 2 2B、%1$s、一度だけです。今は Wi-Fi ではありません。Wi-Fi につながると自動で始められます。</string>
+    <string name="model_ask_yes">ダウンロード</string>
+    <string name="model_ask_later_wifi">Wi-Fi になったら</string>
+    <string name="model_ask_mobile">今すぐモバイルデータで</string>
+    <string name="model_ask_no">あとで</string>
+    <string name="self_quiz_hold_hot">スマホが熱いので待機中</string>
+    <string name="self_quiz_hold_warm">バッテリーが 37 °C 未満になると始めます</string>
+    <string name="self_quiz_hold_battery">バッテリーが少ないので待機中</string>
+    <string name="self_quiz_hold_in_hand">画面が消えるか充電すると始めます</string>
 </resources>

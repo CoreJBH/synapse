@@ -38,6 +38,7 @@ import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat.startForegroundService
 import com.corejbh.synapse.AutoRunHost
 import com.corejbh.synapse.R
+import com.corejbh.synapse.SynapseApplication
 import com.corejbh.synapse.bg.BgLearningService
 import com.corejbh.synapse.bg.BgLearningSwitch
 import com.corejbh.synapse.AppExit
@@ -47,6 +48,7 @@ import com.corejbh.synapse.core.BgProgressBoard
 import com.corejbh.synapse.core.AutoRunStep
 import com.corejbh.synapse.core.BgTogglePolicy
 import com.corejbh.synapse.core.NotificationAccess
+import com.corejbh.synapse.core.SelfQuizBoard
 import com.corejbh.synapse.core.ToggleAction
 import kotlinx.coroutines.delay
 
@@ -296,6 +298,8 @@ private fun BackgroundLearningRow(
     val progress by BgProgressBoard.state.collectAsState()
     var now by remember { mutableStateOf(System.currentTimeMillis()) }
     var posted by remember { mutableStateOf(false) }
+    val quiz by SelfQuizBoard.state.collectAsState()
+    var sample by remember { mutableStateOf(SynapseApplication.sampleThermal(context)) }
     LaunchedEffect(context) {
         BgLearningSwitch.refresh(context)
         NotificationStatus.refresh(context, context as? Activity)
@@ -308,6 +312,7 @@ private fun BackgroundLearningRow(
         while (on) {
             delay(1000)
             now = System.currentTimeMillis()
+            sample = SynapseApplication.sampleThermal(context)
             posted = NotificationStatus.isCardPosted(context)
         }
     }
@@ -388,6 +393,16 @@ private fun BackgroundLearningRow(
                 fontFamily = FontFamily.Monospace,
                 modifier = Modifier.padding(top = 6.dp),
             )
+        }
+        // A look at the phone is not learning: say which of the two is going on.
+        if (on) {
+            Text(
+                quizNowText(quiz, sample),
+                color = if (quiz.running) SynapseCyan else SynapseText,
+                fontSize = 11.sp,
+                modifier = Modifier.padding(top = 6.dp),
+            )
+            ModelPanel(Modifier.padding(top = 8.dp), onlyWhenNeeded = true)
         }
         if (progress.errors > 0) {
             Text(

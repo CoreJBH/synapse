@@ -106,6 +106,9 @@ fun ChatScreen(
             onMenu = null,
         )
 
+        // The first screen says it when the phone's AI is missing, on its way or broken.
+        ModelPanel(Modifier.padding(horizontal = 14.dp, vertical = 6.dp), onlyWhenNeeded = true)
+
         Box(Modifier.weight(1f).fillMaxWidth()) {
             if (messages.isEmpty()) {
                 Column(

@@ -67,7 +67,7 @@ Two destinations, and only two:
   memory it came from.
 - `Lab` — one scroll of five numbered cards:
   1. **Learning by itself** — memories, questions asked, how many were right at the first
-     try, how many were relearned and what it is doing now; the model download; and the
+     try, how many were relearned and what it is doing now; the state of the model and its download; and the
      Stage B teacher bridge line (teacher ON/OFF, queue / quarantine / applied /
      protected counters, Judge queue, Rollback last batch).
   2. **Auto Run & background learning** — the one-touch run (teach → recall →
@@ -88,7 +88,9 @@ Two destinations, and only two:
 
 Chat turns, memories and the engine's state are never sent. The app holds the `INTERNET`
 permission for one thing: the **model download**, only when you press the button in `Lab`.
-It fetches one pinned file from Hugging Face and checks it against its SHA-256.
+It asks first, fetches one pinned file from Hugging Face and checks it against its SHA-256.
+It uses Wi-Fi only, unless you choose mobile data for it, and goes on when you leave the
+screen. A file that is already on the phone is checked and used, not fetched again.
 
 The study room (`Synapse 학습방`) of 0.7 and 0.8 is gone. The first start of 0.9 deletes its
 server key, room id and list from the phone and cancels its job. What Synapse learned there

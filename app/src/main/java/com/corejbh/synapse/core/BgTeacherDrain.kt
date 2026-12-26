@@ -47,6 +47,8 @@ class BgTeacherDrain(
     private val pending: () -> Int,
     /** Whether the teacher switch is on (`TeacherBridge.teacherEnabled`). */
     private val teacherEnabled: () -> Boolean,
+    /** Whether a model on the phone would do the judging. */
+    private val usesModel: () -> Boolean = { false },
     /** One drain of [WakeSleep.BATCH] cases; `abort` is checked around the judge. */
     private val drain: (abort: () -> Boolean) -> TeacherBatchResult?,
     /** Called true when the job starts and false when it ends / is cancelled. */
@@ -90,7 +92,7 @@ class BgTeacherDrain(
         // A stop / host hand-over that raced the cycle end: do not start.
         if (abort()) return false
         if (inFlight) return false
-        if (!WakeSleep.shouldDrain(decision.mode, cycleIndex, pending(), teacherEnabled())) return false
+        if (!WakeSleep.shouldDrain(decision.mode, cycleIndex, pending(), teacherEnabled(), usesModel())) return false
 
         inFlight = true
         setIndicator(true)

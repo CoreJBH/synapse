@@ -6,6 +6,10 @@ import com.corejbh.synapse.core.TeacherHealthReporter
 import com.corejbh.synapse.core.TeacherSignal
 import com.corejbh.synapse.core.TeacherVerdictSchema
 import java.io.File
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 
 /**
  * The llama.cpp engine as [LlamaTeacher] sees it.
@@ -104,6 +108,16 @@ enum class TeacherEngineState {
     /** No `.gguf` on the phone: the rule-based teacher is the teacher. */
     MODEL_MISSING,
 
+    /**
+     * The file is on the phone and nothing has needed it yet, or it was unloaded to give
+     * the memory back. Until 0.9.0 this was reported as [MODEL_MISSING], so a phone with
+     * the model said "no model on the phone" after every start.
+     */
+    MODEL_IDLE,
+
+    /** Being loaded right now. */
+    MODEL_LOADING,
+
     /** A model exists but the engine refused it (bad GGUF, unknown architecture, OOM). */
     MODEL_ERROR,
 
@@ -118,6 +132,13 @@ enum class TeacherEngineState {
  * thread; the fields are volatile so a half-written state is never shown.
  */
 class TeacherHealth : TeacherHealthReporter {
+
+    private val _changes = MutableStateFlow(0)
+
+    /** Moves whenever the state does, so a screen can follow it without asking each second. */
+    val changes: StateFlow<Int> = _changes.asStateFlow()
+
+    private fun changed() = _changes.update { it + 1 }
 
     @Volatile
     var state: TeacherEngineState = TeacherEngineState.MODEL_MISSING
@@ -155,6 +176,8 @@ class TeacherHealth : TeacherHealthReporter {
         TeacherEngineState.MODEL_READY ->
             "${modelName.ifEmpty { "model" }} · ${architecture.ifEmpty { "gguf" }} · ${modelBytes / (1024 * 1024)} MB"
         TeacherEngineState.MODEL_ERROR -> "rule-based-device (model failed: ${detail.ifEmpty { "unknown" }})"
+        TeacherEngineState.MODEL_IDLE -> "${modelName.ifEmpty { "model" }} · on the phone, loads when needed"
+        TeacherEngineState.MODEL_LOADING -> "${modelName.ifEmpty { "model" }} · loading"
         TeacherEngineState.MODEL_MISSING -> "rule-based-device (no model on the phone)"
     }
 
@@ -163,6 +186,19 @@ class TeacherHealth : TeacherHealthReporter {
         this.detail = detail
         architecture = ""
         modelBytes = 0L
+        changed()
+    }
+
+    fun markIdle(file: File) = mark(TeacherEngineState.MODEL_IDLE, file)
+
+    fun markLoading(file: File) = mark(TeacherEngineState.MODEL_LOADING, file)
+
+    private fun mark(state: TeacherEngineState, file: File) {
+        this.state = state
+        detail = ""
+        modelName = file.name
+        modelBytes = file.length()
+        changed()
     }
 
     fun markError(detail: String, file: File? = null) {
@@ -171,6 +207,7 @@ class TeacherHealth : TeacherHealthReporter {
         modelName = file?.name ?: ""
         architecture = ""
         modelBytes = file?.length() ?: 0L
+        changed()
     }
 
     fun markReady(file: File, architecture: String) {
@@ -179,5 +216,6 @@ class TeacherHealth : TeacherHealthReporter {
         modelName = file.name
         this.architecture = architecture
         modelBytes = file.length()
+        changed()
     }
 }

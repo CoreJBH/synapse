@@ -41,6 +41,7 @@ class LlamaTeacher(
     private val maxTokens: Int = DEFAULT_MAX_TOKENS,
     private val temperature: Float = 0.3f,
     private val topP: Float = 0.95f,
+    private val attempts: LoadAttempts? = null,
 ) : TeacherEngine, ChatReplyModel {
 
     override val name: String = "on-device-model"
@@ -209,9 +210,15 @@ class LlamaTeacher(
             val file = modelFile() ?: return null
             if (!file.isFile || !runtime.available) return null
             val session = synchronized(stateLock) { ensureLoadedLocked(file) } ?: return null
-            return runCatching {
+            val text = runCatching {
                 runtime.reply(session, prompt, maxTokens, temperature, 0.8f, WRITE_TIMEOUT_MS, grammar, FloatArray(5))
-            }.getOrNull()?.takeIf { it.isNotBlank() }
+            }.getOrElse { t -> "".also { health.noteAnswer("write failed: ${t.javaClass.simpleName}") } }
+            if (text.isBlank()) {
+                health.noteAnswer(runtime.lastError().ifEmpty { "empty answer" })
+                return null
+            }
+            health.noteAnswer("")
+            return text
         } finally {
             generationGate.unlock()
         }
@@ -251,10 +258,48 @@ class LlamaTeacher(
         }
     }
 
+    /**
+     * Say what is true before anything was loaded: a file that is on the phone is on the
+     * phone. Reads the folder only, never the engine.
+     */
+    fun refreshHealth() {
+        // A load holds the lock for seconds and has already said that it is loading.
+        if (health.state == TeacherEngineState.MODEL_LOADING) return
+        synchronized(stateLock) {
+            if (handle != 0L) return
+            val file = modelFile()
+            when {
+                file == null || !file.isFile -> health.markMissing()
+                attempts?.givenUp(file) == true -> health.markError(LOAD_CRASHED, file)
+                health.state == TeacherEngineState.MODEL_MISSING -> health.markIdle(file)
+            }
+        }
+    }
+
+    /** Free the model and forget an earlier failure, so the next use tries the file again. */
+    fun forgetFailure() {
+        close()
+        attempts?.clear()
+        health.markMissing()
+        refreshHealth()
+    }
+
+    /** False after a load failed: asking again would fail the same way. */
+    val usable: Boolean
+        get() = health.state != TeacherEngineState.MODEL_ERROR && health.state != TeacherEngineState.MODEL_MISSING
+
     fun close() {
         generationGate.lock()
         try {
-            synchronized(stateLock) { closeLocked() }
+            synchronized(stateLock) {
+                val was = loadedPath
+                closeLocked()
+                // Unloaded is not gone.
+                if (was.isNotEmpty() && health.state == TeacherEngineState.MODEL_READY) {
+                    val file = File(was)
+                    if (file.isFile) health.markIdle(file) else health.markMissing()
+                }
+            }
         } finally {
             generationGate.unlock()
         }
@@ -288,7 +333,19 @@ class LlamaTeacher(
             return null
         }
 
-        val loaded = runtime.load(path, contextSize, threads, DEFAULT_BATCH)
+        // A load that takes the whole app down leaves its mark behind, so the next start
+        // can say so instead of trying for ever.
+        if (attempts?.givenUp(file) == true) {
+            health.markError(LOAD_CRASHED, file)
+            return null
+        }
+        health.markLoading(file)
+        attempts?.begin(file)
+        val loaded = try {
+            runtime.load(path, contextSize, threads, DEFAULT_BATCH)
+        } finally {
+            attempts?.clear()
+        }
         if (loaded == 0L) {
             health.markError(runtime.lastError().ifEmpty { "MODEL_LOAD_FAILED" }, file)
             return null
@@ -323,6 +380,9 @@ class LlamaTeacher(
         /** A phone that needs longer than this for one question is too slow or too busy. */
         const val WRITE_TIMEOUT_MS = 60_000
 
+        /** The app died while it was loading this file, more than once. */
+        const val LOAD_CRASHED = "LOAD_CRASHED"
+
         /** Marker strings [LlamaRuntime.inspect] returns instead of an architecture. */
         val MARKERS = setOf(
             "ENGINE_MISSING",
@@ -332,6 +392,36 @@ class LlamaTeacher(
             "UNSUPPORTED_VERSION",
             "TRUNCATED",
         )
+    }
+}
+
+/**
+ * Remembers a load that never came back.
+ *
+ * A native load that fails returns an error. One that runs out of memory or crashes takes
+ * the process with it, and nothing in memory survives to say so. A small file does: it is
+ * written before the load and deleted after it, and holds how often that went wrong.
+ */
+class LoadAttempts(private val mark: File) {
+
+    fun begin(file: File) {
+        runCatching { mark.writeText("${deaths(file) + 1}\t${file.name}\t${file.length()}") }
+    }
+
+    fun clear() {
+        mark.delete()
+    }
+
+    /** Two starts in a row that did not survive the load: wait for the user to ask again. */
+    fun givenUp(file: File): Boolean = deaths(file) >= MAX_DEATHS
+
+    private fun deaths(file: File): Int = runCatching {
+        val (count, name, bytes) = mark.readText().split('\t')
+        if (name == file.name && bytes.toLong() == file.length()) count.toInt() else 0
+    }.getOrDefault(0)
+
+    private companion object {
+        const val MAX_DEATHS = 2
     }
 }
 
@@ -354,14 +444,15 @@ class FallbackTeacher(
 
     /**
      * What actually answered most recently: the model's name when its answer was
-     * used, `qwen-gguf→rule-based-device` when it fell back. The Lab shows this
+     * used, `on-device-model→rule-based-device` when it fell back. The Lab shows this
      * next to [TeacherHealth]'s state, so a reader never has to guess which engine
      * a number came from.
      */
     override val name: String
         get() {
             val engine = primary ?: return fallback.name
-            return if (lastUsedPrimary) engine.name else "${engine.name}→${fallback.name}"
+            // Before the first case nothing has fallen back.
+            return if (lastUsedPrimary || fallbacks == 0) engine.name else "${engine.name}→${fallback.name}"
         }
 
     var fallbacks: Int = 0

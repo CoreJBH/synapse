@@ -82,6 +82,17 @@ fun recallStepState(before: Int, after: Int, reload: Int, unrelated: Int): AutoR
     if (recallGate(before, after, reload, unrelated)) AutoRunStep.State.DONE
     else AutoRunStep.State.FAILED
 
+/**
+ * Step 1 ("teach") is DONE when every presentation was accepted and a memory is there.
+ *
+ * Not "one memory per presentation": since 0.8.0 the network recognises a sentence it
+ * already holds and keeps one memory of it. The old rule wanted three serials, so a
+ * working engine was reported as "no memory formed (1/3)".
+ */
+fun teachStepState(accepted: Int, memories: Int): AutoRunStep.State =
+    if (accepted == AutoRunRecall.TEACH_REPEATS && memories >= 1) AutoRunStep.State.DONE
+    else AutoRunStep.State.FAILED
+
 /** What the Stage 2 reservoir reported while Auto Run was running. */
 data class ReservoirSnapshot(
     val neurons: Int,
@@ -131,7 +142,15 @@ data class AutoRunReport(
     val bench: AutoRunBench,
     val stateFileBytes: Int,
     val reservoir: ReservoirSnapshot,
+    /** Presentations of the fixture the engine accepted, of [AutoRunRecall.TEACH_REPEATS]. */
+    val teachAccepted: Int = AutoRunRecall.TEACH_REPEATS,
+    /** Memories the network held after the fixture was taught. */
+    val memories: Int = 1,
+    /** Labels of the steps that showed a red cross. */
+    val failedSteps: List<String> = emptyList(),
 ) {
+    val teachOk: Boolean get() = teachStepState(teachAccepted, memories) == AutoRunStep.State.DONE
+
     /**
      * `recallBefore` counts the cues the core *falsely* recalled before anything
      * was taught, so it belongs on the "must stay near zero" side — the same way
@@ -144,9 +163,13 @@ data class AutoRunReport(
 
     val benchOk: Boolean get() = bench.p95Us in 1..500_000L
 
-    /** A run may only claim PASS when every stage agrees. */
+    /**
+     * A run may only claim PASS when every stage agrees and no step shows a cross. Until
+     * 0.9.0 step 1 was left out of this, so a red "teach" stood above a green PASS.
+     */
     val pass: Boolean
-        get() = gates.pass && gates.hdcPass && gates.resPass && recallOk && orderOk && benchOk
+        get() = failedSteps.isEmpty() && teachOk &&
+            gates.pass && gates.hdcPass && gates.resPass && recallOk && orderOk && benchOk
 }
 
 private fun yes(b: Boolean) = if (b) "PASS" else "FAIL"
@@ -164,12 +187,14 @@ fun formatAutoRunLog(r: AutoRunReport): String {
     sb.appendLine("state     ${r.stateFileBytes} B saved engine blob")
     sb.appendLine()
     sb.appendLine("[1] TEACH + RECALL")
-    sb.appendLine("teach            ×${AutoRunRecall.TEACH_REPEATS} serial #${r.teachSerial} · WM ${r.wmUsed}/${BufferLayout.HDC_WM_SLOTS} · LTM ${r.ltmUsed}/${BufferLayout.HDC_LTM_SLOTS}")
+    sb.appendLine("teach            ×${AutoRunRecall.TEACH_REPEATS} serial #${r.teachSerial} · accepted ${r.teachAccepted}/${AutoRunRecall.TEACH_REPEATS}")
+    sb.appendLine("memories         ${r.memories}/${BufferLayout.NET_MEMORIES}   the network that answers")
+    sb.appendLine("hdc yardstick    WM ${r.wmUsed}/${BufferLayout.HDC_WM_SLOTS} · LTM ${r.ltmUsed}/${BufferLayout.HDC_LTM_SLOTS}   for comparison, never answers")
     sb.appendLine("recall before    ${r.recallBefore}/10   false recalls, want ≤1")
     sb.appendLine("recall after     ${r.recallAfter}/10   any taught memory, want ≥9")
     sb.appendLine("recall reload    ${r.recallReload}/10   after save + reload, want ≥9")
     sb.appendLine("recall unrelated ${r.recallUnrelated}/10   want ≤1")
-    sb.appendLine("verdict          ${yes(r.recallOk)}")
+    sb.appendLine("verdict          ${yes(r.teachOk && r.recallOk)}")
     sb.appendLine()
     sb.appendLine("[2] STAGE 2 ORDER SEPARATION")
     sb.appendLine("pairs separated  ${r.orderSeparated}/${r.orderPairs} (A→B vs B→A)")
@@ -196,6 +221,7 @@ fun formatAutoRunLog(r: AutoRunReport): String {
     sb.appendLine("rate             ${r.reservoir.meanRatePpm} ppm · rho ${r.reservoir.rhoPpm} ppm · E/I ${r.reservoir.eiRatioQ8}/256")
     sb.appendLine("steps            ${r.reservoir.totalSteps} · step cost ${r.reservoir.stepUs} µs")
     sb.appendLine()
+    if (r.failedSteps.isNotEmpty()) sb.appendLine("failed           ${r.failedSteps.joinToString(", ")}")
     sb.appendLine("RESULT: ${if (r.pass) "PASS" else "FAIL"}")
     return sb.toString()
 }
@@ -240,26 +266,31 @@ interface RecallProbe {
  *     failed the `recallBefore <= 1` verdict of a perfectly clean engine.
  *  2. AFTER teaching, the fixture is presented [TEACH_REPEATS] times because the
  *     3rd presentation is what promotes the HDC working-memory slot into
- *     long-term memory. The SNN side keeps one memory per presentation (serials
- *     1, 2, 3 for slots 0, 1, 2), and a cue can match ANY of them: the engine
- *     breaks a tie on the lowest slot index, so the phone answered every cue with
- *     serial 1 while Auto Run compared it against the 3rd teach's serial 3 and
- *     reported 0/10. A hit is therefore "the core matched a memory this fixture
- *     created", i.e. any serial in [teachFixture]'s result.
+ *     long-term memory. Until 0.7.7 the network kept one memory per presentation
+ *     and a cue could match any of them; since 0.8.0 all three land in one. A hit
+ *     is "the core matched a memory this fixture created", i.e. any serial in
+ *     [teachFixture]'s result, which holds for both.
  */
 object AutoRunRecall {
 
     /** 3rd presentation of the same text promotes WM -> LTM (kHdcConsolidateHits). */
     const val TEACH_REPEATS = 3
 
-    /** Present [text] [times] times and return every serial that created a memory. */
-    fun teachFixture(probe: RecallProbe, text: String, times: Int = TEACH_REPEATS): Set<Int> {
-        val taught = LinkedHashSet<Int>(times)
+    /** The memories a fixture landed in, and how many of its presentations were accepted. */
+    data class Taught(val serials: Set<Int>, val accepted: Int)
+
+    /** Present [text] [times] times. */
+    fun teachFixture(probe: RecallProbe, text: String, times: Int = TEACH_REPEATS): Taught {
+        val serials = LinkedHashSet<Int>(times)
+        var accepted = 0
         repeat(times) {
             val serial = probe.teach(text)
-            if (serial > 0) taught += serial
+            if (serial > 0) {
+                serials += serial
+                accepted++
+            }
         }
-        return taught
+        return Taught(serials, accepted)
     }
 
     /** Cues the core claimed to remember before anything was taught (want 0). */
@@ -382,8 +413,13 @@ class AutoRunRunner(
         savedBlob: ByteArray?,
     ): AutoRunReport {
         val total = 6
-        fun emit(i: Int, label: String, state: AutoRunStep.State, detail: String = "") =
+        val failedSteps = mutableListOf<String>()
+        fun emit(i: Int, label: String, state: AutoRunStep.State, detail: String = "") {
+            // The verdict reads this list, so what the screen shows and what the last
+            // line says can never disagree again.
+            if (state == AutoRunStep.State.FAILED) failedSteps += "$i. $label"
             onStep(AutoRunStep(i, total, label, state, detail))
+        }
 
         val started = clock()
         var teachSerial = -1
@@ -393,6 +429,8 @@ class AutoRunRunner(
         var after = 0
         var reload = 0
         var unrelated = 0
+        var accepted = 0
+        var memories = 0
 
         // ---------------------------------------------------------- [1] teach
         emit(1, "teach", AutoRunStep.State.RUNNING)
@@ -402,7 +440,9 @@ class AutoRunRunner(
                 // never leak a serial into the "before" count).
                 core.resetTransient(core.seed())
                 val b = AutoRunRecall.falseRecalls(core, cues)
-                val taught = AutoRunRecall.teachFixture(core, fixture)
+                val fixtureResult = AutoRunRecall.teachFixture(core, fixture)
+                val taught = fixtureResult.serials
+                val held = core.netStats().memories
                 val a = AutoRunRecall.taughtRecalls(core, cues, taught)
                 val u = AutoRunRecall.taughtRecalls(core, unrelatedCues, taught)
                 // Reload: the same questions after save -> fresh engine -> load.
@@ -415,7 +455,7 @@ class AutoRunRunner(
                 }
                 intArrayOf(
                     taught.lastOrNull() ?: -1, b, a, u, rl,
-                    core.hdcWmUsed(), core.hdcLtmUsed(), taught.size,
+                    core.hdcWmUsed(), core.hdcLtmUsed(), fixtureResult.accepted, held,
                 )
             }
             teachSerial = r[0]
@@ -425,17 +465,16 @@ class AutoRunRunner(
             reload = r[4]
             wm = r[5]
             ltm = r[6]
-            val taughtCount = r[7]
-            val detail = if (taughtCount == AutoRunRecall.TEACH_REPEATS) {
-                "serial #$teachSerial · WM $wm · LTM $ltm"
-            } else {
-                "no memory formed ($taughtCount/${AutoRunRecall.TEACH_REPEATS}) · STDP off?"
-            }
+            accepted = r[7]
+            memories = r[8]
+            val state = teachStepState(accepted, memories)
             emit(
-                1, "teach",
-                if (taughtCount == AutoRunRecall.TEACH_REPEATS) AutoRunStep.State.DONE
-                else AutoRunStep.State.FAILED,
-                detail,
+                1, "teach", state,
+                if (state == AutoRunStep.State.DONE) {
+                    "$accepted/${AutoRunRecall.TEACH_REPEATS} accepted · $memories memory (#$teachSerial)"
+                } else {
+                    "accepted $accepted/${AutoRunRecall.TEACH_REPEATS} · STDP off?"
+                },
             )
         } catch (t: Throwable) {
             emit(1, "teach", AutoRunStep.State.FAILED, t.message ?: t.javaClass.simpleName)
@@ -494,15 +533,18 @@ class AutoRunRunner(
             thermalEnd = thermalEnd,
             throttled = isThrottled(thermalStart, thermalEnd),
         )
-        emit(5, "bench", AutoRunStep.State.DONE, "p95 ${benchFinal.p95Us} µs · ${benchFinal.ramPeakMb} MB")
+        emit(5, "bench", if (benchFinal.p95Us in 1..500_000L) AutoRunStep.State.DONE else AutoRunStep.State.FAILED, "p95 ${benchFinal.p95Us} µs · ${benchFinal.ramPeakMb} MB")
 
         // ------------------------------------------------------ [6] restore state
         emit(6, "restore engine state", AutoRunStep.State.RUNNING)
-        worker.withCore { core ->
-            if (savedBlob != null) core.restoreState(savedBlob)
-            core.save()
+        val restored = worker.withCore { core ->
+            // Never save the fixture over the user's state when theirs did not come back.
+            val back = savedBlob != null && core.restoreState(savedBlob)
+            if (back) core.save()
+            back
         }
-        emit(6, "restore engine state", AutoRunStep.State.DONE, "user state untouched")
+        if (restored) emit(6, "restore engine state", AutoRunStep.State.DONE, "user state untouched")
+        else emit(6, "restore engine state", AutoRunStep.State.FAILED, "could not restore · restart the app")
 
         // One run reset the engine, taught the fixture three times, ran the
         // native gate suite and benched it — an engine move the teacher bridge
@@ -546,6 +588,9 @@ class AutoRunRunner(
             bench = benchFinal,
             stateFileBytes = meta.stateFileBytes(),
             reservoir = reservoir,
+            teachAccepted = accepted,
+            memories = memories,
+            failedSteps = failedSteps.toList(),
         )
     }
 

@@ -332,6 +332,8 @@ object WakeSleep {
         cycleIndex: Int,
         pending: Int,
         teacherEnabled: Boolean,
+        /** A model would judge, not the rules: seconds of full load instead of nothing. */
+        usesModel: Boolean = false,
     ): Boolean {
         if (!teacherEnabled) return false
         if (pending <= 0) return false
@@ -340,7 +342,9 @@ object WakeSleep {
         return when (mode) {
             GuardMode.PAUSE, GuardMode.THROTTLE -> false
             GuardMode.BURST -> true
-            GuardMode.NORMAL -> cycleIndex % IDLE_EVERY == 0
+            // NORMAL is a phone in a hand. The model waits for the charger or a dark screen,
+            // like the self-quiz (0.9.1).
+            GuardMode.NORMAL -> !usesModel && cycleIndex % IDLE_EVERY == 0
         }
     }
 
